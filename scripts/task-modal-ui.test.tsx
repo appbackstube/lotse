@@ -26,12 +26,17 @@ let effectiveBaseRef: string | null = null;
 const changeReads: any[] = [];
 const diffReads: any[] = [];
 const fixtureBranch = new URLSearchParams(location.search).has("long-branch") ? "lotse/task/09c6ed5b-80e3-4999-8536-1ef092735adb" : "feature/monthly-report";
+const longDiffLine = `+${"x".repeat(2000)}\n`;
+const diffTail = " last context line";
+const largePatch = `@@ -1,5202 +1,5202 @@\n-old\n${longDiffLine}${" context\n-old\n+new\n".repeat(2600)}${diffTail}\n`;
+const savedDiff = { path: "src/saved.ts", kind: "update", patch: largePatch };
+const liveDiff = { ...savedDiff, path: "src/live.ts" };
 const task = normalizeTask({ id: "12345678-1234-1234-1234-123456789abc", title: "Monthly Report", manualStatus: "inbox", description: "## Monthly report\n\nReview the changes alongside the agent conversation.\n\n" + "A longer task description with details to review.\n\n".repeat(30), location: "worktree", worktree: { branch: fixtureBranch, baseOid: comparison.baseOid, baseBranch: "main" }, startDate: "2026-10-28", deadline: "2026-10-30", unreadAgentResult: true,
   comments: [{ id: "review-comment", author: "user", body: "- [ ] Review the report\n" + "- Keep the comment visible while reading.\n".repeat(100), createdAt: 1_793_174_400_000 }],
   chatMessages: [
     { id: "response", role: "assistant", body: "The monthly report is ready for review. Open Changes to inspect it while we continue here." + (chatScrollCheck ? "\n\nInline `savedCode` stays inline.\n\n```swift\n" + "    let savedCode = true\n".repeat(30) + "    // " + "Long code line ".repeat(30) + "\n```" : ""), createdAt: "2026-10-28T12:00:00Z", selection: null, snapshotId: null, suggestions: [], contexts: [] },
     { id: "follow-up", role: "user", body: "Thanks, check the totals too.", createdAt: "2026-10-28T12:01:00Z", selection: null, snapshotId: null, suggestions: [], contexts: [] },
-    { id: "latest-response", role: "assistant", body: "The totals are correct.", final: true, createdAt: "2026-10-28T12:02:00Z", selection: null, snapshotId: null, suggestions: [], contexts: [] },
+    { id: "latest-response", role: "assistant", body: "The totals are correct.", final: true, createdAt: "2026-10-28T12:02:00Z", selection: null, snapshotId: null, suggestions: [], contexts: [], appliedDiffs: chatScrollCheck ? [savedDiff] : undefined },
   ] })!;
 const storage: Record<string, string> = {
   "chaoticreview.auth-onboarding-v1": "complete",
@@ -454,7 +459,53 @@ try {
       check(chatScroll.querySelector(".chat-code-block .cm-editor") === codeBlock, "Background App updates must preserve saved chat code editors");
       check(chatScroll.scrollHeight === chatHeight && Math.abs(chatScroll.scrollTop - chatTop) < 1, "Background App updates must preserve chat height and scroll position");
     }
-    document.getElementById("result")!.textContent = "PASS: Task chat preserves code editors, content height and manual scroll position across background App updates.";
+    const checkAppliedDiff = async (source: string, diff: HTMLElement | undefined) => {
+      if (!diff) throw new Error(`${source}: applied diff must be visible`);
+      check(diff.textContent === largePatch, `${source}: the full patch must be rendered`);
+      const addedLine = diff.querySelector(".applied-diff-added");
+      check(addedLine?.textContent === longDiffLine, `${source}: the long added line must stay highlighted`);
+      check(diff.querySelector(".applied-diff-removed")?.textContent === "-old\n", `${source}: the removed line must stay highlighted`);
+      const wrappedLine = document.createRange();
+      wrappedLine.selectNodeContents(addedLine!);
+      check(wrappedLine.getBoundingClientRect().height > 2 * parseFloat(getComputedStyle(diff).lineHeight), `${source}: the long line must wrap`);
+      const section = diff.parentElement!;
+      for (const element of [diff, section]) {
+        check(element.scrollWidth <= element.clientWidth && element.scrollHeight <= element.clientHeight, `${source}: the diff must not scroll or clip on either axis`);
+      }
+      check(chatScroll.scrollWidth <= chatScroll.clientWidth, `${source}: the diff must not widen the chat`);
+
+      chatScroll.scrollTop = 0;
+      await settle();
+      const viewport = chatScroll.getBoundingClientRect();
+      const tail = document.createRange();
+      const tailText = diff.lastElementChild!.firstChild!;
+      tail.setStart(tailText, 0);
+      tail.setEnd(tailText, diffTail.length);
+      const tailBefore = tail.getBoundingClientRect();
+      check(tailBefore.top > viewport.bottom, `${source}: the last line must start below the chat viewport`);
+      chatScroll.scrollTop += tailBefore.top - viewport.top - chatScroll.clientHeight / 2;
+      await settle();
+      const tailAfter = tail.getBoundingClientRect();
+      check(chatScroll.scrollTop > 0 && tailAfter.top >= viewport.top && tailAfter.bottom <= viewport.bottom, `${source}: scrolling the chat must reveal the complete last line`);
+      check(diff.scrollTop === 0 && section.scrollTop === 0, `${source}: only the chat must scroll`);
+    };
+    const savedPatch = () => chatScroll.querySelector<HTMLElement>('[data-search-message="latest-response"] .applied-diff') ?? undefined;
+    await checkAppliedDiff("Saved patch", savedPatch());
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(composer(), "Check a live patch");
+      composer().dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await click(chat().querySelector<HTMLElement>('[aria-label="Send Review Agent message"]')!);
+    const sendEvent = async (payload: Record<string, unknown>) => {
+      await act(async () => agentSend.events.onmessage({ type: "chat", payload: { requestId: "plan-check", threadId: "plan-thread", turnId: "plan-turn", ...payload } }));
+      await settle();
+    };
+    await sendEvent({ kind: "fileChanged", changes: [liveDiff] });
+    await checkAppliedDiff("Live patch", chatScroll.querySelector<HTMLElement>(".ios-chat-thinking .applied-diff") ?? undefined);
+    await sendEvent({ kind: "completed" });
+    const savedTask = JSON.parse(storage[taskStorageKey(repo.rootPath)] ?? "[]").find((entry: { id: string }) => entry.id === task.id);
+    check(savedTask?.chatMessages.some((entry: { appliedDiffs?: (typeof liveDiff)[] }) => entry.appliedDiffs?.some((diff) => diff.path === liveDiff.path && diff.patch === largePatch)), "The completed patch must be saved in the task chat");
+    document.getElementById("result")!.textContent = "PASS: Task chat preserves code editors and scroll position across App updates. Large saved and live diffs wrap, retain highlighting, and scroll with the chat without clipping.";
   } else if (new URLSearchParams(location.search).has("changes")) {
     await click(button("Tasks"));
     await click(document.querySelector<HTMLElement>(`[aria-label="Drag ${task.title}"]`)!);

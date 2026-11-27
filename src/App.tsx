@@ -888,10 +888,10 @@ function FileReferenceDialog({ reference, compareRef, onClose }: { reference: Fi
   </DialogContent></Dialog>;
 }
 
-function AppliedPatch({ patch }: { patch: string }) {
-  const segments = useMemo(() => appliedPatchSegments(patch), [patch]);
+const AppliedPatch = memo(function AppliedPatch({ patch }: { patch: string }) {
+  const segments = appliedPatchSegments(patch);
   return <pre aria-label="Applied diff" className="applied-diff">{segments.map((segment, index) => <span key={index} className={`applied-diff-${segment.kind}`}>{segment.text}</span>)}</pre>;
-}
+});
 
 
 function TaskQuestion({ input, onSubmit, onCancel }: { input: AgentUserInput; onSubmit?: (answers: Record<string, string>) => void; onCancel?: () => void }) {
