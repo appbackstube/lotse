@@ -1042,7 +1042,7 @@ select { color-scheme: light dark; }
 }
 .ios-chat-copy-button:hover { background: var(--ios-fill); color: var(--ios-label); }
 .ios-chat-thinking { display: flex; flex-direction: column; gap: 24px; padding: 0 2px; }
-.applied-diff { margin: 0; padding: 8px 10px; background: var(--ios-elevated-background); color: var(--ios-label); font: 13px/22px var(--font-mono); white-space: pre-wrap; overflow-wrap: anywhere; tab-size: 4; }
+.applied-diff { margin: 0; padding: 8px 10px; background: var(--ios-elevated-background); color: var(--ios-label); font: 13px/22px var(--font-mono); white-space: pre; overflow-x: auto; tab-size: 4; }
 .applied-diff-added { background: var(--diff-added-fill); }
 .applied-diff-removed { background: var(--diff-removed-fill); }
 .codemirror-diff { background: var(--ios-grouped-background); color: var(--ios-label); }

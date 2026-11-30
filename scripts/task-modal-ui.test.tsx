@@ -465,13 +465,22 @@ try {
       const addedLine = diff.querySelector(".applied-diff-added");
       check(addedLine?.textContent === longDiffLine, `${source}: the long added line must stay highlighted`);
       check(diff.querySelector(".applied-diff-removed")?.textContent === "-old\n", `${source}: the removed line must stay highlighted`);
-      const wrappedLine = document.createRange();
-      wrappedLine.selectNodeContents(addedLine!);
-      check(wrappedLine.getBoundingClientRect().height > 2 * parseFloat(getComputedStyle(diff).lineHeight), `${source}: the long line must wrap`);
+      const line = document.createRange();
+      const lineText = addedLine!.firstChild!;
+      line.setStart(lineText, 0);
+      line.setEnd(lineText, longDiffLine.length - 1);
+      const diffBounds = diff.getBoundingClientRect();
+      check(line.getBoundingClientRect().height <= parseFloat(getComputedStyle(diff).lineHeight), `${source}: the long line must not wrap`);
+      check(diff.scrollWidth > diff.clientWidth && getComputedStyle(diff).overflowX === "auto", `${source}: the diff must scroll horizontally`);
+      check(line.getBoundingClientRect().right > diffBounds.right, `${source}: the long line must extend beyond the diff viewport`);
+      diff.scrollLeft = diff.scrollWidth;
+      const lineEnd = line.getBoundingClientRect().right;
+      check(diff.scrollLeft > 0 && lineEnd > diffBounds.left && lineEnd <= diffBounds.right + 1, `${source}: horizontal scrolling must reveal the end of the line`);
+      diff.scrollLeft = 0;
+
       const section = diff.parentElement!;
-      for (const element of [diff, section]) {
-        check(element.scrollWidth <= element.clientWidth && element.scrollHeight <= element.clientHeight, `${source}: the diff must not scroll or clip on either axis`);
-      }
+      check(diff.scrollHeight <= diff.clientHeight && section.scrollHeight <= section.clientHeight, `${source}: the diff must not scroll or clip vertically`);
+      check(section.scrollWidth <= section.clientWidth, `${source}: horizontal scrolling must stay inside the diff`);
       check(chatScroll.scrollWidth <= chatScroll.clientWidth, `${source}: the diff must not widen the chat`);
 
       chatScroll.scrollTop = 0;
@@ -487,7 +496,7 @@ try {
       await settle();
       const tailAfter = tail.getBoundingClientRect();
       check(chatScroll.scrollTop > 0 && tailAfter.top >= viewport.top && tailAfter.bottom <= viewport.bottom, `${source}: scrolling the chat must reveal the complete last line`);
-      check(diff.scrollTop === 0 && section.scrollTop === 0, `${source}: only the chat must scroll`);
+      check(diff.scrollTop === 0 && section.scrollTop === 0, `${source}: only the chat must scroll vertically`);
     };
     const savedPatch = () => chatScroll.querySelector<HTMLElement>('[data-search-message="latest-response"] .applied-diff') ?? undefined;
     await checkAppliedDiff("Saved patch", savedPatch());
@@ -505,7 +514,7 @@ try {
     await sendEvent({ kind: "completed" });
     const savedTask = JSON.parse(storage[taskStorageKey(repo.rootPath)] ?? "[]").find((entry: { id: string }) => entry.id === task.id);
     check(savedTask?.chatMessages.some((entry: { appliedDiffs?: (typeof liveDiff)[] }) => entry.appliedDiffs?.some((diff) => diff.path === liveDiff.path && diff.patch === largePatch)), "The completed patch must be saved in the task chat");
-    document.getElementById("result")!.textContent = "PASS: Task chat preserves code editors and scroll position across App updates. Large saved and live diffs wrap, retain highlighting, and scroll with the chat without clipping.";
+    document.getElementById("result")!.textContent = "PASS: Task chat preserves code editors and scroll position across App updates. Large saved and live diffs retain highlighting, scroll horizontally without wrapping, and scroll vertically with the chat.";
   } else if (new URLSearchParams(location.search).has("changes")) {
     await click(button("Tasks"));
     await click(document.querySelector<HTMLElement>(`[aria-label="Drag ${task.title}"]`)!);
