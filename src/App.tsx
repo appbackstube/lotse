@@ -23,6 +23,8 @@ import {
 } from "react";
 import { createPortal, flushSync } from "react-dom";
 import { useTaskFieldDraft } from "./useTaskFieldDraft";
+import { TaskFilter } from "./components/TaskFilter";
+import { matchesTaskFilter, parseTaskFilter, taskFilterFields } from "./taskFilter";
 import { readTaskDrawing } from "./taskDrawing";
 import { applyTaskSandboxUpdate } from "./taskSandbox";
 import { useVoiceMessage } from "./components/VoiceMessage";
@@ -971,8 +973,8 @@ function TaskCreateRow({ depth, value, parent, onChange, onSubmit }: { depth: nu
   </form>;
 }
 
-function SortableTask({ id, index, children }: { id: string; index: number; children: (bindings: { ref: (element: Element | null) => void; handleRef: (element: Element | null) => void; isDragging: boolean }) => ReactNode }) {
-  const { ref, handleRef, isDragging } = useSortable({ id, index, group: "repository-tasks", type: "repository-task", transition: { duration: 180, easing: "cubic-bezier(.2,.8,.2,1)", idle: true } });
+function SortableTask({ id, index, disabled, children }: { id: string; index: number; disabled?: boolean; children: (bindings: { ref: (element: Element | null) => void; handleRef: (element: Element | null) => void; isDragging: boolean }) => ReactNode }) {
+  const { ref, handleRef, isDragging } = useSortable({ id, index, disabled, group: "repository-tasks", type: "repository-task", transition: { duration: 180, easing: "cubic-bezier(.2,.8,.2,1)", idle: true } });
   return children({ ref, handleRef, isDragging });
 }
 
@@ -2257,6 +2259,7 @@ function App() {
     }
   }, [sandboxSupported]);
   const [taskView, setTaskView] = useState<TaskView>("list");
+  const [taskFilter, setTaskFilter] = useState("");
   const [boardDrawerOpen, setBoardDrawerOpen] = useState(false);
   const [boardFolderError, setBoardFolderError] = useState("");
   const [boardTab, setBoardTab] = useState<BoardTab>("detail");
@@ -2839,6 +2842,7 @@ function App() {
     setTaskStatusSettings(loadTaskStatuses(root));
     setApprovalReviewerOverrides({});
     setTaskView(root ? loadTaskView(root) : "list");
+    setTaskFilter("");
     setBoardDrawerOpen(false);
     setBoardAddingSubtaskId(null);
     replaceTasks(root ? loadTasks(root, chatDefaults) : []);
@@ -5924,9 +5928,14 @@ function App() {
   }, [activeTaskTerminalKey, repository, selectedTask, taskTerminals]);
   const boardGroups = useMemo(() => boardStatusColumns.map(({ id, label }) => ({ key: `board-status:${id}`, label, status: id, tasks: tasks.filter((task) => taskBoardStatus(task) === id) })), [tasks, boardStatusColumns]);
   const statusDeletionIds = useMemo(() => new Map(boardGroups.map((group) => [group.status, taskSubtreeIds(tasks, group.tasks.map((task) => task.id))])), [tasks, boardGroups]);
+  const taskFilterOptions = useMemo(() => taskFilterFields(boardStatusColumns, [...agents.map((agent) => agent.title), ...tasks.flatMap((task) => task.chatAgent ? [task.chatAgent.title] : [])], customFields), [boardStatusColumns, agents, tasks, customFields]);
+  const parsedTaskFilter = useMemo(() => parseTaskFilter(taskFilter, taskFilterOptions), [taskFilter, taskFilterOptions]);
+  const isTaskFilterActive = !!taskFilter.trim();
+  const filteredTasks = useMemo(() => parsedTaskFilter.error ? [] : tasks.filter((task) => matchesTaskFilter(task, parsedTaskFilter.conditions, boardStatusColumns)), [tasks, parsedTaskFilter, boardStatusColumns]);
+  const filteredBoardGroups = useMemo(() => boardGroups.map((group) => ({ ...group, tasks: group.tasks.filter((task) => filteredTasks.includes(task)) })), [boardGroups, filteredTasks]);
   const renderStatusOptions = (status: TaskBoardStatus, label: string) => {
     const ids = statusDeletionIds.get(status)!;
-    const deletionLocked = !ids.size || [...ids].some((id) => protectedTaskIds.has(id));
+    const deletionLocked = !!taskFilter.trim() || !ids.size || [...ids].some((id) => protectedTaskIds.has(id));
     return <DropdownMenu>
       <DropdownMenuTrigger aria-label={`Options for ${label} column`} className="flex h-7 items-center gap-1 px-1 text-[#7C9B88]"><Ellipsis size={15} /></DropdownMenuTrigger>
       <DropdownMenuContent align="end" className="min-w-44 whitespace-nowrap">
@@ -5934,8 +5943,8 @@ function App() {
       </DropdownMenuContent>
     </DropdownMenu>;
   };
-  const taskGroups = useMemo(() => boardGroups.map((group) => ({ ...group, tasks: filterVisibleTasks(group.tasks, collapsedTaskIds) })), [boardGroups, collapsedTaskIds]);
-  const visibleTasks = useMemo(() => taskGroups.flatMap((group) => collapsedTaskIds.has(group.key) ? [] : group.tasks), [taskGroups, collapsedTaskIds]);
+  const taskGroups = useMemo(() => filteredBoardGroups.map((group) => ({ ...group, tasks: isTaskFilterActive ? group.tasks : filterVisibleTasks(group.tasks, collapsedTaskIds) })), [filteredBoardGroups, collapsedTaskIds, isTaskFilterActive]);
+  const visibleTasks = useMemo(() => taskGroups.flatMap((group) => !isTaskFilterActive && collapsedTaskIds.has(group.key) ? [] : group.tasks), [taskGroups, collapsedTaskIds, isTaskFilterActive]);
   const taskLayout = useMemo(() => taskListMetadata(tasks, taskGroups, collapsedTaskIds), [tasks, taskGroups, collapsedTaskIds]);
   const visibleTaskIndexes = useMemo(() => new Map(visibleTasks.map((task, index) => [task.id, index])), [visibleTasks]);
   const selectedTaskRun = selectedTask ? taskRuns[selectedTask.id] : null;
@@ -6247,6 +6256,7 @@ function App() {
     </DropdownMenuContent>
   </DropdownMenu>;
   const endTaskDrag = (event: DragEndEvent) => {
+    if (taskFilter.trim()) return;
     const { source, target, position } = event.operation;
     if (event.canceled || !source || !target) return;
     const task = tasks.find((item) => item.id === String(source.id));
@@ -6306,6 +6316,7 @@ function App() {
   const endBoardDrag = (event: DragEndEvent) => {
     const { source, target } = event.operation;
     setBoardDropTarget(null);
+    if (taskFilter.trim()) return;
     if (event.canceled || !source || !target) return;
     if (source.id === target.id) {
       if (!isSortable(source) || source.index === source.initialIndex && source.group === source.initialGroup) return;
@@ -6924,10 +6935,10 @@ function App() {
           {tasksTabActive ? (
             <>
               <div className="ios-file-sidebar-header task-list-header flex shrink-0 items-center justify-between gap-3">
-                <div className="flex items-center gap-3"><h2>Tasks</h2><div role="group" aria-label="Task view" className="task-view-switch"><button type="button" aria-pressed={taskView === "list"} onClick={() => { setTaskView("list"); setBoardDrawerOpen(false); setBoardAddingSubtaskId(null); }}><ListTodo size={14} /> List</button><button type="button" aria-pressed={taskView === "kanban"} onClick={() => { setTaskView("kanban"); setBoardDrawerOpen(false); }}><LayoutGrid size={14} /> Kanban</button><button type="button" aria-pressed={taskView === "gantt"} onClick={() => { setTaskView("gantt"); setBoardDrawerOpen(false); }}><ChartGantt size={14} /> Gantt</button></div></div>
+                <div className="flex min-w-0 flex-1 flex-wrap items-center gap-3"><h2>Tasks</h2><div role="group" aria-label="Task view" className="task-view-switch"><button type="button" aria-pressed={taskView === "list"} onClick={() => { setTaskView("list"); setBoardDrawerOpen(false); setBoardAddingSubtaskId(null); }}><ListTodo size={14} /> List</button><button type="button" aria-pressed={taskView === "kanban"} onClick={() => { setTaskView("kanban"); setBoardDrawerOpen(false); }}><LayoutGrid size={14} /> Kanban</button><button type="button" aria-pressed={taskView === "gantt"} onClick={() => { setTaskView("gantt"); setBoardDrawerOpen(false); }}><ChartGantt size={14} /> Gantt</button></div><TaskFilter value={taskFilter} onChange={setTaskFilter} fields={taskFilterOptions} error={parsedTaskFilter.error} /></div>
                 <NewTaskButton key={repository?.rootPath} statuses={boardStatusColumns} defaultStatus={taskStatuses.defaultStatus} onCreate={({ status, ...draft }) => createTask(null, status, draft)} />
               </div>
-              {taskView === "gantt" ? <TaskGantt tasks={tasks} groups={boardGroups} onOpenTask={(task) => openBoardTask(task, "detail")} renderTaskOptions={renderTaskOptions} renderStatusOptions={(group) => renderStatusOptions(group.status, group.label)} renderAgentStatus={(task) => {
+              {taskView === "gantt" ? <TaskGantt tasks={filteredTasks} groups={filteredBoardGroups} onOpenTask={(task) => openBoardTask(task, "detail")} renderTaskOptions={renderTaskOptions} renderStatusOptions={(group) => renderStatusOptions(group.status, group.label)} renderAgentStatus={(task) => {
                 const run = taskRuns[task.id];
                 const attention = taskAttention(task, run);
                 if (run?.input || run?.approval) {
@@ -6937,7 +6948,7 @@ function App() {
                 if (run || taskStartingIds.has(task.id)) return <span role="img" aria-label="Agent working" title={run?.status ?? "Agent starting"}><LoaderCircle size={13} className="animate-spin" /></span>;
                 return attention ? <span role="img" aria-label={attention} title={attention} className="task-attention"><CircleAlert size={12} /></span> : null;
               }} /> : taskView === "kanban" ? <div className="task-board-scroll min-h-0 flex-1 overflow-x-auto overflow-y-hidden px-4 pb-4"><div className="task-board flex h-full min-h-0 items-stretch gap-3"><DragDropProvider onDragMove={previewBoardDrag} onDragOver={overBoardDrag} onDragEnd={endBoardDrag}>
-                {boardGroups.map((group) => {
+                {filteredBoardGroups.map((group) => {
                   const draftKey = `status:${group.status}`;
                   return <Fragment key={group.key}><BoardColumnTarget id={group.key} board>{({ ref, isDropTarget }) => <section ref={ref} data-drop-target={boardDropTarget?.status === group.status || isDropTarget} className={`task-board-column flex h-full min-h-0 flex-col rounded-xl border ${boardDropTarget?.status === group.status || isDropTarget ? "border-[#A3FF12] bg-[#183522]" : "border-[#294536] bg-[#111A15]"}`} aria-label={`${group.label} tasks`}>
                     <header className="flex min-h-12 items-center gap-2 border-b border-[#294536] px-3">
@@ -6952,7 +6963,7 @@ function App() {
                       const attention = taskAttention(task, run);
                       const color = taskColors.find((item) => item.value === task.color)!;
                       const visibleCustomFields = customFields.filter((field) => field.showOnCards && taskCustomFieldLabel(task, field));
-                      return <SortableBoardTask key={task.id} id={task.id} index={index} group={group.key}>{({ ref, isDragging }) => <div ref={ref} tabIndex={0} role="group" data-drop-position={boardDropTarget?.taskId === task.id ? boardDropTarget.position : undefined} aria-label={`Drag ${task.title}`} onClick={(event) => { if (event.currentTarget.contains(event.target as Node) && !event.defaultPrevented && !(event.target as HTMLElement).closest("button, input, textarea")) openBoardTask(task); }} className={`task-board-card rounded-lg border bg-[#0B110E] p-3 ${isDragging ? "task-row-dragging" : ""}`} style={{ borderLeftColor: task.color === "clear" ? undefined : color.color, borderLeftWidth: task.color === "clear" ? undefined : 3 }}>
+                      return <SortableBoardTask key={task.id} id={task.id} index={index} group={group.key}>{({ ref, isDragging }) => <div ref={taskFilter.trim() ? undefined : ref} tabIndex={0} role="group" data-drop-position={boardDropTarget?.taskId === task.id ? boardDropTarget.position : undefined} aria-label={taskFilter.trim() ? task.title : `Drag ${task.title}`} onClick={(event) => { if (event.currentTarget.contains(event.target as Node) && !event.defaultPrevented && !(event.target as HTMLElement).closest("button, input, textarea")) openBoardTask(task); }} className={`task-board-card rounded-lg border bg-[#0B110E] p-3 ${isDragging ? "task-row-dragging" : ""}`} style={{ borderLeftColor: task.color === "clear" ? undefined : color.color, borderLeftWidth: task.color === "clear" ? undefined : 3, cursor: taskFilter.trim() ? "default" : undefined }}>
                         <div className="flex items-start gap-2"><button type="button" onClick={() => openBoardTask(task)} className="pointer-events-none min-w-0 flex-1 break-words text-left text-sm font-medium text-[#E8FFF0] hover:underline">{task.title}</button>{renderTaskOptions(task)}</div>
                         {parent && <p className="mt-1 truncate text-[11px] text-[#7C9B88]" title={parent.title}>↳ {parent.title}</p>}
                         {(visibleCustomFields.length > 0 || attention || run && !run.input && !run.approval) && <div className="mt-2 flex flex-wrap items-start gap-x-3 gap-y-1">{visibleCustomFields.map((field, fieldIndex) => <span key={field.id} className={`min-w-0 max-w-full text-xs text-[#7C9B88] ${fieldIndex > 0 ? "border-l border-[#7C9B88]/35 pl-3" : ""} ${field.multiline ? "whitespace-pre-wrap [overflow-wrap:anywhere]" : "truncate"}`} title={`${field.name}: ${taskCustomFieldLabel(task, field)}`}>{field.name}: <TaskCustomFieldValue task={task} field={field} /></span>)}{attention && <span role="status" className={`task-attention ${run?.input || run?.approval ? "task-attention-waiting" : ""}`}><CircleAlert size={12} />{attention}</span>}{run && !run.input && !run.approval && <LoaderCircle size={13} className="shrink-0 animate-spin" aria-label="Task running" />}</div>}
@@ -6968,24 +6979,24 @@ function App() {
                 <div className="task-list">
                   {taskGroups.map((group) => <Fragment key={group.key}>
                     <BoardColumnTarget id={group.key}>{({ ref, isDropTarget }) => <div ref={ref} className={`task-status-row flex min-h-10 items-center gap-2 px-3 py-1.5 ${isDropTarget ? "bg-[#294536] ring-1 ring-inset ring-[#52745d]" : ""}`}>
-                      <button type="button" aria-expanded={!collapsedTaskIds.has(group.key)} aria-label={`${collapsedTaskIds.has(group.key) ? "Expand" : "Collapse"} ${group.label}`} onClick={() => setCollapsedTaskIds((current) => { const next = new Set(current); if (next.has(group.key)) next.delete(group.key); else next.add(group.key); return next; })} className="grid size-5 shrink-0 place-items-center text-[#7C9B88]">{collapsedTaskIds.has(group.key) ? <ChevronRight size={14} /> : <ChevronDown size={14} />}</button>
+                      {!isTaskFilterActive && <button type="button" aria-expanded={!collapsedTaskIds.has(group.key)} aria-label={`${collapsedTaskIds.has(group.key) ? "Expand" : "Collapse"} ${group.label}`} onClick={() => setCollapsedTaskIds((current) => { const next = new Set(current); if (next.has(group.key)) next.delete(group.key); else next.add(group.key); return next; })} className="grid size-5 shrink-0 place-items-center text-[#7C9B88]">{collapsedTaskIds.has(group.key) ? <ChevronRight size={14} /> : <ChevronDown size={14} />}</button>}
                       <ListTodo size={15} className="shrink-0 text-[#7C9B88]" />
                       <span className="min-w-0 flex-1 truncate text-sm font-medium text-[#E8FFF0]">{group.label}</span>
                       <span className="text-xs text-[#7C9B88]">{group.tasks.length}</span>
                       {renderStatusOptions(group.status, group.label)}
                     </div>}</BoardColumnTarget>
-                    {!collapsedTaskIds.has(group.key) && <>
+                    {(isTaskFilterActive || !collapsedTaskIds.has(group.key)) && <>
                     {group.tasks.map((task) => {
                   const index = visibleTaskIndexes.get(task.id)!;
                   const run = taskRuns[task.id];
                   const attention = taskAttention(task, run);
-                  const hasChildren = taskLayout.parents.has(task.id);
+                  const hasChildren = !isTaskFilterActive && taskLayout.parents.has(task.id);
                   const collapsed = collapsedTaskIds.has(task.id);
                   const color = taskColors.find((item) => item.value === task.color)!;
                   const status = run?.input ? "Awaiting input" : run && !task.completed ? "Working…" : boardStatusColumns.find((item) => item.id === taskBoardStatus(task))?.label;
                   const readyToPlan = !task.completed && (task.manualStatus === null || task.manualStatus === "inbox") && !run && !task.planReady;
                   const closingParents = taskLayout.closingParents.get(task.id) ?? [];
-                  return <SortableTask key={task.id} id={task.id} index={index}>{({ ref, handleRef, isDragging }) => <Fragment><div ref={ref} onClick={(event) => { if (!(event.target as HTMLElement).closest("button, input, textarea")) openBoardTask(task); }} style={{ paddingLeft: `${12 + taskLayout.depths.get(task.id)! * 16}px` }} className={`task-row grid gap-2 py-2 pr-3 ${isDragging ? "task-row-dragging" : ""} ${selectedTaskId === task.id ? "bg-[#183522]" : "hover:bg-[#111A15]"}`}>
+                  return <SortableTask key={task.id} id={task.id} index={index} disabled={!!taskFilter.trim()}>{({ ref, handleRef, isDragging }) => <Fragment><div ref={ref} onClick={(event) => { if (!(event.target as HTMLElement).closest("button, input, textarea")) openBoardTask(task); }} style={{ paddingLeft: `${12 + taskLayout.depths.get(task.id)! * 16}px` }} className={`task-row grid gap-2 py-2 pr-3 ${isDragging ? "task-row-dragging" : ""} ${selectedTaskId === task.id ? "bg-[#183522]" : "hover:bg-[#111A15]"}`}>
                   <button ref={handleRef} type="button" className="task-drag-handle mt-[2px] self-start" aria-label={`Drag ${task.title}`}><GripVertical size={16} /></button>
                   <button type="button" role="checkbox" aria-checked={task.completed} onClick={() => setTaskStatus(task.id, task.completed ? taskStatuses.defaultStatus === "done" ? boardStatusColumns.find((status) => status.id !== "done")!.id : taskStatuses.defaultStatus : "done")} style={{ borderColor: task.color === "clear" ? undefined : color.color, borderWidth: task.color === "clear" ? 1 : 2, backgroundColor: task.completed && task.color !== "clear" ? color.color : undefined, color: task.completed && task.color !== "clear" ? "white" : undefined }} className="task-check mt-[3px] grid size-6 shrink-0 self-start place-items-center rounded-full border text-[#39FF88]">{task.completed && <Check size={13} />}</button>
                   <div className="task-row-content min-w-0">
