@@ -51,6 +51,16 @@ const urlFilter = parseTaskFilter(`"${url}" -status:Done`, filterFields);
 assert.equal(urlFilter.error, undefined);
 assert.equal(matchesTaskFilter({ ...filteredTask, description: `See ${url}` }, urlFilter.conditions, filterStatuses), true);
 assert.equal(matchesTaskFilter(filteredTask, urlFilter.conditions, filterStatuses), false);
+const networkPath = String.raw`\\server\share`;
+for (const search of [networkPath, formatTaskFilterText(networkPath)]) {
+  const pathFilter = parseTaskFilter(search, filterFields);
+  assert.equal(pathFilter.error, undefined);
+  assert.equal(matchesTaskFilter({ ...filteredTask, description: networkPath }, pathFilter.conditions, filterStatuses), true);
+  assert.equal(matchesTaskFilter({ ...filteredTask, description: String.raw`\server\share` }, pathFilter.conditions, filterStatuses), false);
+}
+const mixedFilter = parseTaskFilter(String.raw`folder\"Shared files" -status:Done`, filterFields);
+assert.equal(mixedFilter.error, undefined);
+assert.equal(mixedFilter.conditions[0]?.value, String.raw`folder\shared files`);
 const colonFields = taskFilterFields(filterStatuses, [], [{ ...filterCustomFields[1], name: "Client:Name" }]);
 const clientKey = taskFilterKey("field.Client:Name");
 assert.equal(clientKey, 'field."Client:Name"');

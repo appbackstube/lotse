@@ -22,7 +22,26 @@ export function formatTaskFilterText(text: string): string {
 }
 
 export function decodeTaskFilterText(text: string): string {
-  return text.replace(/\\(["\\])|"/g, (_match, escaped: string | undefined) => escaped ?? "");
+  let decoded = "";
+  let start = 0;
+  for (const { index, character, escaped } of taskFilterSyntax(text)) {
+    if (!escaped && character !== '"') continue;
+    decoded += text.slice(start, index) + escaped;
+    start = index + (escaped ? 2 : 1);
+  }
+  return decoded + text.slice(start);
+}
+
+function* taskFilterSyntax(text: string) {
+  let quoted = false;
+  for (let index = 0; index < text.length; index++) {
+    const character = text[index];
+    const next = text[index + 1];
+    const escaped = quoted && character === "\\" && (next === '"' || next === "\\") ? next : "";
+    if (character === '"') quoted = !quoted;
+    if (escaped || /["\s:]/.test(character)) yield { index, character, escaped, quoted };
+    if (escaped) index++;
+  }
 }
 
 function scanTaskFilter(query: string) {
@@ -30,10 +49,10 @@ function scanTaskFilter(query: string) {
   let start = 0;
   let separator = -1;
   let quoted = false;
-  for (const { 0: syntax, index } of query.matchAll(/\\["\\]|["\s:]/g)) {
-    if (syntax === '"') quoted = !quoted;
-    else if (!quoted && syntax === ":" && separator < 0) separator = index;
-    else if (!quoted && /\s/.test(syntax)) {
+  for (const { character, index, quoted: inQuotes } of taskFilterSyntax(query)) {
+    quoted = inQuotes;
+    if (!quoted && character === ":" && separator < 0) separator = index;
+    else if (!quoted && /\s/.test(character)) {
       if (start < index) tokens.push({ start, end: index, separator });
       start = index + 1;
       separator = -1;
