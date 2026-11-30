@@ -30,7 +30,7 @@ mockIPC((command, args) => {
   if (command === "load_frontend_storage") return { "chaoticreview.auth-onboarding-v1": "complete" };
   if (command === "list_branch_refs") return { refs: ["main"], remoteRefs: [], defaultBase: "main" };
   if (command === "compare_working_copy") return comparison;
-  if (command === "load_ai_settings") return { providers: [], repositoryProviders: {}, ripgrepAvailable: true, mcpUrl: "" };
+  if (command === "load_ai_settings") return { activeProvider: "synthetic", providers: [{ id: "synthetic", name: "Synthetic", baseUrl: "http://127.0.0.1:1", envKey: "SYNTHETIC_KEY" }], repositoryProviders: {}, ripgrepAvailable: true, mcpUrl: "" };
   if (["agent_models", "list_memory", "scheduler_list"].includes(command)) return [];
   if (["load_review", "github_connection"].includes(command)) return null;
   if (["task_browser_supported", "task_sandbox_supported"].includes(command) || command.startsWith("plugin:notification|")) return false;
@@ -48,6 +48,7 @@ const visibleTitle = (name: string, path: string, header: string) => {
 const click = async (label: string) => {
   const button = [...document.querySelectorAll("button")].find((item) => visible(item) && (item.getAttribute("aria-label") ?? item.textContent?.trim()) === label);
   check(button, `Missing button: ${label}`);
+  check(!button.closest("[inert]"), `Button is not interactive: ${label}`);
   await act(async () => button.click());
 };
 
