@@ -5926,6 +5926,7 @@ function App() {
   const statusDeletionIds = useMemo(() => new Map(boardGroups.map((group) => [group.status, taskSubtreeIds(tasks, group.tasks.map((task) => task.id))])), [tasks, boardGroups]);
   const taskFilterOptions = useMemo(() => taskFilterFields(boardStatusColumns, [...agents.map((agent) => agent.title), ...tasks.flatMap((task) => task.chatAgent ? [task.chatAgent.title] : [])], customFields), [boardStatusColumns, agents, tasks, customFields]);
   const parsedTaskFilter = useMemo(() => parseTaskFilter(taskFilter, taskFilterOptions), [taskFilter, taskFilterOptions]);
+  const isTaskFilterActive = !!taskFilter.trim();
   const filteredTasks = useMemo(() => parsedTaskFilter.error ? [] : tasks.filter((task) => matchesTaskFilter(task, parsedTaskFilter.conditions, boardStatusColumns)), [tasks, parsedTaskFilter, boardStatusColumns]);
   const filteredBoardGroups = useMemo(() => boardGroups.map((group) => ({ ...group, tasks: group.tasks.filter((task) => filteredTasks.includes(task)) })), [boardGroups, filteredTasks]);
   const renderStatusOptions = (status: TaskBoardStatus, label: string) => {
@@ -5938,8 +5939,8 @@ function App() {
       </DropdownMenuContent>
     </DropdownMenu>;
   };
-  const taskGroups = useMemo(() => filteredBoardGroups.map((group) => ({ ...group, tasks: taskFilter.trim() ? group.tasks : filterVisibleTasks(group.tasks, collapsedTaskIds) })), [filteredBoardGroups, collapsedTaskIds, taskFilter]);
-  const visibleTasks = useMemo(() => taskGroups.flatMap((group) => !taskFilter.trim() && collapsedTaskIds.has(group.key) ? [] : group.tasks), [taskGroups, collapsedTaskIds, taskFilter]);
+  const taskGroups = useMemo(() => filteredBoardGroups.map((group) => ({ ...group, tasks: isTaskFilterActive ? group.tasks : filterVisibleTasks(group.tasks, collapsedTaskIds) })), [filteredBoardGroups, collapsedTaskIds, isTaskFilterActive]);
+  const visibleTasks = useMemo(() => taskGroups.flatMap((group) => !isTaskFilterActive && collapsedTaskIds.has(group.key) ? [] : group.tasks), [taskGroups, collapsedTaskIds, isTaskFilterActive]);
   const taskLayout = useMemo(() => taskListMetadata(tasks, taskGroups, collapsedTaskIds), [tasks, taskGroups, collapsedTaskIds]);
   const visibleTaskIndexes = useMemo(() => new Map(visibleTasks.map((task, index) => [task.id, index])), [visibleTasks]);
   const selectedTaskRun = selectedTask ? taskRuns[selectedTask.id] : null;
@@ -6981,18 +6982,18 @@ function App() {
                 <div className="task-list">
                   {taskGroups.map((group) => <Fragment key={group.key}>
                     <BoardColumnTarget id={group.key}>{({ ref, isDropTarget }) => <div ref={ref} className={`task-status-row flex min-h-10 items-center gap-2 px-3 py-1.5 ${isDropTarget ? "bg-[#294536] ring-1 ring-inset ring-[#52745d]" : ""}`}>
-                      <button type="button" aria-expanded={!collapsedTaskIds.has(group.key)} aria-label={`${collapsedTaskIds.has(group.key) ? "Expand" : "Collapse"} ${group.label}`} onClick={() => setCollapsedTaskIds((current) => { const next = new Set(current); if (next.has(group.key)) next.delete(group.key); else next.add(group.key); return next; })} className="grid size-5 shrink-0 place-items-center text-[#7C9B88]">{collapsedTaskIds.has(group.key) ? <ChevronRight size={14} /> : <ChevronDown size={14} />}</button>
+                      {!isTaskFilterActive && <button type="button" aria-expanded={!collapsedTaskIds.has(group.key)} aria-label={`${collapsedTaskIds.has(group.key) ? "Expand" : "Collapse"} ${group.label}`} onClick={() => setCollapsedTaskIds((current) => { const next = new Set(current); if (next.has(group.key)) next.delete(group.key); else next.add(group.key); return next; })} className="grid size-5 shrink-0 place-items-center text-[#7C9B88]">{collapsedTaskIds.has(group.key) ? <ChevronRight size={14} /> : <ChevronDown size={14} />}</button>}
                       <ListTodo size={15} className="shrink-0 text-[#7C9B88]" />
                       <span className="min-w-0 flex-1 truncate text-sm font-medium text-[#E8FFF0]">{group.label}</span>
                       <span className="text-xs text-[#7C9B88]">{group.tasks.length}</span>
                       {renderStatusOptions(group.status, group.label)}
                     </div>}</BoardColumnTarget>
-                    {(!!taskFilter.trim() || !collapsedTaskIds.has(group.key)) && <>
+                    {(isTaskFilterActive || !collapsedTaskIds.has(group.key)) && <>
                     {group.tasks.map((task) => {
                   const index = visibleTaskIndexes.get(task.id)!;
                   const run = taskRuns[task.id];
                   const attention = taskAttention(task, run);
-                  const hasChildren = taskLayout.parents.has(task.id);
+                  const hasChildren = !isTaskFilterActive && taskLayout.parents.has(task.id);
                   const collapsed = collapsedTaskIds.has(task.id);
                   const color = taskColors.find((item) => item.value === task.color)!;
                   const status = run?.input ? "Awaiting input" : run && !task.completed ? "Working…" : boardStatusColumns.find((item) => item.id === taskBoardStatus(task))?.label;

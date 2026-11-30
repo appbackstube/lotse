@@ -14,34 +14,56 @@ export function taskFilterFields(statuses: TaskStatus[], agentNames: string[], c
 }
 
 export function taskFilterKey(key: string): string {
-  return key.startsWith("field.") && /\s/.test(key.slice(6)) ? `field."${key.slice(6)}"` : key;
+  return key.startsWith("field.") ? `field.${formatTaskFilterText(key.slice(6))}` : key;
 }
 
-export function taskFilterToken(query: string, cursor: number): { start: number; token: string } {
-  const prefix = query.slice(0, cursor);
+export function formatTaskFilterText(text: string): string {
+  return /[\s:"\\]/.test(text) ? `"${text.replace(/["\\]/g, "\\$&")}"` : text;
+}
+
+export function decodeTaskFilterText(text: string): string {
+  return text.replace(/\\(["\\])|"/g, (_match, escaped: string | undefined) => escaped ?? "");
+}
+
+function scanTaskFilter(query: string) {
+  const tokens: { start: number; end: number; separator: number }[] = [];
   let start = 0;
+  let separator = -1;
   let quoted = false;
-  for (let index = 0; index < prefix.length; index++) {
-    if (prefix[index] === '"') quoted = !quoted;
-    if (!quoted && /\s/.test(prefix[index])) start = index + 1;
+  for (const { 0: syntax, index } of query.matchAll(/\\["\\]|["\s:]/g)) {
+    if (syntax === '"') quoted = !quoted;
+    else if (!quoted && syntax === ":" && separator < 0) separator = index;
+    else if (!quoted && /\s/.test(syntax)) {
+      if (start < index) tokens.push({ start, end: index, separator });
+      start = index + 1;
+      separator = -1;
+    }
   }
-  return { start, token: prefix.slice(start) };
+  if (start < query.length) tokens.push({ start, end: query.length, separator });
+  return { tokens, quoted };
+}
+
+export function taskFilterToken(query: string, cursor: number) {
+  const span = scanTaskFilter(query).tokens.find(({ start, end }) => start <= cursor && cursor <= end);
+  if (!span) return { start: cursor, end: cursor, token: "", separator: -1 };
+  const { start, end, separator } = span;
+  return { start, end, token: query.slice(start, cursor), separator: separator >= start && separator < cursor ? separator - start : -1 };
 }
 
 export function parseTaskFilter(query: string, fields: TaskFilterField[]): { conditions: Condition[]; error?: string } {
-  if ((query.match(/"/g)?.length ?? 0) % 2) return { conditions: [], error: "Close the quotation mark." };
-  const tokens = query.match(/(?:[^\s"]|"[^"]*")+/g) ?? [];
+  const { tokens, quoted } = scanTaskFilter(query);
+  if (quoted) return { conditions: [], error: "Close the quotation mark." };
   const conditions: Condition[] = [];
-  for (const token of tokens) {
-    const negative = token.startsWith("-");
-    const text = negative ? token.slice(1) : token;
-    const colon = text.indexOf(":");
+  for (const { start, end, separator } of tokens) {
+    const negative = query[start] === "-";
+    const textStart = negative ? start + 1 : start;
+    const text = query.slice(textStart, end);
     if (!text) return { conditions: [], error: "Enter a term after - ." };
-    if (colon === -1) { conditions.push({ value: text.replace(/"/g, "").toLowerCase(), negative }); continue; }
-    const key = text.slice(0, colon).replace(/"/g, "").toLowerCase();
+    if (separator === -1) { conditions.push({ value: decodeTaskFilterText(text).toLowerCase(), negative }); continue; }
+    const key = decodeTaskFilterText(query.slice(textStart, separator)).toLowerCase();
     const matches = fields.filter((field) => field.key.toLowerCase() === key);
     if (matches.length !== 1) return { conditions: [], error: matches.length ? `Ambiguous filter: ${key}` : `Unknown filter: ${key}` };
-    const value = text.slice(colon + 1).replace(/"/g, "").toLowerCase();
+    const value = decodeTaskFilterText(query.slice(separator + 1, end)).toLowerCase();
     if (!value) return { conditions: [], error: `Enter a value for ${key}.` };
     conditions.push({ field: matches[0], value, negative });
   }

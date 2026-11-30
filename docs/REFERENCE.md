@@ -46,6 +46,8 @@ For speech output, select an MP3-compatible OpenRouter speech model and one of i
 
 The task search beside the view switcher filters List, Kanban and Gantt together. Combine words with filters using AND, prefix a term with `-` to exclude it, and quote names or values containing spaces: `status:"In development" -field.Priority:Low`. The suggestions list configured statuses, agent names, and custom fields; select fields offer their configured values. Text fields match substrings, while status, agent and select values match exactly, ignoring case. Unknown, incomplete or ambiguous filters show an error instead of results. Clear the search to reorder tasks or delete all cards in a status. Filters reset when switching repositories.
 
+Use `\"` for a literal double quote and `\\` for a literal backslash in a quoted name or value, for example `agent:"QA \"Lead\""`. Suggestions escape these characters automatically.
+
 Use **Settings → Tasks → Task statuses** to add or rename statuses, reorder them by dragging or using the arrow buttons, and choose the default for new tasks. Settings belong to the current repository. The same names and order appear in List, Kanban, Gantt and task status menus; changing the default does not move existing tasks.
 
 Deleting a status requires a replacement for its tasks. The completion status can be renamed or reordered, but remains available for completed tasks. Keep at least one other status. Agents discover the configured status IDs with `get_task_start_context` or `get_tasks`.

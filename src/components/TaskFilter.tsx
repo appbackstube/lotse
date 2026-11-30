@@ -1,24 +1,23 @@
 import { useRef, useState } from "react";
 import { Search, X } from "lucide-react";
-import { taskFilterKey, taskFilterToken, type TaskFilterField } from "../taskFilter";
+import { decodeTaskFilterText, formatTaskFilterText, taskFilterKey, taskFilterToken, type TaskFilterField } from "../taskFilter";
 
 export function TaskFilter({ value, onChange, fields, error }: { value: string; onChange: (value: string) => void; fields: TaskFilterField[]; error?: string }) {
   const input = useRef<HTMLInputElement>(null);
   const [open, setOpen] = useState(false);
   const [cursor, setCursor] = useState(0);
-  const { start, token } = taskFilterToken(value, cursor);
+  const { start, end, token, separator: colon } = taskFilterToken(value, cursor);
   const negative = token.startsWith("-") ? "-" : "";
-  const plain = negative ? token.slice(1) : token;
-  const colon = plain.indexOf(":");
-  const key = plain.slice(0, colon).replace(/"/g, "").toLowerCase();
+  const key = colon < 0 ? "" : decodeTaskFilterText(token.slice(negative.length, colon)).toLowerCase();
   const field = colon >= 0 ? fields.find((item) => item.key.toLowerCase() === key) : undefined;
-  const typed = (colon >= 0 ? plain.slice(colon + 1) : plain).replace(/"/g, "").toLowerCase();
+  const typed = decodeTaskFilterText(token.slice(colon >= 0 ? colon + 1 : negative.length)).toLowerCase();
   const displayedError = colon >= 0 && field && !typed ? undefined : error;
   const options = colon < 0
     ? fields.filter((item) => item.key.toLowerCase().includes(typed)).map((item) => ({ label: `${taskFilterKey(item.key)}:`, detail: item.label, replacement: `${negative}${taskFilterKey(item.key)}:` }))
-    : (field?.values ?? []).filter((item) => item.toLowerCase().includes(typed)).map((item) => ({ label: item, detail: field!.label, replacement: `${negative}${taskFilterKey(field!.key)}:${/\s/.test(item) ? `"${item}"` : item} ` }));
+    : (field?.values ?? []).filter((item) => item.toLowerCase().includes(typed)).map((item) => ({ label: item, detail: field!.label, replacement: `${negative}${taskFilterKey(field!.key)}:${formatTaskFilterText(item)} ` }));
   const insert = (replacement: string) => {
-    const next = value.slice(0, start) + replacement + value.slice(cursor);
+    const suffix = value.slice(end);
+    const next = value.slice(0, start) + replacement + (replacement.endsWith(" ") ? suffix.replace(/^ /, "") : suffix);
     const position = start + replacement.length;
     onChange(next); setCursor(position); setOpen(true);
     requestAnimationFrame(() => { input.current?.focus(); input.current?.setSelectionRange(position, position); });
