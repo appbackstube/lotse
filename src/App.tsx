@@ -1397,14 +1397,14 @@ function AiChatPanel({
           )}
         </div>
       </div>
+      {(agentInput || agentApproval || variablePrompt) && <div className="min-h-0 max-h-[45%] shrink-0 overflow-y-auto px-3 pb-2">
+        <div className="mx-auto w-full max-w-[960px] space-y-2 rounded-xl shadow-[0_12px_36px_rgba(0,0,0,0.18)]">
+          {agentInput && <TaskQuestion input={agentInput} onSubmit={onAnswerInput} onCancel={onCancelInput} />}
+          {agentApproval && <TaskApproval approval={agentApproval} responding={approvalResponding} onRespond={onRespondApproval} />}
+          {variablePrompt && <PlaybookQuestion key={variablePrompt.id} playbook={variablePrompt} onSubmit={onSubmitPlaybookValues} onCancel={onCancelPlaybook} />}
+        </div>
+      </div>}
       <div className={`ios-chat-composer-wrap z-10 shrink-0 ${emptyCenteredChat ? "absolute inset-x-0 top-1/2 -translate-y-1/2" : "relative"}`}>
-        {(agentInput || agentApproval || variablePrompt) && <div className="pointer-events-none absolute inset-x-3 bottom-[calc(100%+8px)]">
-          <div className="pointer-events-auto mx-auto max-h-[45vh] w-full max-w-[960px] space-y-2 overflow-y-auto rounded-xl shadow-[0_12px_36px_rgba(0,0,0,0.18)]">
-            {agentInput && <TaskQuestion input={agentInput} onSubmit={onAnswerInput} onCancel={onCancelInput} />}
-            {agentApproval && <TaskApproval approval={agentApproval} responding={approvalResponding} onRespond={onRespondApproval} />}
-            {variablePrompt && <PlaybookQuestion key={variablePrompt.id} playbook={variablePrompt} onSubmit={onSubmitPlaybookValues} onCancel={onCancelPlaybook} />}
-          </div>
-        </div>}
         {emptyCenteredChat && <><h1 className="mb-1 text-center text-[28px] font-bold tracking-tight text-[#E8FFF0]">What's next?</h1><p className="mb-4 text-center text-sm text-[#7C9B88]">Tip: Use Plan mode first for better results, or start iterating on your idea right away.</p></>}
         {taskMode && error && <div role="alert" className="ios-error-callout mx-auto mb-3 flex w-full max-w-[960px] items-start gap-2.5 rounded-lg px-3 py-2.5 text-sm font-medium"><CircleAlert size={17} className="mt-0.5 shrink-0" /><span className="min-w-0 flex-1 break-words">{error}</span><button type="button" onClick={onDismissError} aria-label="Dismiss error" className="grid size-6 shrink-0 place-items-center rounded hover:bg-black/5"><X size={15} /></button></div>}
         {taskMode && taskSelected && taskLocation === "worktree" && !taskLocationLocked && !taskStartSelected(taskWorktreeStart) && <p className="mx-auto mb-2 w-full max-w-[960px] px-3 text-xs text-[#7C9B88]">Choose a start branch or the current workspace in Details before sending.</p>}
