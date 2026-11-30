@@ -570,6 +570,18 @@ textarea:focus-visible {
 .task-view-switch button { display: inline-flex; align-items: center; gap: 5px; min-height: 27px; padding: 0 8px; border-radius: 6px; color: var(--ios-secondary-label); font-size: 12px; }
 .task-view-switch button[aria-pressed="true"] { background: var(--ios-grouped-background); color: var(--ios-label); }
 .task-view-switch button:focus-visible, .task-board-card button:focus-visible { outline: 2px solid var(--ios-tint); outline-offset: 2px; }
+.task-filter { position: relative; flex: 1 1 220px; min-width: 160px; }
+.task-filter .ios-sidebar-search input { flex: 1; min-width: 0; border: 0; outline: 0; background: transparent; color: var(--ios-label); }
+.task-filter .ios-sidebar-search input::placeholder { color: var(--ios-secondary-label); }
+.task-filter .ios-sidebar-search button { color: var(--ios-secondary-label); }
+.task-filter-popup { position: absolute; z-index: 30; top: 38px; left: 0; right: 0; max-height: 360px; overflow: auto; border: 1px solid var(--ios-separator); border-radius: 10px; padding: 4px; background: var(--ios-elevated-background); box-shadow: 0 12px 30px #0002; }
+.task-filter-caption, .task-filter-help, .task-filter-error { padding: 7px 8px; font-size: 11px; color: var(--ios-secondary-label); }
+.task-filter-error { color: var(--ios-red-label); }
+.task-filter-help { border-top: 1px solid var(--ios-separator); line-height: 1.5; }
+.task-filter-option { display: flex; width: 100%; align-items: center; gap: 10px; min-height: 30px; border-radius: 7px; padding: 5px 8px; text-align: left; }
+.task-filter-option:hover, .task-filter-option:focus-visible { background: var(--ios-fill-strong); }
+.task-filter-option span { flex: 1; }
+.task-filter-option small { color: var(--ios-secondary-label); }
 .task-board-scroll { background: var(--ios-background); }
 .task-gantt-scroll { background: var(--ios-background); }
 .task-gantt-table { overflow: clip; border: 1px solid var(--ios-separator); border-radius: 10px; }
