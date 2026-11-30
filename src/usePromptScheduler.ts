@@ -86,6 +86,7 @@ export function usePromptScheduler(options: Options) {
     tick();
     return () => {
       disposed = true; invalidate();
+      tickPending.current = false;
       window.clearInterval(interval);
       window.removeEventListener("focus", tick);
       document.removeEventListener("visibilitychange", tick);
