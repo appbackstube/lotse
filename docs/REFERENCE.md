@@ -151,6 +151,8 @@ Schedules run only while their repository is open, including from Workspace or M
 
 Marking a task Done pauses its schedules; reopen the task before explicitly resuming them. Failed, cancelled, or interrupted runs also pause for inspection and manual retry. Pausing/deleting a schedule leaves an already running agent active. An app closure after dispatch can leave an uncertain run, which is paused rather than replayed automatically.
 
+Schedules whose task no longer exists remain visible and paused until explicitly deleted. Deleting an already removed schedule is safe; schedules belonging to other repositories remain untouched.
+
 Agents use `create_prompt_schedule` (`taskId`, `title`, `prompt`, future `runAt` in Unix milliseconds, optional positive integer `intervalMinutes`), `list_prompt_schedules`, `update_prompt_schedule` (`id`, optional title/prompt/timing/enabled fields), and `delete_prompt_schedule` (`id`). Set `intervalMinutes` to null when updating to switch back to one-time. Repository scope is inferred from the agent connection. Prompts use the task's current chat settings and do not consume drafts or pending attachments.
 
 Schedules persist in `prompt-schedules.json` in app data. Restart the desktop app after installing this backend change. Run `npm test` and `cargo test --manifest-path src-tauri/Cargo.toml --lib` for data/backend checks. Open `/scripts/scheduler-ui.html` through Vite for synthetic lifecycle/UI checks; add `?preview` or `?preview&theme=dark` for sample views. These checks never start a live agent.

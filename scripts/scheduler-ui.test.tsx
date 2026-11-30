@@ -16,6 +16,7 @@ let fixtureRoot: ReturnType<typeof createRoot> | undefined;
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 const preview = new URL(location.href).searchParams.has("preview");
+const orphanPreview = preview && new URL(location.href).searchParams.has("orphan");
 if (new URL(location.href).searchParams.get("theme") === "dark") {
   const style = document.createElement("style");
   style.textContent = [...document.styleSheets].flatMap((sheet) => [...sheet.cssRules])
@@ -26,6 +27,7 @@ if (new URL(location.href).searchParams.get("theme") === "dark") {
 const task = normalizeTask({ id: "12345678-1234-1234-1234-123456789abc", title: "Check the release build", chatMode: "plan", attachments: [{ kind: "image", path: "/synthetic/draft.png", name: "draft.png" }] })!;
 const makeSchedule = (id: string, changes: Partial<PromptSchedule> = {}): PromptSchedule => ({ id, repositoryRoot: "/repo", taskId: task.id, title: `Check ${id}`, prompt: "Check the build and report any failures.\nKeep the result in this task.", runAt: Date.now() + 3600_000, intervalMinutes: 60, enabled: true, nextRunAt: Date.now() + 3600_000, runNowRequested: false, pauseReason: null, latestRun: null, ...changes });
 let saved = [makeSchedule("build"), makeSchedule("tests", { intervalMinutes: null })];
+if (orphanPreview) saved.push(makeSchedule("orphan", { taskId: "deleted-task", enabled: false, pauseReason: "Task no longer exists in this repository." }));
 const storage: Record<string, string> = {};
 const sends: QueuedChatMessage[] = [];
 let root = "/repo";
