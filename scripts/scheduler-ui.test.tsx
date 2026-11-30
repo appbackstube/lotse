@@ -38,6 +38,7 @@ let holdNextList = false;
 let releaseList: (() => void) | undefined;
 let holdDelete = false;
 let releaseDelete: (() => void) | undefined;
+let deleteError = "";
 let listReads = 0;
 let tasks = [task];
 mockWindows("main");
@@ -78,6 +79,7 @@ mockIPC(async (command, args: any) => {
   if (command === "scheduler_run_now") { if (s) s.runNowRequested = true; await emit("prompt-schedules-changed"); return; }
   if (command === "scheduler_delete") {
     if (holdDelete) await new Promise<void>((resolve) => { releaseDelete = resolve; });
+    if (deleteError) throw new Error(deleteError);
     saved = saved.filter((entry) => entry.id !== args.id);
     await emit("prompt-schedules-changed");
     return;
@@ -198,13 +200,21 @@ try {
     await act(async () => { releaseList!(); }); await settle();
     await act(async () => { await emit("prompt-schedules-changed"); }); await settle();
     check(listReads === readsDuringDelete, "Poll read a snapshot during deletion");
+    deleteError = "Cannot save schedules: disk is full";
     await act(async () => { releaseDelete!(); }); await settle();
+    check(listReads >= readsDuringDelete + 3, "Queued poll did not run after the failed deletion");
+    check(document.querySelector('[role="dialog"] [role="alert"]')?.textContent === deleteError, "Queued poll hid the deletion error");
+    check(controller.schedules.some((entry) => entry.id === "tests"), "Failed deletion removed the schedule from the list");
+    deleteError = "";
+    holdDelete = false;
+    await click("Delete Check tests");
     check(saved.length === 1 && controller.schedules.every((entry) => entry.id !== "tests"), "Deleted schedule remained visible");
+    check(!controller.error, "Successful retry did not clear the deletion error");
     const title = document.querySelector<HTMLButtonElement>(".scheduler-modal .github-inbox-title")!;
     await act(async () => { title.click(); }); await settle();
     check(openedTask === task.id, "Task navigation failed");
   }
-  document.getElementById("result")!.textContent = preview ? "Synthetic scheduler preview — no live agents." : "PASS: badge, controls, idle/queue deferral, catch-up, isolated message, Run now after active poll, failure pause, Done guard, reopening, repository isolation, delayed claim guard, modal, delete during polling, task navigation.";
+  document.getElementById("result")!.textContent = preview ? "Synthetic scheduler preview — no live agents." : "PASS: badge, controls, idle/queue deferral, catch-up, isolated message, Run now after active poll, failure pause, Done guard, reopening, repository isolation, delayed claim guard, modal, deletion error survives polling, successful retry, task navigation.";
 } catch (error) { document.getElementById("result")!.textContent = `FAIL: ${error instanceof Error ? error.stack : String(error)}`; } finally {
   if (!new URLSearchParams(location.search).has("preview")) await act(async () => fixtureRoot?.unmount());
 }
