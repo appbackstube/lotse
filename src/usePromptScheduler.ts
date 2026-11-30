@@ -23,10 +23,17 @@ export function usePromptScheduler(options: Options) {
   const listVersion = useRef(0);
   const invalidate = useCallback(() => { epoch.current++; }, []);
   const processing = useRef(false);
+  const mutating = useRef(false);
+  const tickPending = useRef(false);
   const tickRef = useRef<() => Promise<void>>(async () => {});
 
   tickRef.current = async () => {
-    if (processing.current || !latest.current.rootPath || !latest.current.ready) return;
+    if (!latest.current.rootPath || !latest.current.ready) return;
+    if (processing.current || mutating.current) {
+      tickPending.current = true;
+      return;
+    }
+    tickPending.current = false;
     processing.current = true;
     const root = latest.current.rootPath;
     const generation = epoch.current;
@@ -34,10 +41,10 @@ export function usePromptScheduler(options: Options) {
     const active = () => generation === epoch.current && latest.current.rootPath === root && latest.current.ready;
     try {
       await fileStore.flush();
-      if (!active()) return;
+      if (!active() || version !== listVersion.current) return;
       const entries = await invoke<PromptSchedule[]>("scheduler_list");
-      if (!active()) return;
-      if (version === listVersion.current) { setSchedules(entries); setError(""); }
+      if (!active() || version !== listVersion.current) return;
+      setSchedules(entries); setError("");
       for (const schedule of entries) {
         if (!active() || version !== listVersion.current) break;
         const state = latest.current;
@@ -56,12 +63,15 @@ export function usePromptScheduler(options: Options) {
           if (!accepted) await finishSchedule(claimed, "failed", "The task could not start. Check its error before retrying.");
         } catch (error) { await finishSchedule(claimed, "failed", message(error)); }
       }
-      if (active()) {
+      if (active() && version === listVersion.current) {
         const refreshed = await invoke<PromptSchedule[]>("scheduler_list");
         if (active() && version === listVersion.current) setSchedules(refreshed);
       }
     } catch (error) { if (active() && version === listVersion.current) setError(message(error)); }
-    finally { processing.current = false; }
+    finally {
+      processing.current = false;
+      if (tickPending.current) void tickRef.current();
+    }
   };
 
   useEffect(() => {
@@ -88,7 +98,8 @@ export function usePromptScheduler(options: Options) {
 
   const action = async (command: string, args: Record<string, unknown>) => {
     const root = latest.current.rootPath;
-    if (!root || !latest.current.ready) return;
+    if (!root || !latest.current.ready || mutating.current) return;
+    mutating.current = true;
     const version = ++listVersion.current;
     const generation = epoch.current;
     const active = () => generation === epoch.current && latest.current.rootPath === root && latest.current.ready;
@@ -98,6 +109,7 @@ export function usePromptScheduler(options: Options) {
       if (!active()) return;
       await invoke(command, args);
       if (!active()) return;
+      if (command === "scheduler_run_now") tickPending.current = true;
       const entries = await invoke<PromptSchedule[]>("scheduler_list");
       if (active() && version === listVersion.current) setSchedules(entries);
     } catch (error) {
@@ -109,7 +121,11 @@ export function usePromptScheduler(options: Options) {
         } catch { if (active()) setError(message(error)); }
       }
     }
-    finally { setActionBusy(false); }
+    finally {
+      mutating.current = false;
+      setActionBusy(false);
+      if (tickPending.current) void tickRef.current();
+    }
   };
 
   return { schedules: options.ready ? schedules.filter((schedule) => schedule.repositoryRoot === options.rootPath) : [], error, actionBusy,
