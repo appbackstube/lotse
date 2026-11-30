@@ -123,16 +123,24 @@ try {
   await turnEvent(0, "userInputResolved", { requestId: 102 });
   check(button("Show agent requests"), "Resolving another card reopened the stack");
   await approval(0, 104, "Workspace permission", "agent"); count(3);
-  await turnEvent(1, "chat", { requestId: "run-2", threadId: "thread-2", turnId: "turn-2", kind: "assistantDelta", delta: `Context before the question. ${"Earlier chat text remains readable. ".repeat(30)} Final chat line before the question.` });
+  await turnEvent(1, "chat", { requestId: "run-2", threadId: "thread-2", turnId: "turn-2", kind: "assistantDelta", delta: `Context before the question. ${"Earlier chat text remains readable. ".repeat(100)} Final chat line before the question.` });
   await card("Can I release?"); await click(button("Answer"));
   check(document.querySelector('[role="dialog"]')?.textContent?.includes("Release"), "Answer opened the wrong task");
   const panel = document.querySelector<HTMLElement>('[role="dialog"] .ios-chat-panel')!;
   const chatScroll = panel.querySelector<HTMLElement>('.ios-chat-scroll')!;
+  await turnEvent(1, "userInputResolved", { requestId: 101 });
+  await act(async () => { chatScroll.scrollTop = chatScroll.scrollHeight; chatScroll.dispatchEvent(new Event("scroll")); });
+  await question(1, 101, "Can I release?");
+  check(chatScroll.scrollHeight - chatScroll.scrollTop - chatScroll.clientHeight < 2, "Question must preserve follow-at-bottom");
+  await act(async () => { chatScroll.scrollTop = 0; chatScroll.dispatchEvent(new Event("scroll")); });
+  await turnEvent(1, "userInputResolved", { requestId: 101 });
+  await question(1, 101, "Can I release?");
+  check(chatScroll.scrollTop === 0, "Question must not move a user reading earlier messages");
   const questionForm = [...panel.querySelectorAll('form')].find(form => form.textContent?.includes('Agent question'))!;
   const questionScroll = questionForm.parentElement!.parentElement!;
   const checkQuestionLayout = () => {
     check(chatScroll.getBoundingClientRect().bottom <= questionScroll.getBoundingClientRect().top + 1, "Question overlaps the chat scroll area");
-    check(chatScroll.clientHeight > 0 && questionScroll.clientHeight > 0, "Chat or question has no visible space");
+    check(chatScroll.clientHeight >= 96 && questionScroll.clientHeight > 0, `Chat or question has no usable visible space: ${chatScroll.clientHeight}/${questionScroll.clientHeight}`);
   };
   checkQuestionLayout();
   chatScroll.scrollTop = chatScroll.scrollHeight;
@@ -141,10 +149,18 @@ try {
   check(chatText.getBoundingClientRect().bottom <= chatScroll.getBoundingClientRect().bottom + 1, "Last chat line is not reachable");
   panel.style.maxHeight = '420px';
   await question(1, 101, `Can I release? ${'Long question content. '.repeat(150)}`);
+  for (let index = 0; index < 5; index++) {
+    await edit(panel.querySelector<HTMLTextAreaElement>('[aria-label="Review Agent message"]')!, `Queued message ${index + 1}`);
+    await click(button("Queue Review Agent message"));
+  }
   checkQuestionLayout();
+  const queue = panel.querySelector<HTMLElement>('[aria-label="Queued messages"]')!;
+  check(queue && queue.children.length === 5, "Expected queued messages");
   check(questionScroll.scrollHeight > questionScroll.clientHeight, "Long questions must scroll independently");
   questionScroll.scrollTop = questionScroll.scrollHeight;
   check(questionScroll.getBoundingClientRect().bottom >= button("Continue").getBoundingClientRect().bottom, "Question actions are not reachable");
+  if (new URLSearchParams(location.search).has("review-evidence")) await new Promise(() => {});
+  for (let index = 0; index < 5; index++) await click(button("Delete queued message"));
   panel.style.maxHeight = '';
   await question(1, 101, "Can I release?");
   if (new URLSearchParams(location.search).has("evidence")) await new Promise(() => {});
