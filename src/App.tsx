@@ -77,6 +77,7 @@ import { MemoryWorkspace } from "@/components/MemoryWorkspace";
 import { TaskGantt, TaskScheduleFields } from "@/components/TaskGantt";
 import { TaskAssetThumbnail } from "@/components/TaskAssetThumbnail";
 import { TaskGitToolbar } from "@/components/TaskGitToolbar";
+import { WindowRepositoryTitle } from "@/components/WindowRepositoryTitle";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuGroup, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { Select, SelectContent, SelectGroup, SelectItem, SelectLabel, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Popover, PopoverContent, PopoverTitle, PopoverTrigger } from "@/components/ui/popover";
@@ -1011,6 +1012,7 @@ function AiChatPanel({
   zenMode,
   hideHeader = false,
   headerControls,
+  belowHeader,
   approvalReviewer,
   error,
   images,
@@ -1101,6 +1103,7 @@ function AiChatPanel({
   zenMode: boolean;
   hideHeader?: boolean;
   headerControls?: ReactNode;
+  belowHeader?: ReactNode;
   approvalReviewer: ApprovalReviewer;
   error: string;
   images: ChatAttachment[];
@@ -1319,7 +1322,7 @@ function AiChatPanel({
         }}
         className={`ios-chat-header flex shrink-0 items-center justify-between border-b border-[#294536] ${zenMode ? "h-[52px] pl-[88px] pr-4" : "h-12 px-4"}`}
       >
-        {taskMode && <span className="text-sm font-semibold text-[#E8FFF0]">Chat</span>}
+        {taskMode && !zenMode && <span className="text-sm font-semibold text-[#E8FFF0]">Chat</span>}
         {headerControls}
         {taskMode && !zenMode ? <DropdownMenu>
           <DropdownMenuTrigger className="task-modal-icon ml-auto" aria-label="Chat actions" title="Chat actions"><Ellipsis size={18} /></DropdownMenuTrigger>
@@ -1327,7 +1330,7 @@ function AiChatPanel({
             <DropdownMenuItem onClick={() => onZenModeChange(true)}><Maximize2 size={14} /> Enter Zen Mode</DropdownMenuItem>
             <DropdownMenuItem disabled={running || (!messages.length && !queuedMessages.length)} onClick={onClear} aria-label="Clear Agent Chat conversation"><RotateCcw size={14} /> Clear conversation</DropdownMenuItem>
           </DropdownMenuContent>
-        </DropdownMenu> : <div className="ml-auto flex items-center">{(!!messages.length || !!queuedMessages.length) && <button type="button" onClick={onClear} disabled={running} className="quiet-button h-7 px-2 disabled:opacity-40" aria-label="Clear Agent Chat conversation">
+        </DropdownMenu> : <div className="ml-auto flex shrink-0 items-center">{(!!messages.length || !!queuedMessages.length) && <button type="button" onClick={onClear} disabled={running} className="quiet-button h-7 px-2 disabled:opacity-40" aria-label="Clear Agent Chat conversation">
           Clear
         </button>}
         <button
@@ -1342,6 +1345,7 @@ function AiChatPanel({
         </button>
         </div>}
       </div>}
+      {belowHeader}
       {centered && !taskMode && error && <div role="alert" className="ios-error-banner flex min-h-12 shrink-0 items-center gap-3 border-b border-[#482631] bg-[#25151b] px-4 py-2 text-sm font-medium text-[#FB7185]"><CircleAlert size={16} className="shrink-0" /><span className="min-w-0 flex-1 break-words">{error}</span><button type="button" onClick={onDismissError} className="shrink-0 text-[#fb7185]">Dismiss</button></div>}
       <div
         ref={scrollRef}
@@ -6393,11 +6397,12 @@ function App() {
     <TooltipProvider>
     <main className="ios-app flex h-screen min-h-0 flex-col overflow-hidden bg-[#050807] text-[#E8FFF0]">
       <header
-        style={zenMode ? { display: "none" } : undefined}
+        style={zenMode && repository && !settingsOpen && !memoryMode ? { display: "none" } : undefined}
         data-tauri-drag-region
         onMouseDown={startDragging}
         className="ios-navigation-bar relative flex shrink-0 items-center justify-end border-b border-[#294536] px-3"
       >
+        <WindowRepositoryTitle repository={repository} />
         {!settingsOpen && repository && <div className="workspace-mode-switch" role="group" aria-label="Workspace mode">
           <button
             type="button"
@@ -6823,14 +6828,7 @@ function App() {
         }}
       >
         {repository && <MemoryWorkspace key={repository.rootPath} repositoryRoot={repository.rootPath} flushRef={memoryFlushRef} openRef={memoryOpenRef} visible={memoryMode} workspaceErrorBanner={memoryMode ? workspaceErrorBanner : null} />}
-        {!zenMode && !tasksTabActive && !memoryMode && !emptyWorkspaceComparison && <aside className="ios-file-list relative z-10 mt-[-52px] flex h-[calc(100%+52px)] min-h-0 flex-col border-r border-[#294536] bg-[#0B110E]">
-          <div
-            data-tauri-drag-region
-            onMouseDown={startDragging}
-            className="ios-sidebar-titlebar flex h-[52px] shrink-0 items-center border-b border-[#294536] pl-[88px] pr-2"
-          >
-            <span className="truncate text-sm font-semibold text-[#E8FFF0]">{repository ? repository.name : "Open repository"}</span>
-          </div>
+        {!zenMode && !tasksTabActive && !memoryMode && !emptyWorkspaceComparison && <aside className="ios-file-list relative z-10 flex min-h-0 flex-col border-r border-[#294536] bg-[#0B110E]">
           <div className="ios-file-sidebar-header">
             <div className="flex items-center justify-between gap-3">
               <h2 className="text-[13px] font-semibold text-[#7C9B88]">Changes</h2>
@@ -6918,10 +6916,9 @@ function App() {
         </aside>}
 
         <section
-          className={`ios-workspace min-h-0 min-w-0 flex-col bg-[#0B110E] ${tasksTabActive ? "task-mode-list relative border-r border-[#294536]" : ""} ${tasksTabActive && !boardMode ? "mt-[-52px] h-[calc(100%+52px)]" : ""} ${memoryMode || agentChatExpanded || zenMode ? "hidden" : "flex"}`}
+          className={`ios-workspace min-h-0 min-w-0 flex-col bg-[#0B110E] ${tasksTabActive ? "task-mode-list relative border-r border-[#294536]" : ""} ${memoryMode || agentChatExpanded || zenMode ? "hidden" : "flex"}`}
           style={{ gridColumn: tasksTabActive ? "1" : "2" }}
         >
-          {tasksTabActive && !boardMode && <div data-tauri-drag-region onMouseDown={startDragging} className="ios-sidebar-titlebar flex h-[52px] shrink-0 items-center border-b border-[#294536] pl-[88px] pr-2"><span className="truncate text-sm font-semibold text-[#E8FFF0]">{repository?.name ?? "Tasks"}</span></div>}
           {!memoryMode && !tasksTabActive && workspaceErrorBanner}
           <div className="min-h-0 flex flex-1 flex-col">
           {tasksTabActive ? (
@@ -7199,7 +7196,6 @@ function App() {
         {repository && !memoryMode && <div className={boardMode ? "hidden" : "relative flex min-h-0 min-w-0 flex-col"} style={{ gridColumn: zenMode ? "1" : tasksTabActive ? "3" : agentChatExpanded ? "2 / 4" : "3", gridRow: 1 }}>
           <div className="flex min-h-0 flex-1 flex-col">
           <TaskSurface board={boardMode} target={boardChatHost}>
-          {taskMode && zenMode && taskGitToolbar}
           <AiChatPanel
             onOpenTask={(id) => {
               const task = tasksRef.current.find((task) => task.id === id);
@@ -7229,7 +7225,8 @@ function App() {
             centered={zenMode || (!taskMode && agentChatExpanded)}
             zenMode={zenMode}
             hideHeader={boardMode && !inlineTaskMode}
-            headerControls={!taskMode && !zenMode && repository ? (
+            belowHeader={taskMode && zenMode ? taskGitToolbar : null}
+            headerControls={zenMode ? <WindowRepositoryTitle repository={repository} /> : !taskMode ? (
             <div className="ios-workspace-comparison-controls">
               <span className="ios-comparison-selector-wrap">
                 <GitBranch size={13} className="ios-comparison-selector-icon" />
