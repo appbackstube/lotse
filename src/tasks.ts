@@ -115,10 +115,13 @@ const validTaskColors = new Set(taskColors.map((item) => item.value));
 
 export function toggleTaskCommentCheckbox(body: string, offset: number): string {
   if (!Number.isInteger(offset) || offset < 0) return body;
-  const marker = /^(?:[-+*]|\d+[.)])[ \t]+\[([ xX])\]/.exec(body.slice(offset));
+  const listPrefix = /^(?:[-+*]|\d+[.)])(?:[ \t]*(?:\r\n?|\n)(?:[ \t]*>)*[ \t]+|[ \t]+)\[/.exec(body.slice(offset));
+  if (!listPrefix) return body;
+  const checkOffset = offset + listPrefix[0].length;
+  const marker = /^([ \txX]|(?:\r\n?|\n)(?:[ \t]*>)*[ \t]*)\]/.exec(body.slice(checkOffset));
   if (!marker) return body;
-  const checkOffset = offset + marker[0].length - 2;
-  return body.slice(0, checkOffset) + (marker[1] === " " ? "x" : " ") + body.slice(checkOffset + 1);
+  const next = marker[1].toLowerCase() === "x" ? " " : "x";
+  return body.slice(0, checkOffset) + next + body.slice(checkOffset + marker[1].length);
 }
 
 export type TaskLocation = RepositoryTask["location"] | "existing";

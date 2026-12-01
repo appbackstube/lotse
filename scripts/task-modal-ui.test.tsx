@@ -582,9 +582,19 @@ try {
   await click(tab("Detail"));
   check(!browserViews.at(-1).visible && browserUrl === "https://example.com/", "Leaving Browser must hide and retain the task page");
   const scrollForm = dialog().querySelector<HTMLElement>(".task-details-form")!;
-  const descriptionEditor = scrollForm.querySelector<HTMLElement>('[contenteditable="true"]')!;
+  const openDescription = async () => {
+    await act(async () => scrollForm.querySelector<HTMLElement>('.task-description-content')!.dispatchEvent(new MouseEvent('dblclick', { bubbles: true })));
+    await settle();
+    return scrollForm.querySelector<HTMLElement>('[contenteditable="true"]')!;
+  };
+  check(!scrollForm.querySelector('[contenteditable="true"]'), "Description must initially be read-only");
+  let descriptionEditor = await openDescription();
   const storedDescription = () => JSON.parse(storage[taskStorageKey(repo.rootPath)])[0].description as string;
   const typeDescription = async (text: string) => {
+    if (!dialog().querySelector('.task-description-editor [contenteditable="true"]')) {
+      await act(async () => dialog().querySelector<HTMLElement>('.task-description-content')!.dispatchEvent(new MouseEvent('dblclick', { bubbles: true })));
+      await settle();
+    }
     await act(async () => {
       const editor = dialog().querySelector<HTMLElement>('.task-description-editor [contenteditable="true"]')!;
       editor.focus();
@@ -607,10 +617,12 @@ try {
   const saveDescription = scrollForm.querySelector<HTMLButtonElement>('[aria-label="Save description"]')!;
   check(!saveDescription.disabled, "An edited description must offer explicit saving");
   await click(saveDescription);
-  check(storedDescription().endsWith(" Fast description typing") && saveDescription.disabled, "Explicit save must persist the draft and clear its dirty state");
+  check(storedDescription().endsWith(" Fast description typing") && !scrollForm.querySelector('[contenteditable="true"]'), "Explicit save must persist the draft and return to reading");
+  descriptionEditor = await openDescription();
   await typeDescription(" saved on blur");
   await act(async () => scrollForm.querySelector<HTMLInputElement>('.task-details-title-input')!.focus());
   check(storedDescription().endsWith(" saved on blur"), "Leaving the description must immediately save pending text");
+  descriptionEditor = await openDescription();
   await typeDescription(" saved before close");
   await act(async () => { await emit("tauri://close-requested"); });
   check(storedDescription().endsWith(" saved before close"), "Closing the native window must flush pending description text");
@@ -630,14 +642,57 @@ try {
   check(descriptionEditor.textContent === localDescription && getSelection()!.anchorNode === caretNode && getSelection()!.anchorOffset === 5, "Another window must not replace the draft or move its cursor");
   await act(async () => { check(document.execCommand("insertText", false, "middle edit "), "Typing must continue at the preserved cursor"); });
   check(descriptionEditor.querySelector("p")!.textContent?.startsWith("Revie" + "middle edit " + "w"), "The next edit must land at the preserved cursor position");
-  await click(saveDescription);
+  await click(scrollForm.querySelector<HTMLButtonElement>('[aria-label="Save description"]')!);
   check(storedDescription().includes("middle edit ") && storedDescription().endsWith(" preserved local draft") && !storedDescription().includes("Fresh agent description."), "Saving must commit the local draft after a concurrent external change");
+  descriptionEditor = await openDescription();
   await act(async () => descriptionEditor.focus());
   const cleanDescription = descriptionEditor.textContent;
   await act(async () => { await emit("mcp-tasks-updated", { repositoryRoot: repo.rootPath, tasks: [task], descriptionChange: { taskId: task.id, description: remoteDescription } }); }); await settle();
   check(descriptionEditor.textContent === cleanDescription, "External updates must also wait while an unchanged editor has focus");
   await act(async () => scrollForm.querySelector<HTMLInputElement>('.task-details-title-input')!.focus()); await settle();
-  check(descriptionEditor.textContent?.endsWith("Fresh agent description."), "Leaving an unchanged editor must load the latest external description");
+  check(scrollForm.querySelector('.task-description-content')?.textContent?.endsWith("Fresh agent description."), "Leaving an unchanged editor must load the latest external description");
+  const publishDescription = async (description: string) => {
+    await act(async () => { await emit("mcp-tasks-updated", { repositoryRoot: repo.rootPath, tasks: [task], descriptionChange: { taskId: task.id, description } }); });
+    await settle();
+  };
+  const checklist = "\n\n- [ ] Verify the totals";
+  await publishDescription(remoteDescription + checklist);
+  const descriptionCheckbox = scrollForm.querySelector<HTMLInputElement>('[aria-label="Toggle description checklist item"]')!;
+  await act(async () => descriptionCheckbox.focus());
+  const updatedChecklist = remoteDescription + " The totals have changed." + checklist;
+  await publishDescription(updatedChecklist);
+  check(document.activeElement === descriptionCheckbox, "A description update must preserve focus on the same checklist item");
+  await click(descriptionCheckbox);
+  check(storedDescription() === updatedChecklist.replace("- [ ]", "- [x]"), "Toggling a focused checklist item must save against the latest agent description");
+  const looseChecklist = "- [ ] Check the totals\n\n-\n  [\t] Check the labels";
+  await publishDescription(looseChecklist);
+  const looseCheckboxes = scrollForm.querySelectorAll<HTMLInputElement>('.task-description-content li p input[type="checkbox"]');
+  check(looseCheckboxes.length === 2 && !looseCheckboxes[1].disabled, "Checklist items separated by blank lines must remain interactive");
+  await click(looseCheckboxes[1]);
+  check(storedDescription() === "- [ ] Check the totals\n\n-\n  [x] Check the labels", "Toggling a multiline checklist item must preserve the other item and spacing");
+  const image = "data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7";
+  await publishDescription(`| Before | After |\n| --- | --- |\n| <img src="${image}" alt="Before preview" width="80" onerror="alert(1)"> | ![After preview](${image}) |\n\n<img src="javascript:void(0)" alt="Unsafe preview">`);
+  const beforePreview = scrollForm.querySelector<HTMLImageElement>('.task-description-content table img[alt="Before preview"]');
+  check(beforePreview?.getAttribute("src") === image && beforePreview.getAttribute("width") === "80" && !beforePreview.hasAttribute("onerror"), "The read view must keep safe HTML image attributes without event handlers");
+  check(scrollForm.querySelector('.task-description-content table img[alt="After preview"]')?.getAttribute("src") === image, "The read view must render Markdown image previews too");
+  check(!scrollForm.querySelector('.task-description-content img[alt="Unsafe preview"]')?.hasAttribute("src"), "The read view must reject unsafe image URLs");
+  await publishDescription(`![Editable preview](${image})\n\nImage notes.`);
+  descriptionEditor = await openDescription();
+  await click(descriptionEditor.querySelector<HTMLButtonElement>('button[title="Edit image"]')!);
+  const imageDialog = document.querySelector<HTMLElement>('.mdxeditor-popup-container [role="dialog"]')!;
+  check(imageDialog, "The Markdown image settings dialog must open");
+  const imageSource = imageDialog.querySelector<HTMLInputElement>('input[name="src"]')!;
+  const imageAltText = imageDialog.querySelector<HTMLInputElement>('input[name="altText"]')!;
+  await act(async () => imageSource.focus());
+  await act(async () => imageAltText.focus());
+  check(document.activeElement === imageAltText && imageDialog.isConnected && descriptionEditor.isConnected, "Moving focus into and within the image dialog must keep the description editor open");
+  await act(async () => imageAltText.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true })));
+  await settle();
+  check(!imageDialog.isConnected && visible(dialog()) && descriptionEditor.isConnected, "Escape must close only the image dialog and leave the task description editor open");
+  await typeDescription(" Saved after editing an image");
+  await act(async () => scrollForm.querySelector<HTMLInputElement>('.task-details-title-input')!.focus());
+  check(storedDescription().endsWith("Saved after editing an image") && !descriptionEditor.isConnected, "Leaving the editor after closing the image dialog must save the draft and return to reading");
+  await publishDescription(remoteDescription);
   scrollForm.scrollTop = scrollForm.scrollHeight;
   const scrolledTop = scrollForm.scrollTop;
   check(scrolledTop > 0, "Task details must overflow for the scroll regression check");
@@ -647,7 +702,7 @@ try {
   for (const update of [1, 2]) {
     const description = task.description + `\n\nUpdated by the agent ${update}.`;
     await act(async () => { await emit("mcp-tasks-updated", { repositoryRoot: repo.rootPath, tasks: [task], descriptionChange: { taskId: task.id, description } }); }); await settle();
-    check(descriptionEditor.textContent?.includes(`Updated by the agent ${update}.`), "Agent description updates must still appear");
+    check(scrollForm.querySelector('.task-description-content')?.textContent?.includes(`Updated by the agent ${update}.`), "Agent description updates must still appear");
     check(scrollForm.scrollTop === scrolledTop, `Description updates must preserve the task detail scroll position (${scrolledTop} -> ${scrollForm.scrollTop})`);
   }
   const commentCheckbox = scrollForm.querySelector<HTMLInputElement>('[aria-label="Toggle checklist item"]')!;

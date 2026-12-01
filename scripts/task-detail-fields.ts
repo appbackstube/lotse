@@ -54,7 +54,8 @@ export async function checkTaskDetailFields({ taskId, repositoryRoot, storage, s
   await change(title, "   "); await act(async () => title.blur()); await idle();
   check(title.value === "Field audit renamed", "An empty title must restore the last valid title");
 
-  const description = get<HTMLElement>('.task-description-editor [contenteditable="true"]');
+  const openDescription = async () => { await act(async () => get<HTMLElement>('.task-description-editor .task-description-content').dispatchEvent(new MouseEvent('dblclick', { bubbles: true }))); await idle(); return get<HTMLElement>('.task-description-editor [contenteditable="true"]'); };
+  let description = await openDescription();
   await act(async () => {
     description.focus(); const range = document.createRange(); range.selectNodeContents(description); range.collapse(false);
     getSelection()!.removeAllRanges(); getSelection()!.addRange(range);
@@ -65,6 +66,7 @@ export async function checkTaskDetailFields({ taskId, repositoryRoot, storage, s
   await idle(); check(!saved().description.endsWith(" Fast description edit") && stateWrites() === beforeDescription, "Description must remain a local draft after a pause");
   await click(get('[aria-label="Save description"]')); await idle();
   check(saved().description.endsWith(" Fast description edit"), "Explicit saving must preserve the full description edit");
+  check(!document.querySelector('.task-description-editor [contenteditable="true"]'), "Saving must return to the read view");
   checked.push("Description");
 
   for (const [id, label, values] of [
@@ -160,6 +162,7 @@ export async function checkTaskDetailFields({ taskId, repositoryRoot, storage, s
   check(saved().newBranchName === "feature/native-close" && saved().customFields.perf === "native close text" && saved().customFields.multiline === "native close multiline", "Native close must flush all pending fields without overwriting another field");
   await idle();
   const auditTitle = saved().title;
+  description = await openDescription();
   await act(async () => {
     description.focus(); const range = document.createRange(); range.selectNodeContents(description); range.collapse(false);
     getSelection()!.removeAllRanges(); getSelection()!.addRange(range);
@@ -168,7 +171,7 @@ export async function checkTaskDetailFields({ taskId, repositoryRoot, storage, s
   await change(get<HTMLInputElement>("#task-custom-perf"), "saved before task switch");
   await act(async () => button(otherTaskTitle).click()); await idle();
   check(saved().description.endsWith(" description saved before task switch"), "Task switching without blur must save the original description draft");
-  check(!get('.task-description-editor [contenteditable="true"]').textContent?.includes("description saved before task switch"), "Description drafts must not leak into another task");
+  check(!get('.task-description-editor .task-description-content').textContent?.includes("description saved before task switch"), "Description drafts must not leak into another task");
   check(saved().customFields.perf === "saved before task switch", "Task switching must flush the old task's draft");
   check(get<HTMLInputElement>("#task-custom-perf").value !== "saved before task switch", "Drafts must not leak into another task");
   await click(button(auditTitle)); await idle();
