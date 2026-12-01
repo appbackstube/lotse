@@ -11,7 +11,7 @@ class MarkdownEditorBoundary extends Component<{ children: ReactNode; fallback: 
   render() { return this.state.failed ? this.props.fallback : this.props.children; }
 }
 
-export function MarkdownEditor({ value, readOnly = false, onChange, placeholder, contentClassName, maxLength = 1_000_000, maxBytes, imagePreviewHandler }: {
+export function MarkdownEditor({ value, readOnly = false, onChange, placeholder, contentClassName, maxLength = 1_000_000, maxBytes, imagePreviewHandler, overlayContainer }: {
   value: string;
   readOnly?: boolean;
   onChange: (value: string) => void;
@@ -20,6 +20,7 @@ export function MarkdownEditor({ value, readOnly = false, onChange, placeholder,
   maxLength?: number;
   maxBytes?: number;
   imagePreviewHandler?: (source: string) => Promise<string>;
+  overlayContainer?: HTMLElement | null;
 }) {
   const editorRef = useRef<MDXEditorMethods>(null);
   const valueRef = useRef(value);
@@ -49,5 +50,5 @@ export function MarkdownEditor({ value, readOnly = false, onChange, placeholder,
     event.preventDefault();
     event.stopPropagation();
     editorRef.current?.insertMarkdown(text);
-  }}><MarkdownEditorBoundary fallback={sourceEditor}>{sourceMode ? sourceEditor : <RichTextEditor ref={editorRef} markdown={initialMarkdown} readOnly={readOnly} plugins={plugins} placeholder={placeholder} className="task-markdown-editor" contentEditableClassName={contentClassName} onError={handleError} onChange={handleChange} />}</MarkdownEditorBoundary></div>;
+  }}><MarkdownEditorBoundary fallback={sourceEditor}>{sourceMode ? sourceEditor : <RichTextEditor ref={editorRef} markdown={initialMarkdown} readOnly={readOnly} plugins={plugins} placeholder={placeholder} className="task-markdown-editor" contentEditableClassName={contentClassName} onError={handleError} onChange={handleChange} overlayContainer={overlayContainer} />}</MarkdownEditorBoundary></div>;
 }

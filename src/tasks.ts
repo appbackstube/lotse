@@ -13,6 +13,17 @@ export const taskStorageKey = (rootPath: string) => `${taskStoragePrefix}${rootP
 export const customFieldsStorageKey = "chaoticreview.task-custom-fields";
 const collapsedStorageKey = "chaoticreview.collapsed-tasks";
 const locationStorageKey = "chaoticreview.task-location-default";
+export const taskCommentSortStorageKey = "chaoticreview.task-comment-sort-default";
+export type TaskCommentSort = "oldest" | "newest";
+export function loadTaskCommentSortDefault(): TaskCommentSort {
+  return fileStore.getItem(taskCommentSortStorageKey) === "newest" ? "newest" : "oldest";
+}
+export function saveTaskCommentSortDefault(order: TaskCommentSort) {
+  fileStore.setItem(taskCommentSortStorageKey, order);
+}
+export function sortTaskComments(comments: TaskComment[], order: TaskCommentSort): TaskComment[] {
+  return [...comments].sort((first, second) => order === "oldest" ? first.createdAt - second.createdAt : second.createdAt - first.createdAt);
+}
 const openNewTaskInDrawerStorageKey = "chaoticreview.open-new-task-in-drawer";
 const closeKanbanModalOnOutsideClickStorageKey = "chaoticreview.close-kanban-modal-on-outside-click";
 const taskViewStorageKey = "chaoticreview.task-view";
@@ -104,10 +115,13 @@ const validTaskColors = new Set(taskColors.map((item) => item.value));
 
 export function toggleTaskCommentCheckbox(body: string, offset: number): string {
   if (!Number.isInteger(offset) || offset < 0) return body;
-  const marker = /^(?:[-+*]|\d+[.)])[ \t]+\[([ xX])\]/.exec(body.slice(offset));
+  const listPrefix = /^(?:[-+*]|\d+[.)])(?:[ \t]*(?:\r\n?|\n)(?:[ \t]*>)*[ \t]+|[ \t]+)\[/.exec(body.slice(offset));
+  if (!listPrefix) return body;
+  const checkOffset = offset + listPrefix[0].length;
+  const marker = /^([ \txX]|(?:\r\n?|\n)(?:[ \t]*>)*[ \t]*)\]/.exec(body.slice(checkOffset));
   if (!marker) return body;
-  const checkOffset = offset + marker[0].length - 2;
-  return body.slice(0, checkOffset) + (marker[1] === " " ? "x" : " ") + body.slice(checkOffset + 1);
+  const next = marker[1].toLowerCase() === "x" ? " " : "x";
+  return body.slice(0, checkOffset) + next + body.slice(checkOffset + marker[1].length);
 }
 
 export type TaskLocation = RepositoryTask["location"] | "existing";

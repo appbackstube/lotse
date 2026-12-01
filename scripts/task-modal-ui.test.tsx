@@ -26,12 +26,17 @@ let effectiveBaseRef: string | null = null;
 const changeReads: any[] = [];
 const diffReads: any[] = [];
 const fixtureBranch = new URLSearchParams(location.search).has("long-branch") ? "lotse/task/09c6ed5b-80e3-4999-8536-1ef092735adb" : "feature/monthly-report";
+const longDiffLine = `+${"x".repeat(2000)}\n`;
+const diffTail = " last context line";
+const largePatch = `@@ -1,5202 +1,5202 @@\n-old\n${longDiffLine}${" context\n-old\n+new\n".repeat(2600)}${diffTail}\n`;
+const savedDiff = { path: "src/saved.ts", kind: "update", patch: largePatch };
+const liveDiff = { ...savedDiff, path: "src/live.ts" };
 const task = normalizeTask({ id: "12345678-1234-1234-1234-123456789abc", title: "Monthly Report", manualStatus: "inbox", description: "## Monthly report\n\nReview the changes alongside the agent conversation.\n\n" + "A longer task description with details to review.\n\n".repeat(30), location: "worktree", worktree: { branch: fixtureBranch, baseOid: comparison.baseOid, baseBranch: "main" }, startDate: "2026-10-28", deadline: "2026-10-30", unreadAgentResult: true,
   comments: [{ id: "review-comment", author: "user", body: "- [ ] Review the report\n" + "- Keep the comment visible while reading.\n".repeat(100), createdAt: 1_793_174_400_000 }],
   chatMessages: [
     { id: "response", role: "assistant", body: "The monthly report is ready for review. Open Changes to inspect it while we continue here." + (chatScrollCheck ? "\n\nInline `savedCode` stays inline.\n\n```swift\n" + "    let savedCode = true\n".repeat(30) + "    // " + "Long code line ".repeat(30) + "\n```" : ""), createdAt: "2026-10-28T12:00:00Z", selection: null, snapshotId: null, suggestions: [], contexts: [] },
     { id: "follow-up", role: "user", body: "Thanks, check the totals too.", createdAt: "2026-10-28T12:01:00Z", selection: null, snapshotId: null, suggestions: [], contexts: [] },
-    { id: "latest-response", role: "assistant", body: "The totals are correct.", final: true, createdAt: "2026-10-28T12:02:00Z", selection: null, snapshotId: null, suggestions: [], contexts: [] },
+    { id: "latest-response", role: "assistant", body: "The totals are correct.", final: true, createdAt: "2026-10-28T12:02:00Z", selection: null, snapshotId: null, suggestions: [], contexts: [], appliedDiffs: chatScrollCheck ? [savedDiff] : undefined },
   ] })!;
 const storage: Record<string, string> = {
   "chaoticreview.auth-onboarding-v1": "complete",
@@ -460,7 +465,66 @@ try {
       check(chatScroll.querySelector(".chat-code-block .cm-editor") === codeBlock, "Background App updates must preserve saved chat code editors");
       check(chatScroll.scrollHeight === chatHeight && Math.abs(chatScroll.scrollTop - chatTop) < 1, "Background App updates must preserve chat height and scroll position");
     }
-    document.getElementById("result")!.textContent = "PASS: Task chat preserves code editors, content height and manual scroll position across background App updates.";
+    const checkAppliedDiff = async (source: string, diff: HTMLElement | undefined) => {
+      if (!diff) throw new Error(`${source}: applied diff must be visible`);
+      check(!!diff.querySelector('.cm-editor .cm-content[contenteditable="false"]'), `${source}: the patch must use a read-only CodeMirror editor`);
+      chatScroll.scrollTop += diff.getBoundingClientRect().top - chatScroll.getBoundingClientRect().top;
+      await settle();
+      const scroller = diff.querySelector<HTMLElement>('.cm-scroller[role="region"][aria-label="Applied diff"]')!;
+      check(scroller?.tabIndex === 0, `${source}: the horizontal scroll area must be a named tab stop`);
+      scroller.focus({ preventScroll: true });
+      check(document.activeElement === scroller, `${source}: the horizontal scroll area must receive focus`);
+      if (new URLSearchParams(location.search).has("evidence")) await new Promise((resolve) => setTimeout(resolve, 3000));
+      scroller.blur();
+      const addedLine = diff.querySelector(".applied-diff-added");
+      check(addedLine?.textContent === longDiffLine.trimEnd(), `${source}: the long added line must stay highlighted`);
+      check(diff.querySelector(".applied-diff-removed")?.textContent === "-old", `${source}: the removed line must stay highlighted`);
+      const line = document.createRange();
+      line.selectNodeContents(addedLine!);
+      const diffBounds = scroller.getBoundingClientRect();
+      check(line.getBoundingClientRect().height <= parseFloat(getComputedStyle(addedLine!).lineHeight), `${source}: the long line must not wrap`);
+      check(scroller.scrollWidth > scroller.clientWidth && getComputedStyle(scroller).overflowX === "auto", `${source}: the diff must scroll horizontally`);
+      check(line.getBoundingClientRect().right > diffBounds.right, `${source}: the long line must extend beyond the diff viewport`);
+      scroller.scrollLeft = scroller.scrollWidth;
+      const lineEnd = line.getBoundingClientRect().right;
+      check(scroller.scrollLeft > 0 && lineEnd > diffBounds.left && lineEnd <= diffBounds.right + 1, `${source}: horizontal scrolling must reveal the end of the line`);
+      scroller.scrollLeft = 0;
+
+      const section = diff.parentElement!;
+      check(diff.scrollHeight <= diff.clientHeight && section.scrollHeight <= section.clientHeight, `${source}: the diff must not scroll or clip vertically`);
+      check(section.scrollWidth <= section.clientWidth, `${source}: horizontal scrolling must stay inside the diff`);
+      check(chatScroll.scrollWidth <= chatScroll.clientWidth, `${source}: the diff must not widen the chat`);
+
+      chatScroll.scrollTop = 0;
+      await settle();
+      const viewport = chatScroll.getBoundingClientRect();
+      check(diff.getBoundingClientRect().bottom > viewport.bottom, `${source}: the last line must start below the chat viewport`);
+      chatScroll.scrollTop += diff.getBoundingClientRect().bottom - viewport.bottom;
+      await settle();
+      const tail = Array.from(diff.querySelectorAll('.cm-line')).find((entry) => entry.textContent === diffTail);
+      check(!!tail, `${source}: CodeMirror must render the last line after scrolling`);
+      const tailAfter = tail!.getBoundingClientRect();
+      check(chatScroll.scrollTop > 0 && tailAfter.top >= viewport.top && tailAfter.bottom <= viewport.bottom, `${source}: scrolling the chat must reveal the complete last line`);
+      if (new URLSearchParams(location.search).has("evidence")) await new Promise((resolve) => setTimeout(resolve, 3000));
+      check(diff.scrollTop === 0 && section.scrollTop === 0, `${source}: only the chat must scroll vertically`);
+    };
+    const savedPatch = () => chatScroll.querySelector<HTMLElement>('[data-search-message="latest-response"] .applied-diff') ?? undefined;
+    await checkAppliedDiff("Saved patch", savedPatch());
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(composer(), "Check a live patch");
+      composer().dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await click(chat().querySelector<HTMLElement>('[aria-label="Send Review Agent message"]')!);
+    const sendEvent = async (payload: Record<string, unknown>) => {
+      await act(async () => agentSend.events.onmessage({ type: "chat", payload: { requestId: "plan-check", threadId: "plan-thread", turnId: "plan-turn", ...payload } }));
+      await settle();
+    };
+    await sendEvent({ kind: "fileChanged", changes: [liveDiff] });
+    await checkAppliedDiff("Live patch", chatScroll.querySelector<HTMLElement>(".ios-chat-thinking .applied-diff") ?? undefined);
+    await sendEvent({ kind: "completed" });
+    const savedTask = JSON.parse(storage[taskStorageKey(repo.rootPath)] ?? "[]").find((entry: { id: string }) => entry.id === task.id);
+    check(savedTask?.chatMessages.some((entry: { appliedDiffs?: (typeof liveDiff)[] }) => entry.appliedDiffs?.some((diff) => diff.path === liveDiff.path && diff.patch === largePatch)), "The completed patch must be saved in the task chat");
+    document.getElementById("result")!.textContent = "PASS: Task chat preserves code editors and scroll position across App updates. Large saved and live diffs retain highlighting, scroll horizontally without wrapping, and scroll vertically with the chat.";
   } else if (new URLSearchParams(location.search).has("changes-evidence")) {
     await click(button("Tasks"));
     await click(document.querySelector<HTMLElement>(`[aria-label="Drag ${task.title}"]`)!);
@@ -541,9 +605,19 @@ try {
   await click(tab("Detail"));
   check(!browserViews.at(-1).visible && browserUrl === "https://example.com/", "Leaving Browser must hide and retain the task page");
   const scrollForm = dialog().querySelector<HTMLElement>(".task-details-form")!;
-  const descriptionEditor = scrollForm.querySelector<HTMLElement>('[contenteditable="true"]')!;
+  const openDescription = async () => {
+    await act(async () => scrollForm.querySelector<HTMLElement>('.task-description-content')!.dispatchEvent(new MouseEvent('dblclick', { bubbles: true })));
+    await settle();
+    return scrollForm.querySelector<HTMLElement>('[contenteditable="true"]')!;
+  };
+  check(!scrollForm.querySelector('[contenteditable="true"]'), "Description must initially be read-only");
+  let descriptionEditor = await openDescription();
   const storedDescription = () => JSON.parse(storage[taskStorageKey(repo.rootPath)])[0].description as string;
   const typeDescription = async (text: string) => {
+    if (!dialog().querySelector('.task-description-editor [contenteditable="true"]')) {
+      await act(async () => dialog().querySelector<HTMLElement>('.task-description-content')!.dispatchEvent(new MouseEvent('dblclick', { bubbles: true })));
+      await settle();
+    }
     await act(async () => {
       const editor = dialog().querySelector<HTMLElement>('.task-description-editor [contenteditable="true"]')!;
       editor.focus();
@@ -566,10 +640,12 @@ try {
   const saveDescription = scrollForm.querySelector<HTMLButtonElement>('[aria-label="Save description"]')!;
   check(!saveDescription.disabled, "An edited description must offer explicit saving");
   await click(saveDescription);
-  check(storedDescription().endsWith(" Fast description typing") && saveDescription.disabled, "Explicit save must persist the draft and clear its dirty state");
+  check(storedDescription().endsWith(" Fast description typing") && !scrollForm.querySelector('[contenteditable="true"]'), "Explicit save must persist the draft and return to reading");
+  descriptionEditor = await openDescription();
   await typeDescription(" saved on blur");
   await act(async () => scrollForm.querySelector<HTMLInputElement>('.task-details-title-input')!.focus());
   check(storedDescription().endsWith(" saved on blur"), "Leaving the description must immediately save pending text");
+  descriptionEditor = await openDescription();
   await typeDescription(" saved before close");
   await act(async () => { await emit("tauri://close-requested"); });
   check(storedDescription().endsWith(" saved before close"), "Closing the native window must flush pending description text");
@@ -589,14 +665,57 @@ try {
   check(descriptionEditor.textContent === localDescription && getSelection()!.anchorNode === caretNode && getSelection()!.anchorOffset === 5, "Another window must not replace the draft or move its cursor");
   await act(async () => { check(document.execCommand("insertText", false, "middle edit "), "Typing must continue at the preserved cursor"); });
   check(descriptionEditor.querySelector("p")!.textContent?.startsWith("Revie" + "middle edit " + "w"), "The next edit must land at the preserved cursor position");
-  await click(saveDescription);
+  await click(scrollForm.querySelector<HTMLButtonElement>('[aria-label="Save description"]')!);
   check(storedDescription().includes("middle edit ") && storedDescription().endsWith(" preserved local draft") && !storedDescription().includes("Fresh agent description."), "Saving must commit the local draft after a concurrent external change");
+  descriptionEditor = await openDescription();
   await act(async () => descriptionEditor.focus());
   const cleanDescription = descriptionEditor.textContent;
   await act(async () => { await emit("mcp-tasks-updated", { repositoryRoot: repo.rootPath, tasks: [task], descriptionChange: { taskId: task.id, description: remoteDescription } }); }); await settle();
   check(descriptionEditor.textContent === cleanDescription, "External updates must also wait while an unchanged editor has focus");
   await act(async () => scrollForm.querySelector<HTMLInputElement>('.task-details-title-input')!.focus()); await settle();
-  check(descriptionEditor.textContent?.endsWith("Fresh agent description."), "Leaving an unchanged editor must load the latest external description");
+  check(scrollForm.querySelector('.task-description-content')?.textContent?.endsWith("Fresh agent description."), "Leaving an unchanged editor must load the latest external description");
+  const publishDescription = async (description: string) => {
+    await act(async () => { await emit("mcp-tasks-updated", { repositoryRoot: repo.rootPath, tasks: [task], descriptionChange: { taskId: task.id, description } }); });
+    await settle();
+  };
+  const checklist = "\n\n- [ ] Verify the totals";
+  await publishDescription(remoteDescription + checklist);
+  const descriptionCheckbox = scrollForm.querySelector<HTMLInputElement>('[aria-label="Toggle description checklist item"]')!;
+  await act(async () => descriptionCheckbox.focus());
+  const updatedChecklist = remoteDescription + " The totals have changed." + checklist;
+  await publishDescription(updatedChecklist);
+  check(document.activeElement === descriptionCheckbox, "A description update must preserve focus on the same checklist item");
+  await click(descriptionCheckbox);
+  check(storedDescription() === updatedChecklist.replace("- [ ]", "- [x]"), "Toggling a focused checklist item must save against the latest agent description");
+  const looseChecklist = "- [ ] Check the totals\n\n-\n  [\t] Check the labels";
+  await publishDescription(looseChecklist);
+  const looseCheckboxes = scrollForm.querySelectorAll<HTMLInputElement>('.task-description-content li p input[type="checkbox"]');
+  check(looseCheckboxes.length === 2 && !looseCheckboxes[1].disabled, "Checklist items separated by blank lines must remain interactive");
+  await click(looseCheckboxes[1]);
+  check(storedDescription() === "- [ ] Check the totals\n\n-\n  [x] Check the labels", "Toggling a multiline checklist item must preserve the other item and spacing");
+  const image = "data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7";
+  await publishDescription(`| Before | After |\n| --- | --- |\n| <img src="${image}" alt="Before preview" width="80" onerror="alert(1)"> | ![After preview](${image}) |\n\n<img src="javascript:void(0)" alt="Unsafe preview">`);
+  const beforePreview = scrollForm.querySelector<HTMLImageElement>('.task-description-content table img[alt="Before preview"]');
+  check(beforePreview?.getAttribute("src") === image && beforePreview.getAttribute("width") === "80" && !beforePreview.hasAttribute("onerror"), "The read view must keep safe HTML image attributes without event handlers");
+  check(scrollForm.querySelector('.task-description-content table img[alt="After preview"]')?.getAttribute("src") === image, "The read view must render Markdown image previews too");
+  check(!scrollForm.querySelector('.task-description-content img[alt="Unsafe preview"]')?.hasAttribute("src"), "The read view must reject unsafe image URLs");
+  await publishDescription(`![Editable preview](${image})\n\nImage notes.`);
+  descriptionEditor = await openDescription();
+  await click(descriptionEditor.querySelector<HTMLButtonElement>('button[title="Edit image"]')!);
+  const imageDialog = document.querySelector<HTMLElement>('.mdxeditor-popup-container [role="dialog"]')!;
+  check(imageDialog, "The Markdown image settings dialog must open");
+  const imageSource = imageDialog.querySelector<HTMLInputElement>('input[name="src"]')!;
+  const imageAltText = imageDialog.querySelector<HTMLInputElement>('input[name="altText"]')!;
+  await act(async () => imageSource.focus());
+  await act(async () => imageAltText.focus());
+  check(document.activeElement === imageAltText && imageDialog.isConnected && descriptionEditor.isConnected, "Moving focus into and within the image dialog must keep the description editor open");
+  await act(async () => imageAltText.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true })));
+  await settle();
+  check(!imageDialog.isConnected && visible(dialog()) && descriptionEditor.isConnected, "Escape must close only the image dialog and leave the task description editor open");
+  await typeDescription(" Saved after editing an image");
+  await act(async () => scrollForm.querySelector<HTMLInputElement>('.task-details-title-input')!.focus());
+  check(storedDescription().endsWith("Saved after editing an image") && !descriptionEditor.isConnected, "Leaving the editor after closing the image dialog must save the draft and return to reading");
+  await publishDescription(remoteDescription);
   scrollForm.scrollTop = scrollForm.scrollHeight;
   const scrolledTop = scrollForm.scrollTop;
   check(scrolledTop > 0, "Task details must overflow for the scroll regression check");
@@ -606,7 +725,7 @@ try {
   for (const update of [1, 2]) {
     const description = task.description + `\n\nUpdated by the agent ${update}.`;
     await act(async () => { await emit("mcp-tasks-updated", { repositoryRoot: repo.rootPath, tasks: [task], descriptionChange: { taskId: task.id, description } }); }); await settle();
-    check(descriptionEditor.textContent?.includes(`Updated by the agent ${update}.`), "Agent description updates must still appear");
+    check(scrollForm.querySelector('.task-description-content')?.textContent?.includes(`Updated by the agent ${update}.`), "Agent description updates must still appear");
     check(scrollForm.scrollTop === scrolledTop, `Description updates must preserve the task detail scroll position (${scrolledTop} -> ${scrollForm.scrollTop})`);
   }
   const commentCheckbox = scrollForm.querySelector<HTMLInputElement>('[aria-label="Toggle checklist item"]')!;

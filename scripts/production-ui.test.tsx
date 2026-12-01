@@ -60,8 +60,8 @@ async function runProductionChecks() {
     await waitFor(() => button("Tasks")); button("Tasks").click();
     await waitFor(() => document.querySelector('[aria-label="Drag Offline production check"]'));
     document.querySelector<HTMLElement>('[aria-label="Drag Offline production check"]')!.click();
-    await waitFor(() => document.querySelector('.task-description-editor [contenteditable="true"]'));
-    const editor = document.querySelector<HTMLElement>('.task-description-editor [contenteditable="true"]')!;
+    await waitFor(() => document.querySelector('.task-description-editor .task-description-content'));
+    const editor = document.querySelector<HTMLElement>('.task-description-editor .task-description-content')!;
     if (!editor.textContent?.includes("saved")) throw new Error("Production Markdown was not preserved");
     await waitFor(() => performance.getEntriesByType("resource").some((entry) => entry.name.includes("TaskDrawing-")));
     if (document.querySelector(".excalidraw")) throw new Error("Preparing the drawing module must not mount an inactive editor");

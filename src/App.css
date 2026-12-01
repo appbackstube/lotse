@@ -376,6 +376,21 @@
   background: var(--ios-grouped-background) !important;
   border-color: var(--ios-separator) !important;
 }
+.window-repository-title {
+  min-width: 0;
+  max-width: 220px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--ios-label);
+  font-size: 14px;
+  font-weight: 600;
+}
+.ios-navigation-bar > .window-repository-title {
+  position: absolute;
+  left: 88px;
+  max-width: min(220px, calc(50% - 230px));
+}
 .ios-sidebar-titlebar {
   background: var(--ios-background);
   border-color: var(--ios-separator) !important;
@@ -570,6 +585,18 @@ textarea:focus-visible {
 .task-view-switch button { display: inline-flex; align-items: center; gap: 5px; min-height: 27px; padding: 0 8px; border-radius: 6px; color: var(--ios-secondary-label); font-size: 12px; }
 .task-view-switch button[aria-pressed="true"] { background: var(--ios-grouped-background); color: var(--ios-label); }
 .task-view-switch button:focus-visible, .task-board-card button:focus-visible { outline: 2px solid var(--ios-tint); outline-offset: 2px; }
+.task-filter { position: relative; flex: 1 1 220px; min-width: 160px; }
+.task-filter .ios-sidebar-search input { flex: 1; min-width: 0; border: 0; outline: 0; background: transparent; color: var(--ios-label); }
+.task-filter .ios-sidebar-search input::placeholder { color: var(--ios-secondary-label); }
+.task-filter .ios-sidebar-search button { color: var(--ios-secondary-label); }
+.task-filter-popup { position: absolute; z-index: 30; top: 38px; left: 0; right: 0; max-height: 360px; overflow: auto; border: 1px solid var(--ios-separator); border-radius: 10px; padding: 4px; background: var(--ios-elevated-background); box-shadow: 0 12px 30px #0002; }
+.task-filter-caption, .task-filter-help, .task-filter-error { padding: 7px 8px; font-size: 11px; color: var(--ios-secondary-label); }
+.task-filter-error { color: var(--ios-red-label); }
+.task-filter-help { border-top: 1px solid var(--ios-separator); line-height: 1.5; }
+.task-filter-option { display: flex; width: 100%; align-items: center; gap: 10px; min-height: 30px; border-radius: 7px; padding: 5px 8px; text-align: left; }
+.task-filter-option:hover, .task-filter-option:focus-visible { background: var(--ios-fill-strong); }
+.task-filter-option span { flex: 1; }
+.task-filter-option small { color: var(--ios-secondary-label); }
 .task-board-scroll { background: var(--ios-background); }
 .task-gantt-scroll { background: var(--ios-background); }
 .task-gantt-table { overflow: clip; border: 1px solid var(--ios-separator); border-radius: 10px; }
@@ -1052,15 +1079,8 @@ select { color-scheme: light dark; }
 }
 .ios-chat-copy-button:hover { background: var(--ios-fill); color: var(--ios-label); }
 .ios-chat-thinking { display: flex; flex-direction: column; gap: 24px; padding: 0 2px; }
-.applied-diff { max-height: 360px; overflow: auto; }
-.applied-diff.codemirror-diff > .cm-editor { height: auto; }
-.applied-diff .cm-changedLine,
-.applied-diff .cm-inlineChangedLine { background: var(--diff-added-fill) !important; }
-.applied-diff .cm-deletedChunk { background: var(--diff-removed-fill) !important; }
-.applied-diff .cm-changedText,
-.applied-diff .cm-deletedText { background: transparent !important; }
-.applied-diff ins,
-.applied-diff del { text-decoration: none; }
+.applied-diff-added { background: var(--diff-added-fill); }
+.applied-diff-removed { background: var(--diff-removed-fill); }
 .codemirror-diff { background: var(--ios-grouped-background); color: var(--ios-label); }
 .cm-code-keyword { color: var(--code-keyword); }
 .cm-code-type { color: var(--code-type); }
@@ -1091,6 +1111,10 @@ select { color-scheme: light dark; }
 .codemirror-diff > .cm-editor .cm-scroller { overflow: auto; }
 .codemirror-task-diff, .codemirror-task-diff > .cm-editor { height: auto; overflow: visible; }
 .codemirror-task-diff > .cm-editor .cm-scroller { overflow: visible; }
+.applied-diff > .cm-editor { height: auto; overflow: visible; }
+.applied-diff > .cm-editor .cm-scroller { overflow-x: auto; overflow-y: hidden; }
+.applied-diff > .cm-editor .cm-scroller:focus-visible { outline: 2px solid var(--ios-tint); outline-offset: -2px; }
+.applied-diff .cm-line { min-height: 22px; line-height: 22px; }
 .codemirror-diff .cm-review-gap-line { min-height: 34px; margin: 0 4px; border-radius: 8px; background: var(--diff-gap-fill); padding-left: 12px; color: var(--ios-secondary-label); line-height: 34px; }
 .codemirror-diff .cm-review-selected-line { outline: 2px solid var(--ios-tint); outline-offset: -2px; }
 .codemirror-file-editor .cm-content { caret-color: var(--ios-label) !important; }

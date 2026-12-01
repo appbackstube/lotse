@@ -34,7 +34,7 @@ const storage: Record<string, string> = {
   ]),
   "chaoticreview.task-plan-mode-default": "true",
   "chaoticreview.chat-defaults": JSON.stringify({ default: { model: "synthetic-default", effort: "low" }, plan: { model: "synthetic-plan", effort: "high" } }),
-  [taskStorageKey(repo.rootPath)]: JSON.stringify([task, auditTask, ...Array.from({ length: 6 }, (_, index) => ({ ...task, id: `terminal-${index}`, title: `Terminal ${index}`, unreadAgentResult: false })), { ...task, id: "workspace-one", title: "Workspace one", location: "workspace", worktree: null }, { ...task, id: "workspace-two", title: "Workspace two", location: "workspace", worktree: null }]),
+  [taskStorageKey(repo.rootPath)]: JSON.stringify([task, new URLSearchParams(location.search).has("filter-preview") ? { ...auditTask, manualStatus: "clear" } : auditTask, ...Array.from({ length: 6 }, (_, index) => ({ ...task, id: `terminal-${index}`, title: `Terminal ${index}`, unreadAgentResult: false })), { ...task, id: "workspace-one", title: "Workspace one", location: "workspace", worktree: null }, { ...task, id: "workspace-two", title: "Workspace two", location: "workspace", worktree: null }]),
   "chaoticreview.task-view": JSON.stringify({ [repo.rootPath]: tabsOnly ? "kanban" : "list" }),
   "chaoticreview.task-board-tabs": JSON.stringify({ [repo.rootPath]: { [task.id]: "chat" } }),
 };
@@ -115,7 +115,7 @@ mockIPC(async (command, args: any) => {
   if (command === "plugin:window|scale_factor") return 1;
   if (command === "plugin:window|theme") return "light";
   if (command === "plugin:window|is_maximized") return false;
-  if (command === "plugin:notification|register_listener" || command === "plugin:notification|remove_listener" || command === "plugin:notification|remove_listener") return;
+  if (command === "plugin:notification|register_listener" || command === "plugin:notification|remove_listener" || command === "plugin:notification|register_action_types") return;
   if (command === "plugin:window|outer_size" || command === "plugin:window|inner_size") return { width: innerWidth, height: innerHeight };
   if (command === "save_review" || command === "set_mcp_context" || command.startsWith("plugin:window|")) return;
   throw new Error(`Unexpected IPC command: ${command}`);
@@ -131,6 +131,10 @@ try {
   await initializeFileStore();
   await act(async () => root.render(<Profiler id="app" onRender={() => { appCommits++; }}><App /></Profiler>)); await settle(400);
   await click(button("Tasks"));
+  if (new URLSearchParams(location.search).has("filter-preview")) {
+    document.getElementById("result")!.hidden = true;
+    await new Promise<void>(() => {});
+  }
   if (listOnly) {
     check(document.querySelector('[aria-label="Task workspace"]'), "List mode must show an inline task workspace before selecting a task");
     check(!([...document.querySelectorAll('[role="dialog"]')].some(visible)) && document.body.textContent?.includes("Select a task to see its details."), "An unselected list must show an empty state without a modal");

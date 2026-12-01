@@ -4,6 +4,7 @@ import { addTelegramEntry, changeTelegramPhase, readTelegramJournal, telegramJou
 import { formatTelegramMessage } from "./telegramFormat";
 import {
   Children,
+  cloneElement,
   Fragment,
   Suspense,
   isValidElement,
@@ -23,6 +24,8 @@ import {
 } from "react";
 import { createPortal, flushSync } from "react-dom";
 import { useTaskFieldDraft } from "./useTaskFieldDraft";
+import { TaskFilter } from "./components/TaskFilter";
+import { matchesTaskFilter, parseTaskFilter, taskFilterFields } from "./taskFilter";
 import { readTaskDrawing } from "./taskDrawing";
 import { applyTaskSandboxUpdate } from "./taskSandbox";
 import { useVoiceMessage } from "./components/VoiceMessage";
@@ -35,7 +38,7 @@ import { recordUsage, type UsageItem } from "./usage";
 import { PipelineDesigner } from "./components/PipelineDesigner";
 import { getPipeline, pipelineMetadata, pipelineToolKeys } from "./pipelineControl";
 import { loadPipelineRuns, newPipelineRun, observePipelineRun, removePipelineRuns, savePipelineRun, updatePipelineMessage } from "./pipelineRuns";
-import { loadPipelines, pipelineChatConfig, pipelineError, pipelineQueue, pipelinesStorageKey, pipelineTurn, type Pipeline } from "./pipelines";
+import { handoffDispatchError, handoffQueueItem, loadPipelines, pipelineChatConfig, pipelineError, pipelineQueue, pipelinesStorageKey, pipelineTurn, taskHistoryWithPrompt, type Pipeline } from "./pipelines";
 import { SettingsLayout, type SettingsPage } from "./components/SettingsLayout";
 import { TaskBrowser, hideTaskBrowsers } from "./components/TaskBrowser";
 import { TaskDrawingPanel, TaskSandboxPanel } from "./components/TaskVisualPanel";
@@ -51,7 +54,7 @@ import { Feedback } from "@dnd-kit/dom";
 import { pointerIntersection } from "@dnd-kit/collision";
 import { Combobox } from "@base-ui/react/combobox";
 import { Tabs } from "@base-ui/react/tabs";
-import { MergeView, unifiedMergeView } from "@codemirror/merge";
+import { MergeView } from "@codemirror/merge";
 import { HighlightStyle, syntaxHighlighting } from "@codemirror/language";
 import { openSearchPanel, search, searchKeymap } from "@codemirror/search";
 import { Compartment, EditorState, RangeSetBuilder, type Extension } from "@codemirror/state";
@@ -59,8 +62,9 @@ import { Decoration, EditorView, GutterMarker, gutter, gutterLineClass, keymap, 
 import { tags } from "@lezer/highlight";
 import { FitAddon } from "@xterm/addon-fit";
 import { Terminal as XtermTerminal } from "@xterm/xterm";
-import ReactMarkdown from "react-markdown";
+import ReactMarkdown, { type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
+import { taskDescriptionImages, taskDescriptionUrl } from "./taskDescriptionImages";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Switch } from "@/components/ui/switch";
@@ -77,6 +81,7 @@ import { MemoryWorkspace } from "@/components/MemoryWorkspace";
 import { TaskGantt, TaskScheduleFields } from "@/components/TaskGantt";
 import { TaskAssetThumbnail } from "@/components/TaskAssetThumbnail";
 import { TaskGitToolbar } from "@/components/TaskGitToolbar";
+import { WindowRepositoryTitle } from "@/components/WindowRepositoryTitle";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuGroup, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { Select, SelectContent, SelectGroup, SelectItem, SelectLabel, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Popover, PopoverContent, PopoverTitle, PopoverTrigger } from "@/components/ui/popover";
@@ -152,8 +157,9 @@ import { chatQueueStorageKey, loadChatQueues, moveQueuedMessage, pauseRestoredCh
 import { isLargeCodeDocument } from "./codeMirror";
 import { findCodeLanguage } from "./codeLanguage";
 import { chatEfforts, chatConfigurationError, chatModelLabel, modelEfforts, normalizeChatDefaults, normalizeChatModelFavorites, validChatModel, type ChatModel, type ChatDefaults, type ChatEffort } from "./chatDefaults";
+import { loadTaskCommentSortDefault, saveTaskCommentSortDefault, sortTaskComments, taskCommentSortStorageKey, type TaskCommentSort } from "./tasks";
 import { applyChatEvent, AssistantSteerBoundary, carryReviewChat, finalizePlanOutput, persistedChatEntries, type ChatTimelineEvent } from "./chatTimeline";
-import { diffChangeBlocks, isVeryLargeChangedFile, isVeryLargeDiff, isVeryLargePatch, parseUnifiedDiff, unchangedLineCount, type DiffChangeBlock } from "./diff";
+import { appliedPatchSegments, diffChangeBlocks, isVeryLargeChangedFile, isVeryLargeDiff, unchangedLineCount, type DiffChangeBlock } from "./diff";
 import { defaultTaskColumnRatios, resizeTaskColumn, taskColumnPixels, type TaskColumnRatios, type TaskDivider } from "./taskColumns";
 import { parseFileReference, type FileReference } from "./fileReference";
 import { newPlaybook, normalizePlaybooks, playbookContent, preparePlaybookPrompt, renderPlaybookPrompt, type Playbook } from "./playbooks";
@@ -198,6 +204,8 @@ const AgentsSettings = lazy(() => import("./components/AgentsSettings").then((mo
 const PlaybooksSettings = lazy(() => import("./components/PlaybooksSettings").then((module) => ({ default: module.PlaybooksSettings })));
 const message = (reason: unknown) =>
   reason instanceof Error ? reason.message : String(reason);
+
+class ChatNotStartedError extends Error {}
 
 function nativeDropHits(elementId: string, position: { x: number; y: number }) {
   const element = document.getElementById(elementId);
@@ -814,7 +822,7 @@ function AppliedDiffs({ changes }: { changes: AppliedDiff[] }) {
   return <div className="mt-3 space-y-2">{changes.map((change, index) => (
     <section key={`${change.path}-${change.kind}-${index}`} className="overflow-hidden rounded-md border border-[#294536]">
       <div className="flex items-center gap-2 bg-[#111A15] px-2.5 py-2 text-xs"><FileCode2 size={13} className="shrink-0 text-[#39FF88]" /><strong className="min-w-0 flex-1 truncate text-left font-mono text-[#E8FFF0] [direction:rtl]"><bdi dir="ltr">{change.path}</bdi></strong><span className="shrink-0 text-[#7C9B88]">{change.kind}</span></div>
-      {change.patch ? isVeryLargePatch(change.patch) ? <p className="px-2.5 py-2 text-xs text-[#7C9B88]">Large diff hidden.</p> : <CodeMirrorDiff path={change.path} patch={change.patch} /> : <p className="px-2.5 py-2 text-xs text-[#7C9B88]">Applied</p>}
+      {change.patch ? <AppliedPatch patch={change.patch} /> : <p className="px-2.5 py-2 text-xs text-[#7C9B88]">Applied</p>}
     </section>
   ))}</div>;
 }
@@ -889,32 +897,32 @@ function FileReferenceDialog({ reference, compareRef, onClose }: { reference: Fi
   </DialogContent></Dialog>;
 }
 
-function CodeMirrorDiff({ path, patch }: { path: string; patch: string }) {
+const AppliedPatch = memo(function AppliedPatch({ patch }: { patch: string }) {
   const host = useRef<HTMLDivElement>(null);
-  const language = useCodeMirrorLanguage(path);
   useEffect(() => {
     if (!host.current) return;
-    const hunks = parseUnifiedDiff(patch);
-    const original = hunks.flatMap((hunk) => hunk.rows.flatMap((row) => row.old ? [row.old.text] : [])).join("\n");
-    const modified = hunks.flatMap((hunk) => hunk.rows.flatMap((row) => row.new ? [row.new.text] : [])).join("\n");
-    if (!hunks.length) return;
+    const decorations = new RangeSetBuilder<Decoration>();
+    let offset = 0;
+    for (const segment of appliedPatchSegments(patch)) {
+      if (segment.kind !== "context") {
+        for (const line of segment.text.match(/[^\n]*\n|[^\n]+$/g) ?? []) {
+          decorations.add(offset, offset, Decoration.line({ class: `applied-diff-${segment.kind}` }));
+          offset += line.length;
+        }
+      } else offset += segment.text.length;
+    }
     const view = new EditorView({
-      doc: modified,
+      doc: patch,
       parent: host.current,
-      extensions: [
-        EditorState.readOnly.of(true),
-        EditorView.editable.of(false),
-        lineNumbers(),
-        appliedDiffTheme,
-        ...codeSearch,
-        ...language,
-        unifiedMergeView({ original, collapseUnchanged: { margin: 2, minSize: 4 }, mergeControls: false }),
-      ],
+      extensions: [EditorState.lineSeparator.of("\n"), EditorState.readOnly.of(true), EditorView.editable.of(false), appliedDiffTheme, EditorView.decorations.of(decorations.finish())],
     });
+    view.scrollDOM.tabIndex = 0;
+    view.scrollDOM.setAttribute("role", "region");
+    view.scrollDOM.setAttribute("aria-label", "Applied diff");
     return () => view.destroy();
-  }, [language, patch]);
-  return <div ref={host} aria-label="Applied diff" className="applied-diff codemirror-diff" />;
-}
+  }, [patch]);
+  return <div ref={host} className="applied-diff codemirror-diff" />;
+});
 
 
 function TaskQuestion({ input, onSubmit, onCancel }: { input: AgentUserInput; onSubmit?: (answers: Record<string, string>) => void; onCancel?: () => void }) {
@@ -992,8 +1000,8 @@ function TaskCreateRow({ depth, value, parent, onChange, onSubmit }: { depth: nu
   </form>;
 }
 
-function SortableTask({ id, index, children }: { id: string; index: number; children: (bindings: { ref: (element: Element | null) => void; handleRef: (element: Element | null) => void; isDragging: boolean }) => ReactNode }) {
-  const { ref, handleRef, isDragging } = useSortable({ id, index, group: "repository-tasks", type: "repository-task", transition: { duration: 180, easing: "cubic-bezier(.2,.8,.2,1)", idle: true } });
+function SortableTask({ id, index, disabled, children }: { id: string; index: number; disabled?: boolean; children: (bindings: { ref: (element: Element | null) => void; handleRef: (element: Element | null) => void; isDragging: boolean }) => ReactNode }) {
+  const { ref, handleRef, isDragging } = useSortable({ id, index, disabled, group: "repository-tasks", type: "repository-task", transition: { duration: 180, easing: "cubic-bezier(.2,.8,.2,1)", idle: true } });
   return children({ ref, handleRef, isDragging });
 }
 
@@ -1033,6 +1041,7 @@ function AiChatPanel({
   zenMode,
   hideHeader = false,
   headerControls,
+  belowHeader,
   approvalReviewer,
   error,
   images,
@@ -1123,6 +1132,7 @@ function AiChatPanel({
   zenMode: boolean;
   hideHeader?: boolean;
   headerControls?: ReactNode;
+  belowHeader?: ReactNode;
   approvalReviewer: ApprovalReviewer;
   error: string;
   images: ChatAttachment[];
@@ -1283,6 +1293,7 @@ function AiChatPanel({
       if (followChatRef.current) scroll.scrollTop = scroll.scrollHeight;
     });
     observer.observe(content);
+    observer.observe(scroll);
     return () => observer.disconnect();
   }, []);
   const canSend = !!comparison && !sendPending && !voice.busy && (!!composerDraft.trim() || images.some(isChatUpload) || selectedAssetIds.length > 0) && !variablePrompt
@@ -1341,7 +1352,7 @@ function AiChatPanel({
         }}
         className={`ios-chat-header flex shrink-0 items-center justify-between border-b border-[#294536] ${zenMode ? "h-[52px] pl-[88px] pr-4" : "h-12 px-4"}`}
       >
-        {taskMode && <span className="text-sm font-semibold text-[#E8FFF0]">Chat</span>}
+        {taskMode && !zenMode && <span className="text-sm font-semibold text-[#E8FFF0]">Chat</span>}
         {headerControls}
         {taskMode && !zenMode ? <DropdownMenu>
           <DropdownMenuTrigger className="task-modal-icon ml-auto" aria-label="Chat actions" title="Chat actions"><Ellipsis size={18} /></DropdownMenuTrigger>
@@ -1349,7 +1360,7 @@ function AiChatPanel({
             <DropdownMenuItem onClick={() => onZenModeChange(true)}><Maximize2 size={14} /> Enter Zen Mode</DropdownMenuItem>
             <DropdownMenuItem disabled={running || (!messages.length && !queuedMessages.length)} onClick={onClear} aria-label="Clear Agent Chat conversation"><RotateCcw size={14} /> Clear conversation</DropdownMenuItem>
           </DropdownMenuContent>
-        </DropdownMenu> : <div className="ml-auto flex items-center">{(!!messages.length || !!queuedMessages.length) && <button type="button" onClick={onClear} disabled={running} className="quiet-button h-7 px-2 disabled:opacity-40" aria-label="Clear Agent Chat conversation">
+        </DropdownMenu> : <div className="ml-auto flex shrink-0 items-center">{(!!messages.length || !!queuedMessages.length) && <button type="button" onClick={onClear} disabled={running} className="quiet-button h-7 px-2 disabled:opacity-40" aria-label="Clear Agent Chat conversation">
           Clear
         </button>}
         <button
@@ -1364,6 +1375,7 @@ function AiChatPanel({
         </button>
         </div>}
       </div>}
+      {belowHeader}
       {centered && !taskMode && error && <div role="alert" className="ios-error-banner flex min-h-12 shrink-0 items-center gap-3 border-b border-[#482631] bg-[#25151b] px-4 py-2 text-sm font-medium text-[#FB7185]"><CircleAlert size={16} className="shrink-0" /><span className="min-w-0 flex-1 break-words">{error}</span><button type="button" onClick={onDismissError} className="shrink-0 text-[#fb7185]">Dismiss</button></div>}
       <div
         ref={scrollRef}
@@ -1371,7 +1383,7 @@ function AiChatPanel({
           const scroll = event.currentTarget;
           followChatRef.current = scroll.scrollHeight - scroll.scrollTop - scroll.clientHeight < 2;
         }}
-        className={`ios-chat-scroll min-h-0 flex-1 overflow-y-auto ${emptyCenteredChat ? "invisible" : ""}`}
+        className={`ios-chat-scroll min-h-[96px] flex-1 overflow-y-auto ${emptyCenteredChat ? "invisible" : ""}`}
       >
         <div className="ios-chat-thread mx-auto w-full max-w-[960px]">
           {!messages.length && !running && !variablePrompt && <div className="ios-chat-intro">
@@ -1419,14 +1431,14 @@ function AiChatPanel({
           )}
         </div>
       </div>
-      <div className={`ios-chat-composer-wrap z-10 shrink-0 ${emptyCenteredChat ? "absolute inset-x-0 top-1/2 -translate-y-1/2" : "relative"}`}>
-        {(agentInput || agentApproval || variablePrompt) && <div className="pointer-events-none absolute inset-x-3 bottom-[calc(100%+8px)]">
-          <div className="pointer-events-auto mx-auto max-h-[45vh] w-full max-w-[960px] space-y-2 overflow-y-auto rounded-xl shadow-[0_12px_36px_rgba(0,0,0,0.18)]">
-            {agentInput && <TaskQuestion input={agentInput} onSubmit={onAnswerInput} onCancel={onCancelInput} />}
-            {agentApproval && <TaskApproval approval={agentApproval} responding={approvalResponding} onRespond={onRespondApproval} />}
-            {variablePrompt && <PlaybookQuestion key={variablePrompt.id} playbook={variablePrompt} onSubmit={onSubmitPlaybookValues} onCancel={onCancelPlaybook} />}
-          </div>
-        </div>}
+      {(agentInput || agentApproval || variablePrompt) && <div className="min-h-16 max-h-[45%] shrink overflow-y-auto px-3 pb-2">
+        <div className="mx-auto w-full max-w-[960px] space-y-2 rounded-xl shadow-[0_12px_36px_rgba(0,0,0,0.18)]">
+          {agentInput && <TaskQuestion input={agentInput} onSubmit={onAnswerInput} onCancel={onCancelInput} />}
+          {agentApproval && <TaskApproval approval={agentApproval} responding={approvalResponding} onRespond={onRespondApproval} />}
+          {variablePrompt && <PlaybookQuestion key={variablePrompt.id} playbook={variablePrompt} onSubmit={onSubmitPlaybookValues} onCancel={onCancelPlaybook} />}
+        </div>
+      </div>}
+      <div className={`ios-chat-composer-wrap z-10 flex shrink flex-col overflow-y-auto ${manualMessages.length ? "min-h-[216px]" : "min-h-24"} ${emptyCenteredChat ? "absolute inset-x-0 top-1/2 -translate-y-1/2" : "relative"}`}>
         {emptyCenteredChat && <><h1 className="mb-1 text-center text-[28px] font-bold tracking-tight text-[#E8FFF0]">What's next?</h1><p className="mb-4 text-center text-sm text-[#7C9B88]">Tip: Use Plan mode first for better results, or start iterating on your idea right away.</p></>}
         {taskMode && error && <div role="alert" className="ios-error-callout mx-auto mb-3 flex w-full max-w-[960px] items-start gap-2.5 rounded-lg px-3 py-2.5 text-sm font-medium"><CircleAlert size={17} className="mt-0.5 shrink-0" /><span className="min-w-0 flex-1 break-words">{error}</span><button type="button" onClick={onDismissError} aria-label="Dismiss error" className="grid size-6 shrink-0 place-items-center rounded hover:bg-black/5"><X size={15} /></button></div>}
         {taskMode && taskSelected && taskLocation === "worktree" && !taskLocationLocked && !taskStartSelected(taskWorktreeStart) && <p className="mx-auto mb-2 w-full max-w-[960px] px-3 text-xs text-[#7C9B88]">Choose a start branch or the current workspace in Details before sending.</p>}
@@ -1441,7 +1453,7 @@ function AiChatPanel({
             <button type="button" onClick={onResumeQueue} className="ios-chat-stack-action">Resume</button>
           </div>
         </div>}
-        {!!manualMessages.length && <div className="ios-chat-stack mx-auto mb-1 max-h-[35vh] w-full max-w-[960px] space-y-1 overflow-y-auto px-4 pb-1" aria-label="Queued messages">
+        {!!manualMessages.length && <div className="ios-chat-stack mx-auto mb-1 min-h-10 max-h-[35vh] w-full max-w-[960px] shrink space-y-1 overflow-y-auto px-4 pb-1" aria-label="Queued messages">
           {manualMessages.map((item, index) => <div key={item.id} className="ios-chat-stack-item flex items-center gap-2 rounded-[18px] border px-4 py-3 text-sm">
             <ListTodo size={15} className="shrink-0 opacity-60" />
             <span className="min-w-0 flex-1 truncate" title={item.body}>{item.body || `${item.context.attachments.length} attachment${item.context.attachments.length === 1 ? "" : "s"}`}</span>
@@ -1457,7 +1469,7 @@ function AiChatPanel({
           </div>)}
         </div>}
         {!voice.busy && autoSendError && <p role="status" className="ios-chat-voice-notice mx-auto w-full max-w-[960px]">{autoSendError}</p>}
-        <div className={`ios-chat-composer mx-auto w-full max-w-[960px] ${voice.busy ? "ios-chat-composer-recording" : ""} ${dragging ? "ios-chat-composer-dropping" : ""}`}>
+        <div className={`ios-chat-composer mx-auto w-full max-w-[960px] shrink-0 ${voice.busy ? "ios-chat-composer-recording" : ""} ${dragging ? "ios-chat-composer-dropping" : ""}`}>
           {voice.error}
           {voice.bar}
           <div hidden={voice.busy}>
@@ -1735,11 +1747,26 @@ function TerminalPanel({ rootPath, taskId, visible, onClose }: { rootPath: strin
   return <section className={`ios-terminal-panel flex h-[clamp(180px,32vh,300px)] shrink-0 flex-col border-t border-[#294536] bg-[#0B110E] p-2 ${visible ? "" : "hidden"}`} aria-label={taskId ? "Task worktree terminal" : "Repository terminal"}><div className="flex shrink-0 items-center justify-between pb-1 text-xs text-[#7C9B88]"><span>Terminal</span><button type="button" onClick={onClose} aria-label="Close terminal session" title="End this terminal session and its running commands" className="quiet-button grid size-6 place-items-center"><X size={14} /></button></div><div ref={hostRef} className="min-h-0 flex-1" /></section>;
 }
 
+function TaskDescriptionImage({ src, alt, width, height, preview }: Pick<ComponentProps<"img">, "src" | "alt" | "width" | "height"> & { preview?: (source: string) => Promise<string> }) {
+  const [resolved, setResolved] = useState(src);
+  useEffect(() => {
+    let active = true;
+    void (src && preview ? preview(src) : Promise.resolve(src)).then((result) => { if (active) setResolved(result); });
+    return () => { active = false; };
+  }, [src, preview]);
+  return <img src={resolved || undefined} alt={alt ?? ""} width={width} height={height} />;
+}
+
 function TaskDescriptionEditor({ value, onChange, github }: { value: string; onChange: (value: string) => void; github?: GitHubLink }) {
   const [imageError, setImageError] = useState("");
   const containerRef = useRef<HTMLDivElement>(null);
+  const [overlayContainer, setOverlayContainer] = useState<HTMLDivElement | null>(null);
+  const attachContainer = useCallback((element: HTMLDivElement | null) => {
+    containerRef.current = element;
+    setOverlayContainer(element);
+  }, []);
   const [draft, setDraft] = useState(value);
-  const [dirty, setDirty] = useState(false);
+  const [editing, setEditing] = useState(false);
   const draftRef = useRef(value);
   const dirtyRef = useRef(false);
   const editingRef = useRef(false);
@@ -1749,14 +1776,12 @@ function TaskDescriptionEditor({ value, onChange, github }: { value: string; onC
     draftRef.current = next;
     dirtyRef.current = next !== latestRef.current.value;
     setDraft(next);
-    setDirty(dirtyRef.current);
   }, []);
   const flush = useCallback(() => {
     if (!dirtyRef.current) return;
     // The local draft wins over external edits received during this editing session.
     latestRef.current.onChange(draftRef.current);
     dirtyRef.current = false;
-    setDirty(false);
   }, []);
   const acceptExternal = useCallback(() => {
     if (editingRef.current || dirtyRef.current || draftRef.current === latestRef.current.value) return;
@@ -1787,13 +1812,53 @@ function TaskDescriptionEditor({ value, onChange, github }: { value: string; onC
       return previews.get(source)!;
     };
   }, [github]);
-  return <div ref={containerRef} className="task-details-control task-description-editor min-w-0" role="group" aria-label="Issue description" onFocusCapture={() => { editingRef.current = true; }} onBlurCapture={(event) => {
-    if (event.currentTarget.contains(event.relatedTarget)) return;
+  const descriptionComponents = useMemo<Components>(() => ({
+    a: ({ href, children }) => <ExternalLink href={href}>{children}</ExternalLink>,
+    img: ({ src, alt, width, height }) => <TaskDescriptionImage src={src} alt={alt} width={width} height={height} preview={imagePreviewHandler} />,
+    li: ({ node, children, ...props }) => {
+      const items = Children.toArray(children);
+      const firstIndex = items.findIndex((item) => typeof item !== "string" || item.trim() !== "");
+      const first = items[firstIndex];
+      const paragraph = isValidElement<{ children: ReactNode }>(first) && first.type === "p" ? first : null;
+      const paragraphItems = paragraph ? Children.toArray(paragraph.props.children) : [];
+      const checkbox = paragraph ? paragraphItems[0] : first;
+      const offset = node?.position?.start.offset;
+      if (typeof offset !== "number" || !isValidElement<{ checked?: boolean }>(checkbox) || checkbox.type !== "input") return <li {...props}>{children}</li>;
+      const onToggle = () => {
+        const next = toggleTaskCommentCheckbox(draftRef.current, offset);
+        draftRef.current = next;
+        setDraft(next);
+        latestRef.current.onChange(next);
+      };
+      const toggle = <input key={checkbox.key} type="checkbox" checked={Boolean(checkbox.props.checked)} aria-label="Toggle description checklist item" onChange={onToggle} />;
+      if (paragraph) {
+        paragraphItems[0] = toggle;
+        items[firstIndex] = cloneElement(paragraph, undefined, paragraphItems);
+      } else {
+        items[firstIndex] = toggle;
+      }
+      return <li {...props}>{items}</li>;
+    },
+  }), [imagePreviewHandler]);
+  const startEditing = () => {
+    editingRef.current = true;
+    setEditing(true);
+    requestAnimationFrame(() => containerRef.current?.querySelector<HTMLElement>('[contenteditable="true"], textarea')?.focus());
+  };
+  const finishEditing = () => {
     editingRef.current = false;
     if (dirtyRef.current) flush(); else acceptExternal();
+    setEditing(false);
+  };
+  return <div ref={attachContainer} className="task-details-control task-description-editor min-w-0" role="group" aria-label="Issue description" onBlurCapture={(event) => {
+    if (editing && !event.currentTarget.contains(event.relatedTarget)) finishEditing();
   }}>
-    <MarkdownEditor value={draft} onChange={change} imagePreviewHandler={imagePreviewHandler} placeholder="What needs to be done?" contentClassName="chat-markdown task-description-content" maxLength={20_000} />
-    <div className="flex justify-end"><button type="button" aria-label="Save description" disabled={!dirty} onClick={flush} className="quiet-button px-3 py-1 text-xs disabled:opacity-40">Save</button></div>
+    {editing ? <>
+      <MarkdownEditor value={draft} onChange={change} imagePreviewHandler={imagePreviewHandler} overlayContainer={overlayContainer} placeholder="What needs to be done?" contentClassName="chat-markdown task-description-content" maxLength={20_000} />
+      <div className="flex justify-end"><button type="button" aria-label="Save description" onClick={finishEditing} className="quiet-button px-3 py-1 text-xs">Save</button></div>
+    </> : <div className="chat-markdown task-description-content" tabIndex={0} aria-label="Description; press Enter to edit" title="Double-click or press Enter to edit" onDoubleClick={(event) => { if (!(event.target as HTMLElement).closest('a, button, input')) startEditing(); }} onKeyDown={(event) => { if (event.target === event.currentTarget && (event.key === "Enter" || event.key === " ")) { event.preventDefault(); startEditing(); } }}>
+      {draft ? <ReactMarkdown remarkPlugins={[remarkGfm]} rehypePlugins={[taskDescriptionImages]} urlTransform={taskDescriptionUrl} components={descriptionComponents}>{draft}</ReactMarkdown> : <span className="text-[#7C9B88]">What needs to be done?</span>}
+    </div>}
     {imageError && <p role="alert" className="mt-2 text-xs text-[#FB7185]">Could not load a GitHub image: {imageError}</p>}
   </div>;
 }
@@ -1824,9 +1889,11 @@ function TaskCommentForm({ taskId, drafts, onAdd }: { taskId: string; drafts: Ma
 
 type TaskAssetPreview = { kind: "image" | "pdf" | "video"; path: string } | { kind: "text"; content: string; truncated: boolean } | { kind: "unsupported" };
 
-function TaskDetailsPanel({ task, commentDrafts, branchPrefix, onBranchNameChange, customFields, statusOptions, branches, remoteBranches, workspaceBranch, startLocked, assetBusy, onTitleChange, onDescriptionChange, onScheduleChange, onCustomFieldChange, onStatusChange, onColorChange, onLocationChange, onStartChange, onStartOpen, onAddAssets, onRemoveAsset, onAddComment, onUpdateComment, onDeleteComment }: {
+function TaskDetailsPanel({ task, commentDrafts, commentSortDefault, active, branchPrefix, onBranchNameChange, customFields, statusOptions, branches, remoteBranches, workspaceBranch, startLocked, assetBusy, onTitleChange, onDescriptionChange, onScheduleChange, onCustomFieldChange, onStatusChange, onColorChange, onLocationChange, onStartChange, onStartOpen, onAddAssets, onRemoveAsset, onAddComment, onUpdateComment, onDeleteComment }: {
   task: RepositoryTask | null;
   commentDrafts: Map<string, string>;
+  commentSortDefault: TaskCommentSort;
+  active: boolean;
   branchPrefix: string;
   onBranchNameChange: (name: string) => void;
   customFields: TaskCustomField[];
@@ -1851,6 +1918,8 @@ function TaskDetailsPanel({ task, commentDrafts, branchPrefix, onBranchNameChang
   onUpdateComment: (id: string, body: string) => void;
   onDeleteComment: (id: string) => void;
 }) {
+  const [commentSort, setCommentSort] = useState(commentSortDefault);
+  useEffect(() => { setCommentSort(commentSortDefault); }, [task?.id, commentSortDefault, active]);
   const [copyError, setCopyError] = useState<string | null>(null);
   const [draggingAssets, setDraggingAssets] = useState(false);
   const [assetDownloadError, setAssetDownloadError] = useState<string | null>(null);
@@ -1955,8 +2024,8 @@ function TaskDetailsPanel({ task, commentDrafts, branchPrefix, onBranchNameChang
         {assetDownloadError && <p role="alert" className="text-xs text-[#FB7185]">Could not download file: {assetDownloadError}</p>}
       </div>
       <section className="space-y-3" aria-label="Task comments">
-        <h3 className="task-details-heading">Comments</h3>
-        {task.comments.length === 0 ? <p className="text-xs text-[#7C9B88]">No comments yet.</p> : <ol className="space-y-2">{task.comments.map((comment) => <li key={comment.id} data-search-comment={comment.id} className="task-details-control px-3 py-2.5"><div className="mb-2 flex items-center justify-between gap-2 text-xs text-[#7C9B88]"><span className="font-semibold">{comment.author === "agent" ? "Agent" : "You"}</span><div className="flex items-center gap-2"><time dateTime={new Date(comment.createdAt).toISOString()}>{new Date(comment.createdAt).toLocaleString()}</time><button type="button" onClick={() => onDeleteComment(comment.id)} aria-label={`Delete ${comment.author} comment`} title="Delete comment" className="grid size-6 place-items-center rounded-md text-[#7C9B88] hover:bg-[#294536] hover:text-[#FB7185]"><Trash2 size={13} /></button></div></div><div className="chat-markdown task-comment-markdown text-sm text-[#E8FFF0]"><TaskCommentMarkdown body={comment.body} onChange={(body) => onUpdateComment(comment.id, body)} /></div></li>)}</ol>}
+        <div className="flex items-center justify-between gap-2"><h3 className="task-details-heading">Comments</h3><Select value={commentSort} onValueChange={(value) => { if (value === "oldest" || value === "newest") setCommentSort(value); }}><SelectTrigger className="h-9 w-40" aria-label="Sort task comments"><SelectValue>{(value) => value === "newest" ? "Newest first" : "Oldest first"}</SelectValue></SelectTrigger><SelectContent><SelectItem value="newest">Newest first</SelectItem><SelectItem value="oldest">Oldest first</SelectItem></SelectContent></Select></div>
+        {task.comments.length === 0 ? <p className="text-xs text-[#7C9B88]">No comments yet.</p> : <ol className="space-y-2">{sortTaskComments(task.comments, commentSort).map((comment) => <li key={comment.id} data-search-comment={comment.id} className="task-details-control px-3 py-2.5"><div className="mb-2 flex items-center justify-between gap-2 text-xs text-[#7C9B88]"><span className="font-semibold">{comment.author === "agent" ? "Agent" : "You"}</span><div className="flex items-center gap-2"><time dateTime={new Date(comment.createdAt).toISOString()}>{new Date(comment.createdAt).toLocaleString()}</time><button type="button" onClick={() => onDeleteComment(comment.id)} aria-label={`Delete ${comment.author} comment`} title="Delete comment" className="grid size-6 place-items-center rounded-md text-[#7C9B88] hover:bg-[#294536] hover:text-[#FB7185]"><Trash2 size={13} /></button></div></div><div className="chat-markdown task-comment-markdown text-sm text-[#E8FFF0]"><TaskCommentMarkdown body={comment.body} onChange={(body) => onUpdateComment(comment.id, body)} /></div></li>)}</ol>}
         <TaskCommentForm key={task.id} taskId={task.id} drafts={commentDrafts} onAdd={onAddComment} />
       </section>
     </div>}
@@ -2303,6 +2372,7 @@ function App() {
     }
   }, [sandboxSupported]);
   const [taskView, setTaskView] = useState<TaskView>("list");
+  const [taskFilter, setTaskFilter] = useState("");
   const [boardDrawerOpen, setBoardDrawerOpen] = useState(false);
   const [boardFolderError, setBoardFolderError] = useState("");
   const [boardTab, setBoardTab] = useState<BoardTab>("detail");
@@ -2455,6 +2525,7 @@ function App() {
   const [defaultBranchRefs, setDefaultBranchRefs] = useState<BranchRefs | null>(null);
   useEffect(() => { setDefaultBranchStart(repositoryRoot ? loadDefaultBranchStart(repositoryRoot) : null); setDefaultBranchRefs(null); }, [repositoryRoot]);
   const [taskLocationDefault, setTaskLocationDefault] = useState(loadTaskLocationDefault);
+  const [taskCommentSortDefault, setTaskCommentSortDefault] = useState(loadTaskCommentSortDefault);
   const [openNewTaskInDrawer, setOpenNewTaskInDrawer] = useState(loadOpenNewTaskInDrawer);
   const [closeKanbanModalOnOutsideClick, setCloseKanbanModalOnOutsideClick] = useState(loadCloseKanbanModalOnOutsideClick);
   const [taskChangesRevision, setTaskChangesRevision] = useState(0);
@@ -2875,6 +2946,7 @@ function App() {
   useEffect(() => { fileStore.setItem(approvalReviewerDefaultStorageKey, approvalReviewerDefault); }, [approvalReviewerDefault]);
 
   useEffect(() => { saveTaskLocationDefault(taskLocationDefault); }, [taskLocationDefault]);
+  useEffect(() => { saveTaskCommentSortDefault(taskCommentSortDefault); }, [taskCommentSortDefault]);
   useEffect(() => { saveOpenNewTaskInDrawer(openNewTaskInDrawer); }, [openNewTaskInDrawer]);
   useEffect(() => { saveCloseKanbanModalOnOutsideClick(closeKanbanModalOnOutsideClick); }, [closeKanbanModalOnOutsideClick]);
 
@@ -2885,6 +2957,7 @@ function App() {
     setTaskStatusSettings(loadTaskStatuses(root));
     setApprovalReviewerOverrides({});
     setTaskView(root ? loadTaskView(root) : "list");
+    setTaskFilter("");
     setBoardDrawerOpen(false);
     setBoardAddingSubtaskId(null);
     replaceTasks(root ? loadTasks(root, chatDefaults) : []);
@@ -2953,6 +3026,7 @@ function App() {
       if (repositoryRoot && event.key === branchPrefixStorageKey(repositoryRoot)) setBranchPrefix(loadBranchPrefix(repositoryRoot));
       if (repositoryRoot && event.key === defaultBranchStartStorageKey(repositoryRoot)) setDefaultBranchStart(loadDefaultBranchStart(repositoryRoot));
       if (event.key === "chaoticreview.task-location-default") setTaskLocationDefault(loadTaskLocationDefault());
+      if (event.key === taskCommentSortStorageKey) setTaskCommentSortDefault(loadTaskCommentSortDefault());
       if (event.key === "chaoticreview.open-new-task-in-drawer") setOpenNewTaskInDrawer(loadOpenNewTaskInDrawer());
       if (event.key === "chaoticreview.close-kanban-modal-on-outside-click") setCloseKanbanModalOnOutsideClick(loadCloseKanbanModalOnOutsideClick());
       if (event.key === customFieldsStorageKey) setCustomFields(loadTaskCustomFields());
@@ -3085,13 +3159,13 @@ function App() {
         : null;
       timeline = plan?.timeline ?? timeline;
       const messages = update.kind === "failed" ? [] : persistedChatEntries(timeline);
-      const updateTasks = (current: RepositoryTask[]) => current.map((task) => task.id === taskId ? {
-        ...task,
-        chatMessages: [...task.chatMessages.map((entry) => entry.id === run.messageId ? { ...entry, runStatus, runError: update.kind === "failed" ? update.message : undefined } : entry.id === plan?.savedPlan?.id ? plan.savedPlan : entry), ...messages].slice(-100),
-        planReady: plan?.isPlan ?? false,
-        unreadAgentResult: update.kind !== "cancelled",
-      } : task);
-      if (run.pipeline) {
+      const handoffPending = !!run.pipeline?.handoffFrom || !!(repositoryRef.current && (chatQueuesRef.current[taskQueueKey(repositoryRef.current.rootPath, taskId)] ?? []).some((item) => item.pipeline?.handoffFrom === run.messageId));
+      const updateTasks = (current: RepositoryTask[]) => current.map((task) => {
+        if (task.id !== taskId) return task;
+        const history = [...task.chatMessages.map((entry) => entry.id === run.messageId ? { ...entry, runStatus, runError: update.kind === "failed" ? update.message : undefined } : entry.id === plan?.savedPlan?.id ? plan.savedPlan : entry), ...messages];
+        return { ...task, chatMessages: history, planReady: plan?.isPlan ?? false, unreadAgentResult: update.kind !== "cancelled" };
+      });
+      if (run.pipeline || handoffPending) {
         const next = updateTasks(tasksRef.current);
         tasksRef.current = next; setTasks(next);
         if (repositoryRef.current) saveTasks(repositoryRef.current.rootPath, next);
@@ -4472,13 +4546,21 @@ function App() {
     taskLocation?: RepositoryTask["location"];
     taskTitle?: string;
     taskDescription?: string;
+    prepareStart?: () => Promise<void>;
     beforeStart?: () => boolean;
     telegramConnectionId?: string;
     playbook?: UsageItem;
     }, onEvent: (event: AgentTurnEvent) => void) => {
     await syncMcpContextRef.current();
+    if (request.prepareStart) await request.prepareStart();
     if (request.beforeStart && !request.beforeStart()) throw new Error("The request was not started because the conversation or workspace changed.");
-    const accepted = await invoke<AiChatAccepted>("ai_chat_send", { input: { baseOid: comparison!.baseOid, mode: comparison!.mode, baseRef: comparison!.baseRef, compareRef: comparison!.compareRef, snapshotId: comparison!.snapshotId, agentThreadId: request.threadId, model: request.model, effort: request.effort, collaborationMode: request.mode, goal: request.mode === "default" ? request.goalSettings ?? defaultChatGoal : defaultChatGoal, prompt: request.prompt, userRules, agentPrompt: request.chatAgent?.prompt ?? "", chatContext: request.context, comments: review!.comments, allowLongPrompt: request.allowLongPrompt, taskId: request.taskId, taskLocation: request.taskLocation, taskTitle: request.taskTitle, taskDescription: request.taskDescription, approvalMode: approvalForAgent(request.chatAgent, approvalReviewerOverrides[request.taskId ?? "review"], approvalReviewerDefault, request.pipeline), telegramConnectionId: request.telegramConnectionId }, events: new Channel<AgentTurnEvent>(onEvent) });
+    const accepted = await invoke<AiChatAccepted>("ai_chat_send", { input: { baseOid: comparison!.baseOid, mode: comparison!.mode, baseRef: comparison!.baseRef, compareRef: comparison!.compareRef, snapshotId: comparison!.snapshotId, agentThreadId: request.threadId, model: request.model, effort: request.effort, collaborationMode: request.mode, goal: request.mode === "default" ? request.goalSettings ?? defaultChatGoal : defaultChatGoal, prompt: request.prompt, userRules, agentPrompt: request.chatAgent?.prompt ?? "", chatContext: request.context, comments: review!.comments, allowLongPrompt: request.allowLongPrompt, taskId: request.taskId, taskLocation: request.taskLocation, taskTitle: request.taskTitle, taskDescription: request.taskDescription, approvalMode: approvalForAgent(request.chatAgent, approvalReviewerOverrides[request.taskId ?? "review"], approvalReviewerDefault, request.pipeline), telegramConnectionId: request.telegramConnectionId }, events: new Channel<AgentTurnEvent>(onEvent) }).catch((reason: unknown) => {
+      if (typeof reason === "object" && reason !== null && "message" in reason && typeof reason.message === "string" && "kind" in reason) {
+        if (reason.kind === "notStarted") throw new ChatNotStartedError(reason.message);
+        if (reason.kind === "startUncertain") throw new Error(reason.message);
+      }
+      throw reason;
+    });
     void recordUsage({ id: accepted.requestId, kind: "run", at: Date.now(), agent: request.chatAgent ? { id: request.chatAgent.id, title: request.chatAgent.title } : { id: "unassigned", title: "No agent" }, model: request.model, playbook: request.playbook }).catch((reason) => setError(`Usage could not be saved: ${message(reason)}`));
     return accepted;
   };
@@ -4812,7 +4894,7 @@ function App() {
     if (queuedItem?.pipeline) {
       startingPipelineRef.current.set(task.id, queuedItem.pipeline.runId);
       // Persist the start attempt before IPC; a reload must not confirm an unknown cancellation.
-      updatePipelineMessage(taskQueueKey(root, task.id), queuedItem.pipeline.runId, queuedItem.id, "running");
+      if (!queuedItem.pipeline.handoffFrom) updatePipelineMessage(taskQueueKey(root, task.id), queuedItem.pipeline.runId, queuedItem.id, "running");
     }
     setTaskStartingIds((current) => new Set(current).add(task.id));
     const configuredTask = taskWithChatMode(task, mode);
@@ -4823,6 +4905,7 @@ function App() {
     let runReady = false;
     let acceptedRequestId: string | null = null;
     let createdWorktree = false;
+    let startRequested = false;
     const runRepositoryRoot = repositoryRef.current?.rootPath;
     const onTaskEvent = (event: AgentTurnEvent) => {
       if (!runReady) earlyEvents.push(event);
@@ -4843,7 +4926,8 @@ function App() {
       if (repositoryRef.current?.rootPath !== runRepositoryRoot || !tasksRef.current.some((current) => current.id === task.id && (!schedule || !current.completed))) {
         throw new Error("Task or repository changed before the prompt could start.");
       }
-      if (queuedItem?.pipeline && !chatQueuesRef.current[taskQueueKey(root, task.id)]?.some((item) => item.id === queuedItem.id)) throw new Error("Pipeline stopped before the agent started.");
+      const pipelineQueued = () => !queuedItem?.pipeline || !!chatQueuesRef.current[taskQueueKey(root, task.id)]?.some((item) => item.id === queuedItem.id);
+      if (!pipelineQueued()) throw new Error("Pipeline stopped before the agent started.");
       const accepted = await startChatTurn({
         threadId: pipelineRequest ? pipelineRequest.threadId : task.agentThreadId,
         goalSettings: !schedule && !queuedItem?.pipeline ? normalizeChatGoal(task.chatGoal) : defaultChatGoal,
@@ -4860,6 +4944,14 @@ function App() {
         taskTitle: task.title,
         taskDescription: task.description,
         playbook: queuedItem?.playbook ?? playbook,
+        prepareStart: queuedItem?.pipeline?.handoffFrom ? async () => {
+          updatePipelineMessage(taskQueueKey(root, task.id), queuedItem.pipeline!.runId, queuedItem.id, "running");
+          await fileStore.flush();
+        } : undefined,
+        beforeStart: queuedItem?.pipeline?.handoffFrom ? () => {
+          startRequested = repositoryRef.current?.rootPath === root && pipelineQueued();
+          return startRequested;
+        } : undefined,
       }, onTaskEvent);
       createdWorktree = false;
       if (repositoryRef.current?.rootPath !== runRepositoryRoot) {
@@ -4884,7 +4976,7 @@ function App() {
         worktree,
         unreadAgentResult: false,
         attachments: queuedItem ? current.attachments : [],
-        chatMessages: [...current.chatMessages.filter((message) => !queuedItem?.pipeline || message.id !== userMessage.id).map((message) => message.plan ? { ...message, canImplementPlan: false } : message), userMessage].slice(-100),
+        chatMessages: taskHistoryWithPrompt(current.chatMessages, userMessage, queuedItem),
         planReady: false,
       }));
       if (!queuedItem) { setTaskDrafts((current) => ({ ...current, [task.id]: "" })); setTaskAssetSelections((current) => ({ ...current, [task.id]: [] })); }
@@ -4912,7 +5004,10 @@ function App() {
         catch (cleanupError) { errorMessage += ` The prepared worktree was kept: ${message(cleanupError)}`; }
       }
       setError(errorMessage);
-      if (queuedItem?.pipeline) updatePipelineMessage(taskQueueKey(root, task.id), queuedItem.pipeline.runId, queuedItem.id, "failed", errorMessage);
+      if (queuedItem?.pipeline) {
+        const uncertain = !!queuedItem.pipeline.handoffFrom && startRequested && !(reason instanceof ChatNotStartedError);
+        updatePipelineMessage(taskQueueKey(root, task.id), queuedItem.pipeline.runId, queuedItem.id, uncertain ? "running" : "failed", uncertain ? `The handoff start was not confirmed: ${errorMessage}` : errorMessage);
+      }
       if (schedule) await finishSchedule(schedule, "failed", errorMessage).catch((reason) => setError(message(reason)));
       return false;
     }
@@ -5163,7 +5258,8 @@ function App() {
     if (!modelsLoaded) return;
     const item = chatQueuesRef.current[key]?.[0];
     if (!item || !repositoryRef.current) return;
-    if (item.pipeline && loadPipelineRuns(key).some((run) => run.runId === item.pipeline!.runId && run.stopRequested)) {
+    const pipelineRun = item.pipeline && loadPipelineRuns(key).find((run) => run.runId === item.pipeline!.runId);
+    if (pipelineRun?.stopRequested) {
       // A failed queue write can leave stopped messages on disk. Never replay them.
       changeQueue(key, (items) => items.filter((entry) => entry.pipeline?.runId !== item.pipeline!.runId));
       queueMicrotask(() => queueDispatchRef.current(key));
@@ -5171,6 +5267,12 @@ function App() {
     }
     const task = tasksRef.current.find((entry) => taskQueueKey(repositoryRef.current!.rootPath, entry.id) === key);
     if (task ? !!taskRunsRef.current[task.id] || taskStartingRef.current.has(task.id) : aiChatRunningRef.current || workspaceChatFinishingRef.current || telegramSendingKeysRef.current.size > 0 || !reviewRef.current || reviewQueueKey(reviewRef.current) !== key) return;
+    const handoffError = handoffDispatchError(task, item, pipelineRun);
+    if (handoffError) {
+      setQueuePaused(key, true);
+      setError(handoffError);
+      return;
+    }
     if (item.telegram && (task || repositoryRef.current.rootPath !== item.telegram.repositoryRoot || !telegramRef.current.status?.enabled || telegramRef.current.status.connectionId !== item.telegram.connectionId)) return;
     queueBusyRef.current.add(key);
     void (async () => {
@@ -5203,7 +5305,7 @@ function App() {
       } else {
         if (item.pipeline) {
           const recorded = loadPipelineRuns(key).find((run) => run.runId === item.pipeline!.runId)?.messages.find((m) => m.messageId === item.id);
-          if (recorded?.status !== "failed") updatePipelineMessage(key, item.pipeline.runId, item.id, "failed", "The agent could not start. Check the task configuration and retry.");
+          if (recorded?.status !== "failed" && !(item.pipeline.handoffFrom && recorded?.status === "running")) updatePipelineMessage(key, item.pipeline.runId, item.id, "failed", "The agent could not start. Check the task configuration and retry.");
         }
         setQueuePaused(key, true);
       }
@@ -5349,7 +5451,7 @@ function App() {
         const run = taskRunsRef.current[task.id];
         if (run) {
           const entries = persistedChatEntries(run.timeline);
-          updateTaskAtRoot(root, task.id, (current) => ({ ...current, chatMessages: [...current.chatMessages, ...entries, userMessage].slice(-100) }));
+          updateTaskAtRoot(root, task.id, (current) => ({ ...current, chatMessages: [...current.chatMessages, ...entries, userMessage] }));
           assistantSteerBoundariesRef.current.get(accepted)?.markSteered(entries);
           const savedResultIds = run.pipeline ? [...(run.savedResultIds ?? []), ...entries.map((entry) => entry.id)] : undefined;
           taskRunsRef.current = { ...taskRunsRef.current, [task.id]: { ...run, savedResultIds, timeline: [] } }; setTaskRuns(taskRunsRef.current);
@@ -5970,9 +6072,14 @@ function App() {
   }, [activeTaskTerminalKey, repository, selectedTask, taskTerminals]);
   const boardGroups = useMemo(() => boardStatusColumns.map(({ id, label }) => ({ key: `board-status:${id}`, label, status: id, tasks: tasks.filter((task) => taskBoardStatus(task) === id) })), [tasks, boardStatusColumns]);
   const statusDeletionIds = useMemo(() => new Map(boardGroups.map((group) => [group.status, taskSubtreeIds(tasks, group.tasks.map((task) => task.id))])), [tasks, boardGroups]);
+  const taskFilterOptions = useMemo(() => taskFilterFields(boardStatusColumns, [...agents.map((agent) => agent.title), ...tasks.flatMap((task) => task.chatAgent ? [task.chatAgent.title] : [])], customFields), [boardStatusColumns, agents, tasks, customFields]);
+  const parsedTaskFilter = useMemo(() => parseTaskFilter(taskFilter, taskFilterOptions), [taskFilter, taskFilterOptions]);
+  const isTaskFilterActive = !!taskFilter.trim();
+  const filteredTasks = useMemo(() => parsedTaskFilter.error ? [] : tasks.filter((task) => matchesTaskFilter(task, parsedTaskFilter.conditions, boardStatusColumns)), [tasks, parsedTaskFilter, boardStatusColumns]);
+  const filteredBoardGroups = useMemo(() => boardGroups.map((group) => ({ ...group, tasks: group.tasks.filter((task) => filteredTasks.includes(task)) })), [boardGroups, filteredTasks]);
   const renderStatusOptions = (status: TaskBoardStatus, label: string) => {
     const ids = statusDeletionIds.get(status)!;
-    const deletionLocked = !ids.size || [...ids].some((id) => protectedTaskIds.has(id));
+    const deletionLocked = !!taskFilter.trim() || !ids.size || [...ids].some((id) => protectedTaskIds.has(id));
     return <DropdownMenu>
       <DropdownMenuTrigger aria-label={`Options for ${label} column`} className="flex h-7 items-center gap-1 px-1 text-[#7C9B88]"><Ellipsis size={15} /></DropdownMenuTrigger>
       <DropdownMenuContent align="end" className="min-w-44 whitespace-nowrap">
@@ -5980,8 +6087,8 @@ function App() {
       </DropdownMenuContent>
     </DropdownMenu>;
   };
-  const taskGroups = useMemo(() => boardGroups.map((group) => ({ ...group, tasks: filterVisibleTasks(group.tasks, collapsedTaskIds) })), [boardGroups, collapsedTaskIds]);
-  const visibleTasks = useMemo(() => taskGroups.flatMap((group) => collapsedTaskIds.has(group.key) ? [] : group.tasks), [taskGroups, collapsedTaskIds]);
+  const taskGroups = useMemo(() => filteredBoardGroups.map((group) => ({ ...group, tasks: isTaskFilterActive ? group.tasks : filterVisibleTasks(group.tasks, collapsedTaskIds) })), [filteredBoardGroups, collapsedTaskIds, isTaskFilterActive]);
+  const visibleTasks = useMemo(() => taskGroups.flatMap((group) => !isTaskFilterActive && collapsedTaskIds.has(group.key) ? [] : group.tasks), [taskGroups, collapsedTaskIds, isTaskFilterActive]);
   const taskLayout = useMemo(() => taskListMetadata(tasks, taskGroups, collapsedTaskIds), [tasks, taskGroups, collapsedTaskIds]);
   const visibleTaskIndexes = useMemo(() => new Map(visibleTasks.map((task, index) => [task.id, index])), [visibleTasks]);
   const selectedTaskRun = selectedTask ? taskRuns[selectedTask.id] : null;
@@ -6046,7 +6153,7 @@ function App() {
         ...pipelineToolKeys,
         get_agents: ["query"], get_agent: ["agentId"], create_agent: ["title", "prompt", "modelConfig", "approvalMode"], update_agent: ["agentId", "title", "prompt", "modelConfig", "approvalMode"],
         create_playbook: ["title", "description", "prompt", "variables"], update_playbook: ["playbookId", "title", "description", "prompt", "variables"],
-        get_playbooks: ["query"], get_playbook: ["playbookId"], run_task_playbook: ["taskId", "playbookId", "values"], get_tasks: ["query", "status"], add_task: metadataKeys, update_task_comment: ["taskId", "commentId", "body"], get_github_notifications: [], get_task: ["taskId"], get_task_execution: ["taskId"], create_task: metadataKeys, update_task: ["taskId", ...metadataKeys], add_task_comment: ["taskId", "body"], delete_task: ["taskId"], start_task_run: ["taskId", "prompt", "startPoint", "mode"], stop_task_run: ["taskId"], update_task_queue: ["taskId", "paused", "removeMessageIds"], get_task_start_context: [] };
+        get_playbooks: ["query"], get_playbook: ["playbookId"], run_task_playbook: ["taskId", "playbookId", "values"], get_tasks: ["query", "status"], add_task: metadataKeys, update_task_comment: ["taskId", "commentId", "body"], get_github_notifications: [], get_task: ["taskId"], get_task_execution: ["taskId"], create_task: metadataKeys, update_task: ["taskId", ...metadataKeys], add_task_comment: ["taskId", "body"], delete_task: ["taskId"], handoff_task_agent: ["agentId", "prompt"], start_task_run: ["taskId", "prompt", "startPoint", "mode"], stop_task_run: ["taskId"], update_task_queue: ["taskId", "paused", "removeMessageIds"], get_task_start_context: [] };
       if (!Object.prototype.hasOwnProperty.call(toolKeys, request.name)) throw new Error("Unknown task control tool.");
       const args = argumentsFor(request.arguments, toolKeys[request.name]);
       const ensureActive = async () => { if (!await active()) throw new Error("Task control stopped or repository changed."); };
@@ -6203,6 +6310,32 @@ function App() {
           } });
         });
       }
+      if (request.name === "handoff_task_agent") {
+        await ensureActive();
+        if (!request.callerTaskId) throw new Error("Handoff requires a running task agent.");
+        const task = getTask(tasksRef.current, request.callerTaskId);
+        const activeRun = taskRunsRef.current[task.id];
+        const key = taskQueueKey(request.repositoryRoot, task.id);
+        if (!comparison || !review || taskDeletionBusyRef.current || taskGitAction) throw new Error("Wait for the repository operation to finish.");
+        if (!activeRun || activeRun.input || activeRun.approval || taskStartingRef.current.has(task.id)) throw new Error("The calling task must have an active turn without pending human input.");
+        if (pausedQueueKeysRef.current.has(key) || queueBusyRef.current.has(key) || chatQueuesRef.current[key]?.length) throw new Error("Finish or clear the existing queue before requesting a handoff.");
+        if (task.location === "worktree" && !task.worktree) throw new Error("The calling task worktree is not ready.");
+        const agentId = requiredText(args.agentId, "Agent ID");
+        const agent = storedAgents().find((entry) => entry.id === agentId);
+        if (!agent || agent.id === task.chatAgent?.id) throw new Error("Choose a different existing agent role.");
+        const prompt = requiredText(args.prompt, "Prompt");
+        const item = handoffQueueItem(task, agent, prompt, request.operationId, activeRun);
+        const configError = chatConfigurationError(item.model, item.effort, chatModels, modelsLoaded);
+        if (configError) throw new Error(configError);
+        setQueuePaused(key, true);
+        savePipelineRun(key, newPipelineRun(task.id, request.operationId, [item]));
+        changeQueue(key, (items) => [...items, item]);
+        try { await fileStore.flush(); } catch (error) { throw new Error(`Operation outcome uncertain: ${message(error)}`); }
+        await ensureActive();
+        if (taskRunsRef.current[task.id]?.messageId !== activeRun.messageId) throw new Error("The originating turn ended while saving; inspect the paused handoff before continuing.");
+        setQueuePaused(key, false);
+        return { taskId: task.id, runId: request.operationId, messageId: item.id, status: "queued" };
+      }
       if (request.name === "start_task_run" || request.name === "run_task_playbook") {
         let task = getTask(tasksRef.current, args.taskId);
         const coordinationPath = request.callerTaskId ? taskRunsRef.current[request.callerTaskId]?.coordinationPath ?? [request.callerTaskId] : [];
@@ -6293,6 +6426,7 @@ function App() {
     </DropdownMenuContent>
   </DropdownMenu>;
   const endTaskDrag = (event: DragEndEvent) => {
+    if (taskFilter.trim()) return;
     const { source, target, position } = event.operation;
     if (event.canceled || !source || !target) return;
     const task = tasks.find((item) => item.id === String(source.id));
@@ -6352,6 +6486,7 @@ function App() {
   const endBoardDrag = (event: DragEndEvent) => {
     const { source, target } = event.operation;
     setBoardDropTarget(null);
+    if (taskFilter.trim()) return;
     if (event.canceled || !source || !target) return;
     if (source.id === target.id) {
       if (!isSortable(source) || source.index === source.initialIndex && source.group === source.initialGroup) return;
@@ -6443,11 +6578,12 @@ function App() {
     <TooltipProvider>
     <main className="ios-app flex h-screen min-h-0 flex-col overflow-hidden bg-[#050807] text-[#E8FFF0]">
       <header
-        style={zenMode ? { display: "none" } : undefined}
+        style={zenMode && repository && !settingsOpen && !memoryMode ? { display: "none" } : undefined}
         data-tauri-drag-region
         onMouseDown={startDragging}
         className="ios-navigation-bar relative flex shrink-0 items-center justify-end border-b border-[#294536] px-3"
       >
+        <WindowRepositoryTitle repository={repository} />
         {!settingsOpen && repository && <div className="workspace-mode-switch" role="group" aria-label="Workspace mode">
           <button
             type="button"
@@ -6725,6 +6861,7 @@ function App() {
                   <p className="mt-1 text-sm text-[#7C9B88]">Used for new chats without an agent model.</p>
                   {modelsStatus && <p role="status" className="mt-2 text-sm text-[#7C9B88]">{modelsStatus} <button type="button" className="underline" onClick={() => setModelsRevision((value) => value + 1)}>Refresh</button></p>}
                   <div className="mt-4 divide-y divide-[var(--ios-separator)] border-y border-[#294536]">
+                    <div className="grid gap-2 py-4 sm:grid-cols-[140px_minmax(0,1fr)] sm:items-center"><p className="text-sm font-semibold text-[#E8FFF0]">Comment order</p><Select value={taskCommentSortDefault} onValueChange={(value) => { if (value === "oldest" || value === "newest") setTaskCommentSortDefault(value); }}><SelectTrigger className="h-9 w-full border-[#294536] bg-[#050807] text-[#E8FFF0]" aria-label="Default task comment order"><SelectValue>{(value) => value === "newest" ? "Newest first" : "Oldest first"}</SelectValue></SelectTrigger><SelectContent><SelectItem value="newest">Newest first</SelectItem><SelectItem value="oldest">Oldest first</SelectItem></SelectContent></Select></div>
                     <div className="grid gap-2 py-4 sm:grid-cols-[140px_minmax(0,1fr)] sm:items-center"><p className="text-sm font-semibold text-[#E8FFF0]">New task location</p><Select value={taskLocationDefault} onValueChange={(value) => value && setTaskLocationDefault(value as TaskLocation)}><SelectTrigger className="h-9 w-full border-[#294536] bg-[#050807] text-[#E8FFF0]" aria-label="Default task location"><SelectValue>{(value) => value === "workspace" ? "Workspace" : value === "existing" ? "Work on existing" : "New Branch"}</SelectValue></SelectTrigger><SelectContent><SelectItem value="workspace">Workspace</SelectItem><SelectItem value="worktree">New Branch</SelectItem><SelectItem value="existing">Work on existing</SelectItem></SelectContent></Select></div>
                     <div className="grid gap-2 py-4 sm:grid-cols-[140px_minmax(0,1fr)] sm:items-center"><p className="text-sm font-semibold text-[#E8FFF0]">New branch start</p><div><Select disabled={!repository} value={!defaultBranchStart ? "none" : defaultBranchStart.kind === "workspace" ? "workspace" : `${defaultBranchStart.kind}:${defaultBranchStart.branch}`} onOpenChange={(open) => { if (open && repository) { const root = repository.rootPath; void invoke<BranchRefs>("list_branch_refs").then((refs) => { if (repositoryRef.current?.rootPath === root) setDefaultBranchRefs(refs); }).catch((reason) => setError(message(reason))); } }} onValueChange={(value) => { if (!repository || !value) return; const start = value === "workspace" ? { kind: "workspace" as const } : value.startsWith("branch:") ? { kind: "branch" as const, branch: value.slice(7) } : value.startsWith("remote:") ? { kind: "remote" as const, branch: value.slice(7) } : null; saveDefaultBranchStart(repository.rootPath, start); setDefaultBranchStart(start); }}><SelectTrigger className="h-9 w-full border-[#294536] bg-[#050807] text-[#E8FFF0]" aria-label="Default new branch start"><SelectValue>{() => !defaultBranchStart ? "Choose for each task" : defaultBranchStart.kind === "workspace" ? "Current workspace" : `${defaultBranchStart.branch} (${defaultBranchStart.kind === "branch" ? "local" : "remote"})`}</SelectValue></SelectTrigger><SelectContent><SelectItem value="none">Choose for each task</SelectItem><SelectItem value="workspace">Current workspace</SelectItem>{(defaultBranchRefs?.refs ?? []).map((branch) => <SelectItem key={`branch:${branch}`} value={`branch:${branch}`}>{branch} (local)</SelectItem>)}{(defaultBranchRefs?.remoteRefs ?? []).map((branch) => <SelectItem key={`remote:${branch}`} value={`remote:${branch}`}>{branch} (remote)</SelectItem>)}{defaultBranchStart && defaultBranchStart.kind !== "workspace" && defaultBranchRefs && !(defaultBranchStart.kind === "branch" ? defaultBranchRefs.refs : defaultBranchRefs.remoteRefs).includes(defaultBranchStart.branch) && <SelectItem value={`${defaultBranchStart.kind}:${defaultBranchStart.branch}`}>{defaultBranchStart.branch} (unavailable)</SelectItem>}</SelectContent></Select><p className="mt-1 text-xs text-[#7C9B88]">{repository ? `Default for new branch tasks in ${repository.name}; each task can override it.` : "Open a repository to set its default start."}</p></div></div>
                     <div className="grid gap-2 py-4 sm:grid-cols-[140px_minmax(0,1fr)] sm:items-center"><label htmlFor="new-branch-prefix" className="text-sm font-semibold text-[#E8FFF0]">New branch prefix</label><div><Input id="new-branch-prefix" aria-label="New branch prefix" value={branchPrefix} disabled={!repository} onChange={(event) => { if (repository) { const prefix = event.currentTarget.value; saveBranchPrefix(repository.rootPath, prefix); setBranchPrefix(prefix); } }} className="h-9 w-full border-[#294536] bg-[#050807] font-mono text-[#E8FFF0]" /><p className="mt-1 text-xs text-[#7C9B88]">{repository ? `Default for new branches in ${repository.name}.` : "Open a repository to set its branch prefix."}</p></div></div>
@@ -6873,14 +7010,7 @@ function App() {
         }}
       >
         {repository && <MemoryWorkspace key={repository.rootPath} repositoryRoot={repository.rootPath} flushRef={memoryFlushRef} openRef={memoryOpenRef} visible={memoryMode} workspaceErrorBanner={memoryMode ? workspaceErrorBanner : null} />}
-        {!zenMode && !tasksTabActive && !memoryMode && !emptyWorkspaceComparison && <aside className="ios-file-list relative z-10 mt-[-52px] flex h-[calc(100%+52px)] min-h-0 flex-col border-r border-[#294536] bg-[#0B110E]">
-          <div
-            data-tauri-drag-region
-            onMouseDown={startDragging}
-            className="ios-sidebar-titlebar flex h-[52px] shrink-0 items-center border-b border-[#294536] pl-[88px] pr-2"
-          >
-            <span className="truncate text-sm font-semibold text-[#E8FFF0]">{repository ? repository.name : "Open repository"}</span>
-          </div>
+        {!zenMode && !tasksTabActive && !memoryMode && !emptyWorkspaceComparison && <aside className="ios-file-list relative z-10 flex min-h-0 flex-col border-r border-[#294536] bg-[#0B110E]">
           <div className="ios-file-sidebar-header">
             <div className="flex items-center justify-between gap-3">
               <h2 className="text-[13px] font-semibold text-[#7C9B88]">Changes</h2>
@@ -6968,19 +7098,18 @@ function App() {
         </aside>}
 
         <section
-          className={`ios-workspace min-h-0 min-w-0 flex-col bg-[#0B110E] ${tasksTabActive ? "task-mode-list relative border-r border-[#294536]" : ""} ${tasksTabActive && !boardMode ? "mt-[-52px] h-[calc(100%+52px)]" : ""} ${memoryMode || agentChatExpanded || zenMode ? "hidden" : "flex"}`}
+          className={`ios-workspace min-h-0 min-w-0 flex-col bg-[#0B110E] ${tasksTabActive ? "task-mode-list relative border-r border-[#294536]" : ""} ${memoryMode || agentChatExpanded || zenMode ? "hidden" : "flex"}`}
           style={{ gridColumn: tasksTabActive ? "1" : "2" }}
         >
-          {tasksTabActive && !boardMode && <div data-tauri-drag-region onMouseDown={startDragging} className="ios-sidebar-titlebar flex h-[52px] shrink-0 items-center border-b border-[#294536] pl-[88px] pr-2"><span className="truncate text-sm font-semibold text-[#E8FFF0]">{repository?.name ?? "Tasks"}</span></div>}
           {!memoryMode && !tasksTabActive && workspaceErrorBanner}
           <div className="min-h-0 flex flex-1 flex-col">
           {tasksTabActive ? (
             <>
               <div className="ios-file-sidebar-header task-list-header flex shrink-0 items-center justify-between gap-3">
-                <div className="flex items-center gap-3"><h2>Tasks</h2><div role="group" aria-label="Task view" className="task-view-switch"><button type="button" aria-pressed={taskView === "list"} onClick={() => { setTaskView("list"); setBoardDrawerOpen(false); setBoardAddingSubtaskId(null); }}><ListTodo size={14} /> List</button><button type="button" aria-pressed={taskView === "kanban"} onClick={() => { setTaskView("kanban"); setBoardDrawerOpen(false); }}><LayoutGrid size={14} /> Kanban</button><button type="button" aria-pressed={taskView === "gantt"} onClick={() => { setTaskView("gantt"); setBoardDrawerOpen(false); }}><ChartGantt size={14} /> Gantt</button></div></div>
+                <div className="flex min-w-0 flex-1 flex-wrap items-center gap-3"><h2>Tasks</h2><div role="group" aria-label="Task view" className="task-view-switch"><button type="button" aria-pressed={taskView === "list"} onClick={() => { setTaskView("list"); setBoardDrawerOpen(false); setBoardAddingSubtaskId(null); }}><ListTodo size={14} /> List</button><button type="button" aria-pressed={taskView === "kanban"} onClick={() => { setTaskView("kanban"); setBoardDrawerOpen(false); }}><LayoutGrid size={14} /> Kanban</button><button type="button" aria-pressed={taskView === "gantt"} onClick={() => { setTaskView("gantt"); setBoardDrawerOpen(false); }}><ChartGantt size={14} /> Gantt</button></div><TaskFilter value={taskFilter} onChange={setTaskFilter} fields={taskFilterOptions} error={parsedTaskFilter.error} /></div>
                 <NewTaskButton key={repository?.rootPath} statuses={boardStatusColumns} defaultStatus={taskStatuses.defaultStatus} onCreate={({ status, ...draft }) => createTask(null, status, draft)} />
               </div>
-              {taskView === "gantt" ? <TaskGantt tasks={tasks} groups={boardGroups} onOpenTask={(task) => openBoardTask(task, "detail")} renderTaskOptions={renderTaskOptions} renderStatusOptions={(group) => renderStatusOptions(group.status, group.label)} renderAgentStatus={(task) => {
+              {taskView === "gantt" ? <TaskGantt tasks={filteredTasks} groups={filteredBoardGroups} onOpenTask={(task) => openBoardTask(task, "detail")} renderTaskOptions={renderTaskOptions} renderStatusOptions={(group) => renderStatusOptions(group.status, group.label)} renderAgentStatus={(task) => {
                 const run = taskRuns[task.id];
                 const attention = taskAttention(task, run);
                 if (run?.input || run?.approval) {
@@ -6990,7 +7119,7 @@ function App() {
                 if (run || taskStartingIds.has(task.id)) return <span role="img" aria-label="Agent working" title={run?.status ?? "Agent starting"}><LoaderCircle size={13} className="animate-spin" /></span>;
                 return attention ? <span role="img" aria-label={attention} title={attention} className="task-attention"><CircleAlert size={12} /></span> : null;
               }} /> : taskView === "kanban" ? <div className="task-board-scroll min-h-0 flex-1 overflow-x-auto overflow-y-hidden px-4 pb-4"><div className="task-board flex h-full min-h-0 items-stretch gap-3"><DragDropProvider onDragMove={previewBoardDrag} onDragOver={overBoardDrag} onDragEnd={endBoardDrag}>
-                {boardGroups.map((group) => {
+                {filteredBoardGroups.map((group) => {
                   const draftKey = `status:${group.status}`;
                   return <Fragment key={group.key}><BoardColumnTarget id={group.key} board>{({ ref, isDropTarget }) => <section ref={ref} data-drop-target={boardDropTarget?.status === group.status || isDropTarget} className={`task-board-column flex h-full min-h-0 flex-col rounded-xl border ${boardDropTarget?.status === group.status || isDropTarget ? "border-[#A3FF12] bg-[#183522]" : "border-[#294536] bg-[#111A15]"}`} aria-label={`${group.label} tasks`}>
                     <header className="flex min-h-12 items-center gap-2 border-b border-[#294536] px-3">
@@ -7005,7 +7134,7 @@ function App() {
                       const attention = taskAttention(task, run);
                       const color = taskColors.find((item) => item.value === task.color)!;
                       const visibleCustomFields = customFields.filter((field) => field.showOnCards && taskCustomFieldLabel(task, field));
-                      return <SortableBoardTask key={task.id} id={task.id} index={index} group={group.key}>{({ ref, isDragging }) => <div ref={ref} tabIndex={0} role="group" data-drop-position={boardDropTarget?.taskId === task.id ? boardDropTarget.position : undefined} aria-label={`Drag ${task.title}`} onClick={(event) => { if (event.currentTarget.contains(event.target as Node) && !event.defaultPrevented && !(event.target as HTMLElement).closest("button, input, textarea")) openBoardTask(task); }} className={`task-board-card rounded-lg border bg-[#0B110E] p-3 ${isDragging ? "task-row-dragging" : ""}`} style={{ borderLeftColor: task.color === "clear" ? undefined : color.color, borderLeftWidth: task.color === "clear" ? undefined : 3 }}>
+                      return <SortableBoardTask key={task.id} id={task.id} index={index} group={group.key}>{({ ref, isDragging }) => <div ref={taskFilter.trim() ? undefined : ref} tabIndex={0} role="group" data-drop-position={boardDropTarget?.taskId === task.id ? boardDropTarget.position : undefined} aria-label={taskFilter.trim() ? task.title : `Drag ${task.title}`} onClick={(event) => { if (event.currentTarget.contains(event.target as Node) && !event.defaultPrevented && !(event.target as HTMLElement).closest("button, input, textarea")) openBoardTask(task); }} className={`task-board-card rounded-lg border bg-[#0B110E] p-3 ${isDragging ? "task-row-dragging" : ""}`} style={{ borderLeftColor: task.color === "clear" ? undefined : color.color, borderLeftWidth: task.color === "clear" ? undefined : 3, cursor: taskFilter.trim() ? "default" : undefined }}>
                         <div className="flex items-start gap-2"><button type="button" onClick={() => openBoardTask(task)} className="pointer-events-none min-w-0 flex-1 break-words text-left text-sm font-medium text-[#E8FFF0] hover:underline">{task.title}</button>{renderTaskOptions(task)}</div>
                         {parent && <p className="mt-1 truncate text-[11px] text-[#7C9B88]" title={parent.title}>↳ {parent.title}</p>}
                         {(visibleCustomFields.length > 0 || attention || run && !run.input && !run.approval) && <div className="mt-2 flex flex-wrap items-start gap-x-3 gap-y-1">{visibleCustomFields.map((field, fieldIndex) => <span key={field.id} className={`min-w-0 max-w-full text-xs text-[#7C9B88] ${fieldIndex > 0 ? "border-l border-[#7C9B88]/35 pl-3" : ""} ${field.multiline ? "whitespace-pre-wrap [overflow-wrap:anywhere]" : "truncate"}`} title={`${field.name}: ${taskCustomFieldLabel(task, field)}`}>{field.name}: <TaskCustomFieldValue task={task} field={field} /></span>)}{attention && <span role="status" className={`task-attention ${run?.input || run?.approval ? "task-attention-waiting" : ""}`}><CircleAlert size={12} />{attention}</span>}{run && !run.input && !run.approval && <LoaderCircle size={13} className="shrink-0 animate-spin" aria-label="Task running" />}</div>}
@@ -7021,24 +7150,24 @@ function App() {
                 <div className="task-list">
                   {taskGroups.map((group) => <Fragment key={group.key}>
                     <BoardColumnTarget id={group.key}>{({ ref, isDropTarget }) => <div ref={ref} className={`task-status-row flex min-h-10 items-center gap-2 px-3 py-1.5 ${isDropTarget ? "bg-[#294536] ring-1 ring-inset ring-[#52745d]" : ""}`}>
-                      <button type="button" aria-expanded={!collapsedTaskIds.has(group.key)} aria-label={`${collapsedTaskIds.has(group.key) ? "Expand" : "Collapse"} ${group.label}`} onClick={() => setCollapsedTaskIds((current) => { const next = new Set(current); if (next.has(group.key)) next.delete(group.key); else next.add(group.key); return next; })} className="grid size-5 shrink-0 place-items-center text-[#7C9B88]">{collapsedTaskIds.has(group.key) ? <ChevronRight size={14} /> : <ChevronDown size={14} />}</button>
+                      {!isTaskFilterActive && <button type="button" aria-expanded={!collapsedTaskIds.has(group.key)} aria-label={`${collapsedTaskIds.has(group.key) ? "Expand" : "Collapse"} ${group.label}`} onClick={() => setCollapsedTaskIds((current) => { const next = new Set(current); if (next.has(group.key)) next.delete(group.key); else next.add(group.key); return next; })} className="grid size-5 shrink-0 place-items-center text-[#7C9B88]">{collapsedTaskIds.has(group.key) ? <ChevronRight size={14} /> : <ChevronDown size={14} />}</button>}
                       <ListTodo size={15} className="shrink-0 text-[#7C9B88]" />
                       <span className="min-w-0 flex-1 truncate text-sm font-medium text-[#E8FFF0]">{group.label}</span>
                       <span className="text-xs text-[#7C9B88]">{group.tasks.length}</span>
                       {renderStatusOptions(group.status, group.label)}
                     </div>}</BoardColumnTarget>
-                    {!collapsedTaskIds.has(group.key) && <>
+                    {(isTaskFilterActive || !collapsedTaskIds.has(group.key)) && <>
                     {group.tasks.map((task) => {
                   const index = visibleTaskIndexes.get(task.id)!;
                   const run = taskRuns[task.id];
                   const attention = taskAttention(task, run);
-                  const hasChildren = taskLayout.parents.has(task.id);
+                  const hasChildren = !isTaskFilterActive && taskLayout.parents.has(task.id);
                   const collapsed = collapsedTaskIds.has(task.id);
                   const color = taskColors.find((item) => item.value === task.color)!;
                   const status = run?.input ? "Awaiting input" : run && !task.completed ? "Working…" : boardStatusColumns.find((item) => item.id === taskBoardStatus(task))?.label;
                   const readyToPlan = !task.completed && (task.manualStatus === null || task.manualStatus === "inbox") && !run && !task.planReady;
                   const closingParents = taskLayout.closingParents.get(task.id) ?? [];
-                  return <SortableTask key={task.id} id={task.id} index={index}>{({ ref, handleRef, isDragging }) => <Fragment><div ref={ref} onClick={(event) => { if (!(event.target as HTMLElement).closest("button, input, textarea")) openBoardTask(task); }} style={{ paddingLeft: `${12 + taskLayout.depths.get(task.id)! * 16}px` }} className={`task-row grid gap-2 py-2 pr-3 ${isDragging ? "task-row-dragging" : ""} ${selectedTaskId === task.id ? "bg-[#183522]" : "hover:bg-[#111A15]"}`}>
+                  return <SortableTask key={task.id} id={task.id} index={index} disabled={!!taskFilter.trim()}>{({ ref, handleRef, isDragging }) => <Fragment><div ref={ref} onClick={(event) => { if (!(event.target as HTMLElement).closest("button, input, textarea")) openBoardTask(task); }} style={{ paddingLeft: `${12 + taskLayout.depths.get(task.id)! * 16}px` }} className={`task-row grid gap-2 py-2 pr-3 ${isDragging ? "task-row-dragging" : ""} ${selectedTaskId === task.id ? "bg-[#183522]" : "hover:bg-[#111A15]"}`}>
                   <button ref={handleRef} type="button" className="task-drag-handle mt-[2px] self-start" aria-label={`Drag ${task.title}`}><GripVertical size={16} /></button>
                   <button type="button" role="checkbox" aria-checked={task.completed} onClick={() => setTaskStatus(task.id, task.completed ? taskStatuses.defaultStatus === "done" ? boardStatusColumns.find((status) => status.id !== "done")!.id : taskStatuses.defaultStatus : "done")} style={{ borderColor: task.color === "clear" ? undefined : color.color, borderWidth: task.color === "clear" ? 1 : 2, backgroundColor: task.completed && task.color !== "clear" ? color.color : undefined, color: task.completed && task.color !== "clear" ? "white" : undefined }} className="task-check mt-[3px] grid size-6 shrink-0 self-start place-items-center rounded-full border text-[#39FF88]">{task.completed && <Check size={13} />}</button>
                   <div className="task-row-content min-w-0">
@@ -7212,7 +7341,7 @@ function App() {
             <div className="ml-auto flex min-w-0 items-center gap-1"><PomodoroTimer onSettings={openPomodoroSettings} />{taskMode && !boardMode && !zenMode && taskGitToolbar && <><span className="task-modal-toolbar-divider" aria-hidden="true" />{taskGitToolbar}</>}</div>
           </div>
           <div id="task-details-panel" role="tabpanel" aria-labelledby="task-details-tab" data-active={taskDetailsTab === "details"} className="task-tab-panel min-h-0 flex-1" style={{ display: taskDetailsTab === "details" ? undefined : "none" }}>
-          <TaskSurface board={boardMode} target={boardDetailHost}><TaskDetailsPanel statusOptions={boardStatusColumns} commentDrafts={commentDrafts.current} key={repository.rootPath} branchPrefix={branchPrefix} onBranchNameChange={(newBranchName) => { if (selectedTask && taskStartEditable(selectedTask, taskStartingRef.current.has(selectedTask.id))) updateTaskAtRoot(repository.rootPath, selectedTask.id, (task) => ({ ...task, newBranchName })); }} onScheduleChange={(schedule) => { if (selectedTask) updateTaskAtRoot(repository.rootPath, selectedTask.id, (task) => ({ ...task, ...schedule })); }} customFields={customFields} onCustomFieldChange={(id, value) => { if (selectedTask) changeTaskCustomField(repository.rootPath, selectedTask.id, id, value); }} assetBusy={selectedTaskRootBusy} task={selectedTask} branches={branchRefs?.refs ?? []} remoteBranches={branchRefs?.remoteRefs ?? []} workspaceBranch={repository.currentBranch} startLocked={!taskStartEditable(selectedTask, !!(selectedTask && taskStartingIds.has(selectedTask.id)))} onTitleChange={(title) => { if (selectedTask) { updateTask(selectedTask.id, (task) => ({ ...task, title })); } }} onDescriptionChange={(description) => { if (selectedTask) updateTaskAtRoot(repository.rootPath, selectedTask.id, (task) => ({ ...task, description })); }} onStatusChange={(status) => { if (selectedTask) setTaskStatus(selectedTask.id, status); }} onColorChange={(color) => { if (selectedTask) updateTask(selectedTask.id, (task) => ({ ...task, color })); }} onLocationChange={(location) => { if (selectedTask && taskStartEditable(selectedTask, taskStartingRef.current.has(selectedTask.id))) updateTask(selectedTask.id, (task) => ({ ...task, ...taskLocationFields(location, loadDefaultBranchStart(repository.rootPath)), worktree: null })); }} onStartChange={(worktreeStart) => { if (selectedTask && taskStartEditable(selectedTask, taskStartingRef.current.has(selectedTask.id))) updateTask(selectedTask.id, (task) => ({ ...task, worktreeStart })); }} onStartOpen={() => { void invoke<BranchRefs>("list_branch_refs").then(setBranchRefs).catch((reason) => setError(message(reason))); }} onAddAssets={(paths) => { if (selectedTask) void addTaskAssets(selectedTask.id, paths); }} onRemoveAsset={(assetId) => { if (selectedTask) void removeTaskAsset(selectedTask, assetId); }} onAddComment={(body) => { if (selectedTask) updateTask(selectedTask.id, (task) => ({ ...task, comments: [...task.comments, { id: crypto.randomUUID(), author: "user", body, createdAt: Date.now() }] })); }} onUpdateComment={(commentId, body) => { if (selectedTask) updateTask(selectedTask.id, (task) => ({ ...task, comments: task.comments.map((comment) => comment.id === commentId ? { ...comment, body } : comment) })); }} onDeleteComment={(commentId) => { if (selectedTask) updateTask(selectedTask.id, (task) => ({ ...task, comments: task.comments.filter((comment) => comment.id !== commentId) })); }} /></TaskSurface>
+          <TaskSurface board={boardMode} target={boardDetailHost}><TaskDetailsPanel active={taskVisualSessionOpen && (boardMode ? boardTab === "detail" : taskDetailsTab === "details")} commentSortDefault={taskCommentSortDefault} statusOptions={boardStatusColumns} commentDrafts={commentDrafts.current} key={repository.rootPath} branchPrefix={branchPrefix} onBranchNameChange={(newBranchName) => { if (selectedTask && taskStartEditable(selectedTask, taskStartingRef.current.has(selectedTask.id))) updateTaskAtRoot(repository.rootPath, selectedTask.id, (task) => ({ ...task, newBranchName })); }} onScheduleChange={(schedule) => { if (selectedTask) updateTaskAtRoot(repository.rootPath, selectedTask.id, (task) => ({ ...task, ...schedule })); }} customFields={customFields} onCustomFieldChange={(id, value) => { if (selectedTask) changeTaskCustomField(repository.rootPath, selectedTask.id, id, value); }} assetBusy={selectedTaskRootBusy} task={selectedTask} branches={branchRefs?.refs ?? []} remoteBranches={branchRefs?.remoteRefs ?? []} workspaceBranch={repository.currentBranch} startLocked={!taskStartEditable(selectedTask, !!(selectedTask && taskStartingIds.has(selectedTask.id)))} onTitleChange={(title) => { if (selectedTask) { updateTask(selectedTask.id, (task) => ({ ...task, title })); } }} onDescriptionChange={(description) => { if (selectedTask) updateTaskAtRoot(repository.rootPath, selectedTask.id, (task) => ({ ...task, description })); }} onStatusChange={(status) => { if (selectedTask) setTaskStatus(selectedTask.id, status); }} onColorChange={(color) => { if (selectedTask) updateTask(selectedTask.id, (task) => ({ ...task, color })); }} onLocationChange={(location) => { if (selectedTask && taskStartEditable(selectedTask, taskStartingRef.current.has(selectedTask.id))) updateTask(selectedTask.id, (task) => ({ ...task, ...taskLocationFields(location, loadDefaultBranchStart(repository.rootPath)), worktree: null })); }} onStartChange={(worktreeStart) => { if (selectedTask && taskStartEditable(selectedTask, taskStartingRef.current.has(selectedTask.id))) updateTask(selectedTask.id, (task) => ({ ...task, worktreeStart })); }} onStartOpen={() => { void invoke<BranchRefs>("list_branch_refs").then(setBranchRefs).catch((reason) => setError(message(reason))); }} onAddAssets={(paths) => { if (selectedTask) void addTaskAssets(selectedTask.id, paths); }} onRemoveAsset={(assetId) => { if (selectedTask) void removeTaskAsset(selectedTask, assetId); }} onAddComment={(body) => { if (selectedTask) updateTask(selectedTask.id, (task) => ({ ...task, comments: [...task.comments, { id: crypto.randomUUID(), author: "user", body, createdAt: Date.now() }] })); }} onUpdateComment={(commentId, body) => { if (selectedTask) updateTask(selectedTask.id, (task) => ({ ...task, comments: task.comments.map((comment) => comment.id === commentId ? { ...comment, body } : comment) })); }} onDeleteComment={(commentId) => { if (selectedTask) updateTask(selectedTask.id, (task) => ({ ...task, comments: task.comments.filter((comment) => comment.id !== commentId) })); }} /></TaskSurface>
           </div>
           <div id="task-draw-panel" role="tabpanel" aria-labelledby="task-draw-tab" data-active={taskDetailsTab === "draw"} className="task-tab-panel min-h-0 flex-1" style={{ display: taskDetailsTab === "draw" ? undefined : "none" }}>
             <TaskSurface board={boardMode} target={boardDrawHost}>{selectedTask && taskVisualSessionOpen && <TaskDrawingPanel key={`${repository.rootPath}:${selectedTask.id}`} active={boardMode ? boardTab === "draw" : taskDetailsTab === "draw"} value={selectedTask.drawing} onChange={(drawing) => {
@@ -7249,7 +7378,6 @@ function App() {
         {repository && !memoryMode && <div className={boardMode ? "hidden" : "relative flex min-h-0 min-w-0 flex-col"} style={{ gridColumn: zenMode ? "1" : tasksTabActive ? "3" : agentChatExpanded ? "2 / 4" : "3", gridRow: 1 }}>
           <div className="flex min-h-0 flex-1 flex-col">
           <TaskSurface board={boardMode} target={boardChatHost}>
-          {taskMode && zenMode && taskGitToolbar}
           <AiChatPanel
             onOpenTask={(id) => {
               const task = tasksRef.current.find((task) => task.id === id);
@@ -7279,7 +7407,8 @@ function App() {
             centered={zenMode || (!taskMode && agentChatExpanded)}
             zenMode={zenMode}
             hideHeader={boardMode && !inlineTaskMode}
-            headerControls={!taskMode && !zenMode && repository ? (
+            belowHeader={taskMode && zenMode ? taskGitToolbar : null}
+            headerControls={zenMode ? <WindowRepositoryTitle repository={repository} /> : !taskMode ? (
             <div className="ios-workspace-comparison-controls">
               <span className="ios-comparison-selector-wrap">
                 <GitBranch size={13} className="ios-comparison-selector-icon" />
@@ -7424,7 +7553,11 @@ function App() {
         </div>}
       </div>
       </div>
-      <Dialog open={boardTaskDialogOpen} onOpenChange={(open) => {
+      <Dialog open={boardTaskDialogOpen} onOpenChange={(open, details) => {
+        if (!open && details.reason === "escape-key" && details.event.defaultPrevented) {
+          details.cancel();
+          return;
+        }
         const finish = () => {
           if (!open) {
             if (document.activeElement instanceof HTMLElement) document.activeElement.blur();

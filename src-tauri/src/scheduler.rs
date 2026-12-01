@@ -426,9 +426,17 @@ fn apply(
                 .get("id")
                 .and_then(Value::as_str)
                 .ok_or("Provide a schedule id")?;
-            find(schedules, root, id)?;
+            if schedules
+                .iter()
+                .any(|schedule| schedule.id == id && schedule.repository_root != root)
+            {
+                return Err("Schedule not found in this repository".into());
+            }
+            let deleted = schedules
+                .iter()
+                .any(|schedule| schedule.repository_root == root && schedule.id == id);
             schedules.retain(|s| s.repository_root != root || s.id != id);
-            Ok(json!({"deleted": true}))
+            Ok(json!({"deleted": deleted}))
         }
         _ => Err("Unknown scheduler tool".into()),
     }
@@ -806,6 +814,69 @@ mod tests {
             !entries[0].enabled,
             "reopening a task must not silently resume a schedule"
         );
+    }
+
+    #[test]
+    fn deleting_orphaned_and_missing_schedules_is_scoped_and_repeatable() {
+        let mut entries = vec![
+            schedule(),
+            PromptSchedule {
+                id: "other".into(),
+                repository_root: "/other".into(),
+                ..schedule()
+            },
+        ];
+        let tasks = HashMap::new();
+        let listed = apply(
+            &mut entries,
+            "/repo",
+            &tasks,
+            "list_prompt_schedules",
+            json!({}),
+        )
+        .unwrap();
+        assert_eq!(listed.as_array().unwrap().len(), 1);
+        assert_eq!(listed[0]["enabled"], false);
+        assert!(apply(
+            &mut entries,
+            "/repo",
+            &tasks,
+            "update_prompt_schedule",
+            json!({"id":"example", "enabled":true})
+        )
+        .is_err());
+        assert!(apply(
+            &mut entries,
+            "/repo",
+            &tasks,
+            "delete_prompt_schedule",
+            json!({"id":"other"})
+        )
+        .is_err());
+        assert_eq!(
+            apply(
+                &mut entries,
+                "/repo",
+                &tasks,
+                "delete_prompt_schedule",
+                json!({"id":"example"})
+            )
+            .unwrap()["deleted"],
+            true
+        );
+        assert_eq!(
+            apply(
+                &mut entries,
+                "/repo",
+                &tasks,
+                "delete_prompt_schedule",
+                json!({"id":"example"})
+            )
+            .unwrap()["deleted"],
+            false
+        );
+        assert_eq!(entries.len(), 1);
+        assert!(entries[0].enabled);
     }
 
     #[test]

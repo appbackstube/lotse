@@ -29,6 +29,10 @@ const acknowledgements: any[] = [];
 const pending = new Set<string>();
 let failWrite = false;
 let failLibraryWrite = false;
+let rejectHandoffStart = false;
+let releaseHandoffWrite: (() => void) | undefined;
+let holdHandoffWrite = false;
+let handoffStartAttempts = 0;
 const retiredLaneKey = `chaoticreview.lane-automation:${repo.rootPath}`;
 const brokenLaneKey = "chaoticreview.lane-automation:/inactive-repository";
 const legacyLaneKey = "chaoticreview.lane-automation:/legacy-repository";
@@ -44,7 +48,7 @@ const storage: Record<string, string> = {
     { id: "changelog-other", title: "Changelog", description: "Other release notes", prompt: "Other changelog", variables: [] }
   ]),
 
-  [taskStorageKey(repo.rootPath)]: JSON.stringify([first, second, third]),
+  [taskStorageKey(repo.rootPath)]: JSON.stringify([{ ...first, chatMessages: Array.from({ length: 101 }, (_, index) => ({ id: `history-${index}`, role: "user", body: `History ${index}`, createdAt: "2026-01-01T00:00:00.000Z" })) }, second, third]),
   "chaoticreview.task-view": JSON.stringify({ [repo.rootPath]: "kanban" }),
   "chaoticreview.task-board-tabs": JSON.stringify({ [repo.rootPath]: {} }),
 };
@@ -72,6 +76,9 @@ mockIPC(async (command, args: any) => {
   if (command === "set_frontend_storage") {
     if (failLibraryWrite && args.key === "chaoticreview.agents") throw new Error("Synthetic library write failure");
     if (failWrite && args.key === taskStorageKey(repo.rootPath)) throw new Error("Synthetic disk write failure");
+    if (holdHandoffWrite && args.key.startsWith("chaoticreview.pipeline-runs:") && args.value?.includes('"status":"running"')) {
+      await new Promise<void>((resolve) => { releaseHandoffWrite = resolve; });
+    }
     if (args.value === null) delete storage[args.key]; else storage[args.key] = args.value; return;
   }
   if (command === "current_repository" || command === "refresh_repository") return repo;
@@ -92,7 +99,14 @@ mockIPC(async (command, args: any) => {
   if (command === "scheduler_list") return [];
   if (command === "cleanup_unstarted_task_worktree") return;
   if (command === "prepare_task_worktree") { preparations.push(args); return { branch: `task/${args.taskId}`, baseOid: comparison.baseOid, baseBranch: "main", created: true }; }
-  if (command === "ai_chat_send") { sends.push(args); return { requestId: `run-${sends.length}`, threadId: `thread-${sends.length}`, turnId: `turn-${sends.length}` }; }
+  if (command === "ai_chat_send") {
+    if (args.prompt.startsWith("Review the result")) {
+      handoffStartAttempts++;
+      if (rejectHandoffStart) throw { kind: "notStarted", message: "Native validation rejected the handoff" };
+    }
+    sends.push(args);
+    return { requestId: `run-${sends.length}`, threadId: `thread-${sends.length}`, turnId: `turn-${sends.length}` };
+  }
   failures.push(command); throw new Error(`Unexpected IPC command: ${command}`);
 }, { shouldMockEvents: true });
 
@@ -255,7 +269,7 @@ try {
   check(!update.error && storedTasks().find((task: any) => task.id === second.id).comments[0].body === "Revised from workspace", "Comment update not saved");
   const selectedByWorkspace = await request(null, "update_task", { taskId: second.id, agentId: createdRole.result.id });
   check(!selectedByWorkspace.error && selectedByWorkspace.result.agent.id === createdRole.result.id, "Workspace cannot select a task agent role");
-  const start = await request(null, "start_task_run", { taskId: first.id, prompt: "Coordinate the other tasks" });
+  const start = await request(null, "start_task_run", { taskId: first.id, prompt: "Coordinate the other tasks", mode: "plan" });
   check(!start.error && sends.length === 2 && sends[1].taskId === first.id, "Workspace cannot start task agent directly");
   const taskRoles = await request(first.id, "get_agents", {});
   check(!taskRoles.error && taskRoles.result.length === 2, "Task cannot list saved agents");
@@ -361,15 +375,53 @@ try {
   check(document.querySelector('[role="alertdialog"]') || document.querySelector('[role="dialog"]'), "Task deletion skipped its confirmation");
   await click(button("Cancel"));
   check(acknowledgements.find((entry) => entry.operationId === "delete-cancel")?.result.deleted === false && storedTasks().some((task: any) => task.id === id), "Declining deletion lost the task");
-  failWrite = true;
-  const failedWrite = await request(null, "create_task", { title: "Unsaved task stays inactive" });
-  check(failedWrite.error?.includes("uncertain") && sends.length === 5, "Failed persistence dispatched work or hid the uncertainty");
-  failWrite = false;
   const missing = await request(null, "get_task", { taskId: "outside-repository" });
   check(missing.error, "Foreign task accepted");
-  await event(1, { kind: "completed", finalText: "Coordinator finished" });
+  const missingRole = await request(first.id, "handoff_task_agent", { agentId: "missing", prompt: "Review" });
+  check(missingRole.error && sends.length === 5, "Missing handoff role must not start an agent");
+  const handoff = await request(first.id, "handoff_task_agent", { agentId: createdRole.result.id, prompt: "Review the result" });
+  check(!handoff.error && handoff.result.status === "queued" && sends.length === 5, `Handoff must wait for the calling agent: ${JSON.stringify(handoff)}`);
+  const duplicateHandoff = await request(first.id, "handoff_task_agent", { agentId: createdRole.result.id, prompt: "Review again" });
+  check(duplicateHandoff.error && sends.length === 5, "A second handoff must not replace or duplicate the queue");
+  await event(1, { kind: "assistantMessageCompleted", finalText: "Coordinator finished" });
+  holdHandoffWrite = true;
+  rejectHandoffStart = true;
+  await event(1, { kind: "completed" });
+  check(releaseHandoffWrite && handoffStartAttempts === 0, "Handoff must not start before the start marker is saved");
+  holdHandoffWrite = false;
+  await act(async () => { releaseHandoffWrite!(); });
+  const rejectedHandoff = await request(null, "get_task_pipeline_run", { taskId: first.id, runId: handoff.result.runId });
+  check(rejectedHandoff.result.status === "failed" && rejectedHandoff.result.queuePaused && rejectedHandoff.result.error === "Native validation rejected the handoff", "A confirmed native rejection must remain retryable");
+  rejectHandoffStart = false;
+  await request(null, "update_task_queue", { taskId: first.id, paused: false });
+  check(sends.length === 6 && sends[5].taskId === first.id && sends[5].agentPrompt === "Review changes", "Handoff did not start the selected role in the same task");
+  check(sends[5].collaborationMode === "plan", "Handoff left the originating turn's Plan mode");
+  check(sends[5].prompt.includes("Review the result") && sends[5].prompt.includes("Coordinator finished"), "Handoff lost its prompt or prior conversation");
+  await event(5, { kind: "failed", message: "Review failed" });
+  const failedHandoff = await request(null, "get_task_pipeline_run", { taskId: first.id, runId: handoff.result.runId });
+  check(failedHandoff.result.status === "failed" && failedHandoff.result.queuePaused && sends.length === 6, "A failed handoff must wait for an explicit retry");
+  await request(null, "update_task_queue", { taskId: first.id, paused: false });
+  check(sends.length === 7 && sends[6].taskId === first.id && sends[6].prompt === "Review the result" && sends[6].collaborationMode === "plan", "The handoff retry must reuse the queued prompt and mode");
+  await event(6, { kind: "assistantMessageCompleted", finalText: "Review finished after retry" });
+  await event(6, { kind: "completed" });
+  const handoffTask = await request(null, "get_task", { taskId: first.id });
+  const handoffPrompts = handoffTask.result.chatMessages.filter((entry: any) => entry.id === handoff.result.messageId);
+  check(handoffPrompts.length === 1 && handoffPrompts[0].runStatus === "completed" && !handoffPrompts[0].runError, "Retry duplicated the prompt or kept its old error");
+  check(handoffTask.result.chatMessages.some((entry: any) => entry.body === "Coordinate the other tasks") && handoffTask.result.chatMessages.some((entry: any) => entry.body === "Review the result"), "Handoff lost visible chat history");
+  check(handoffTask.result.chatMessages.some((entry: any) => entry.id === "history-0"), "Handoff lost older chat history");
+  const handoffRun = await request(null, "get_task_pipeline_run", { taskId: first.id, runId: handoff.result.runId });
+  check(handoffRun.result.status === "completed", "Handoff status did not reach completed");
+  if (new URLSearchParams(location.search).has("handoff-evidence")) {
+    await click(document.querySelector<HTMLAnchorElement>(`a[href="#task=${first.id}"]`)!);
+    document.getElementById("result")!.textContent = "PASS: Plan-mode handoff, failed target, explicit retry, and one saved follow-up prompt.";
+    await new Promise(() => {});
+  }
   const completedRoleChange = await request(null, "update_task", { taskId: first.id, agentId: null });
   check(completedRoleChange.error?.includes("conversation") && storedTasks()[0].chatMessages.length > 0, "Role switch erased completed chat history");
+  failWrite = true;
+  const failedWrite = await request(null, "create_task", { title: "Unsaved task stays inactive" });
+  check(failedWrite.error?.includes("uncertain") && sends.length === 7, "Failed persistence dispatched work or hid the uncertainty");
+  failWrite = false;
   const stoppedCaller = await request(first.id, "add_task_comment", { taskId: second.id, body: "Must not run" });
   check(stoppedCaller.error?.includes("stopped"), "Stopped caller could mutate tasks");
   const stoppedLibraryCaller = await request(first.id, "update_agent", { agentId: savedAgent.id, prompt: "Must not save" });
@@ -389,6 +441,7 @@ try {
   await click(button("Close task modal"));
   check(document.querySelector<HTMLTextAreaElement>('[aria-label="Review Agent message"]')?.value === "Keep my workspace draft", "Sending in the task modal must preserve the workspace draft");
   await event(sends.length - 1, { kind: "completed" });
+  check(storedTasks().find((task: any) => task.id === first.id).chatMessages.some((entry: any) => entry.id === "history-0"), "A later task prompt discarded older handoff history");
   const customWorkflow = { ...defaultTaskStatuses, statuses: [...defaultTaskStatuses.statuses, { id: "custom-qa", label: "Quality assurance" }], defaultStatus: "custom-qa" };
   await act(async () => {
     fileStore.setItem(taskStatusStorageKey(repo.rootPath), JSON.stringify(customWorkflow));
@@ -404,7 +457,7 @@ try {
   check(!customCompletion.error && customCompletion.result.status === "done", "Custom tasks must preserve normal completion behavior");
   check(!fileStore.keys().some((key) => key.startsWith("chaoticreview.lane-automation:")), "Lane data must not be recreated");
   check(!failures.length, `Unexpected IPC commands: ${failures.join(", ")}`);
-  document.getElementById("result")!.textContent = "PASS: drawing/sandbox window isolation, single replies, persisted writes, stale repository rejection, workspace task-link modals with List/Kanban, unchanged active tab, separate drafts, task chat and changes, workspace/task agent coordination, sidebar removal, task metadata and hierarchy, cross-task comments, persisted writes, agent-template selection and role-switch protection, direct starts, model/worktree/draft preservation, exact queues, cycle prevention, cancellation, playbooks, removed lane tools and stopped/foreign caller checks.";
+  document.getElementById("result")!.textContent = "PASS: drawing/sandbox window isolation, single replies, persisted writes, stale repository rejection, workspace task-link modals with List/Kanban, unchanged active tab, separate drafts, task chat and changes, workspace/task agent coordination, sidebar removal, task metadata and hierarchy, cross-task comments, persisted writes, agent-template selection and role-switch protection, direct starts, model/worktree/draft preservation, exact queues, cycle prevention, cancellation, playbooks, removed lane tools and stopped/foreign caller checks, Plan-mode handoff and explicit retry without duplicate prompts.";
 } catch (error) {
   document.getElementById("result")!.textContent = `FAIL: ${error instanceof Error ? error.stack : error}`;
 } finally {

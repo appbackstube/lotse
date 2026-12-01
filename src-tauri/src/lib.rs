@@ -16,7 +16,7 @@ mod telegram;
 
 use agent_runtime::{
     AgentModel, AgentProvider, AgentProviderSettings, AgentRuntime, AgentTurnEvent,
-    ChatAccepted,
+    ChatAccepted, ChatStartError,
 };
 use axum::{
     http::{HeaderMap, StatusCode},
@@ -5910,14 +5910,14 @@ async fn ai_chat_send(
     window: WebviewWindow,
     state: State<'_, AppState>,
     agent: State<'_, AgentRuntime>,
-) -> Result<ChatAccepted, String> {
+) -> Result<ChatAccepted, ChatStartError> {
     let AiChatInput { base_oid, mode, base_ref, compare_ref, snapshot_id, agent_thread_id, model, effort, collaboration_mode, goal, prompt, user_rules, agent_prompt, chat_context, comments, allow_long_prompt, task_id, task_location, task_title, task_description, approval_mode, telegram_connection_id } = input;
     let has_images = chat_context
         .attachments
         .iter()
         .any(|attachment| matches!(attachment, ChatAttachment::Image { .. } | ChatAttachment::LocalFile { .. } | ChatAttachment::TaskAsset { .. }));
     if task_description.as_deref().is_some_and(|description| !valid_task_chat_description(description)) {
-        return Err("Task description must be at most 20000 characters.".to_owned());
+        return Err("Task description must be at most 20000 characters.".into());
     }
     if !valid_oid(&base_oid)
         || !valid_codex_config(&model, &effort)
@@ -5931,7 +5931,7 @@ async fn ai_chat_send(
         || (task_description.is_some() && task_id.is_none())
         || (telegram_connection_id.is_some() && task_id.is_some())
     {
-        return Err("Invalid AI chat request".to_owned());
+        return Err("Invalid AI chat request".into());
     }
     let agent_mode = chat_mode(collaboration_mode);
     let repository = repository_path(&state, &window)?;
@@ -5939,7 +5939,7 @@ async fn ai_chat_send(
         (None, None) => repository.clone(),
         (Some(id), Some("workspace")) if valid_task_id(id) => repository.clone(),
         (Some(id), Some("worktree")) => existing_task_worktree(&app, &repository, id)?,
-        _ => return Err("Invalid task location".to_owned()),
+        _ => return Err("Invalid task location".into()),
     };
     let window_label = window.label().to_owned();
     let mcp_base_url = wait_for_mcp_url(&app).await?;
@@ -5947,7 +5947,7 @@ async fn ai_chat_send(
         format!("{mcp_base_url}/task/{window_label}/{id}/{location}")
     } else { format!("{mcp_base_url}/{window_label}") };
     let agent = agent.inner().clone();
-    run_blocking(move || {
+    tauri::async_runtime::spawn_blocking(move || {
         let comparison = if task_id.is_some() { compare_working_repository(&root)? } else { match mode {
             ComparisonMode::WorkingCopy => compare_working_repository(&root)?,
             ComparisonMode::Branch => {
@@ -5955,7 +5955,7 @@ async fn ai_chat_send(
             }
         }};
         if task_id.is_none() && comparison.snapshot_id != snapshot_id {
-            return Err("Review changed before the AI chat started. Refresh the diff and try again.".to_owned());
+            return Err("Review changed before the AI chat started. Refresh the diff and try again.".into());
         }
         validate_chat_attachments(&chat_context, &comments, &app, &repository, task_id.as_deref())?;
         let images = chat_context.attachments.iter().filter_map(|attachment| match attachment {
@@ -5980,12 +5980,13 @@ async fn ai_chat_send(
         ensure_agent_auth(&agent, &app, &repository)?;
         let start = || agent.start_chat(&app, agent_runtime::ChatStart { window_label: window_label.clone(), root: &root, repository: &repository, mcp_url, prior_thread: agent_thread_id, model, effort, mode: agent_mode, goal, goal_objective: prompt, input, user_rules, agent_prompt, images, approval_mode, events });
         if let Some(connection_id) = telegram_connection_id {
-            telegram::with_enabled_connection(&app, &window_label, &repository, &connection_id, start)
+            telegram::with_enabled_connection(&app, &window_label, &repository, &connection_id, || Ok(start()))?
         } else {
             start()
         }
     })
     .await
+    .map_err(|error| ChatStartError::StartUncertain(format!("Background task failed: {error}")))?
 }
 
 fn valid_task_chat_description(description: &str) -> bool {

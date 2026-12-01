@@ -16,6 +16,7 @@ let fixtureRoot: ReturnType<typeof createRoot> | undefined;
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 const preview = new URL(location.href).searchParams.has("preview");
+const orphanPreview = preview && new URL(location.href).searchParams.has("orphan");
 if (new URL(location.href).searchParams.get("theme") === "dark") {
   const style = document.createElement("style");
   style.textContent = [...document.styleSheets].flatMap((sheet) => [...sheet.cssRules])
@@ -26,23 +27,36 @@ if (new URL(location.href).searchParams.get("theme") === "dark") {
 const task = normalizeTask({ id: "12345678-1234-1234-1234-123456789abc", title: "Check the release build", chatMode: "plan", attachments: [{ kind: "image", path: "/synthetic/draft.png", name: "draft.png" }] })!;
 const makeSchedule = (id: string, changes: Partial<PromptSchedule> = {}): PromptSchedule => ({ id, repositoryRoot: "/repo", taskId: task.id, title: `Check ${id}`, prompt: "Check the build and report any failures.\nKeep the result in this task.", runAt: Date.now() + 3600_000, intervalMinutes: 60, enabled: true, nextRunAt: Date.now() + 3600_000, runNowRequested: false, pauseReason: null, latestRun: null, ...changes });
 let saved = [makeSchedule("build"), makeSchedule("tests", { intervalMinutes: null })];
+if (orphanPreview) saved.push(makeSchedule("orphan", { taskId: "deleted-task", enabled: false, pauseReason: "Task no longer exists in this repository." }));
 const storage: Record<string, string> = {};
 const sends: QueuedChatMessage[] = [];
 let root = "/repo";
 let failSend = false;
 let holdClaim = false;
 let releaseClaim: (() => void) | undefined;
+let holdNextList = false;
+let releaseList: (() => void) | undefined;
+let holdDelete = false;
+let releaseDelete: (() => void) | undefined;
+let deleteError = "";
+let listReads = 0;
 let tasks = [task];
 mockWindows("main");
 mockIPC(async (command, args: any) => {
   if (command === "load_frontend_storage") return storage;
   if (command === "set_frontend_storage") { storage[args.key] = args.value; return; }
   if (command === "scheduler_list") {
+    listReads++;
     for (const s of saved.filter((s) => s.repositoryRoot === root)) {
       const target = tasks.find((t) => t.id === s.taskId);
       if (!target || target.completed) { s.enabled = false; s.runNowRequested = false; s.pauseReason = target ? "Task is Done" : "Task no longer exists"; }
     }
-    return structuredClone(saved.filter((s) => s.repositoryRoot === root));
+    const result = structuredClone(saved.filter((s) => s.repositoryRoot === root));
+    if (holdNextList) {
+      holdNextList = false;
+      await new Promise<void>((resolve) => { releaseList = resolve; });
+    }
+    return result;
   }
   const s = saved.find((s) => s.id === (args.id ?? args.arguments?.id));
   if (command === "scheduler_claim") {
@@ -62,8 +76,19 @@ mockIPC(async (command, args: any) => {
     return;
   }
   if (command === "scheduler_update") { if (s) { s.enabled = args.arguments.enabled; s.pauseReason = s.enabled ? null : "Paused"; } return; }
-  if (command === "scheduler_run_now") { if (s) s.runNowRequested = true; return; }
-  if (command === "scheduler_delete") { saved = saved.filter((entry) => entry.id !== args.id); return; }
+  if (command === "scheduler_run_now") {
+    if (!s || s.repositoryRoot !== root) throw new Error("Schedule not found in this repository");
+    s.runNowRequested = true;
+    await emit("prompt-schedules-changed");
+    return;
+  }
+  if (command === "scheduler_delete") {
+    if (holdDelete) await new Promise<void>((resolve) => { releaseDelete = resolve; });
+    if (deleteError) throw new Error(deleteError);
+    saved = saved.filter((entry) => entry.id !== args.id);
+    await emit("prompt-schedules-changed");
+    return;
+  }
   throw new Error(`Unexpected IPC: ${command}`);
 }, { shouldMockEvents: true });
 
@@ -121,8 +146,13 @@ try {
     check(sends[0].selection === null && sends[0].context.attachments.length === 0, "Draft attachments leaked into schedule");
     check((document.querySelector('[aria-label="Task draft"]') as HTMLTextAreaElement).value === "Keep my unfinished prompt", "Draft changed");
     check(tasks[0].attachments.length === 1, "Pending attachments changed");
+    holdNextList = true;
+    await act(async () => { void controller.refresh(); }); await settle();
+    check(releaseList, "Delayed poll was not started");
     await click("Run Check tests now");
-    check(sends.length === 2 && saved[1].latestRun?.status === "completed", "Run now failed");
+    check(sends.length === 1, "Run now overlapped the active poll");
+    await act(async () => { releaseList!(); }); await settle();
+    check(sends.length === 2 && saved[1].latestRun?.status === "completed", "Run now did not dispatch after the active poll");
     failSend = true;
     await click("Run Check build now");
     check(!saved[0].enabled && saved[0].latestRun?.status === "failed", "Startup failure did not pause");
@@ -164,13 +194,39 @@ try {
   check(bounds.left >= -1 && bounds.right <= innerWidth + 1 && bounds.top >= -1 && bounds.bottom <= innerHeight + 1, "Modal extends outside the viewport");
   check(document.querySelector('[aria-label="Filter schedules by task"]'), "Missing task filter");
   if (!preview) {
+    holdNextList = true;
+    releaseList = undefined;
+    await act(async () => { void controller.refresh(); }); await settle();
+    check(releaseList, "Pre-delete poll was not started");
+    holdDelete = true;
     await click("Delete Check tests");
-    check(saved.length === 1, "Delete failed");
+    check(releaseDelete, "Delayed delete was not started");
+    const readsDuringDelete = listReads;
+    await act(async () => { releaseList!(); }); await settle();
+    await act(async () => { await emit("prompt-schedules-changed"); }); await settle();
+    check(listReads === readsDuringDelete, "Poll read a snapshot during deletion");
+    deleteError = "Cannot save schedules: disk is full";
+    await act(async () => { releaseDelete!(); }); await settle();
+    check(listReads >= readsDuringDelete + 3, "Queued poll did not run after the failed deletion");
+    check(document.querySelector('[role="dialog"] [role="alert"]')?.textContent === deleteError, "Queued poll hid the deletion error");
+    check(controller.schedules.some((entry) => entry.id === "tests"), "Failed deletion removed the schedule from the list");
+    deleteError = "";
+    holdDelete = false;
+    await click("Delete Check tests");
+    check(saved.length === 1 && controller.schedules.every((entry) => entry.id !== "tests"), "Deleted schedule remained visible");
+    check(!controller.error, "Successful retry did not clear the deletion error");
     const title = document.querySelector<HTMLButtonElement>(".scheduler-modal .github-inbox-title")!;
     await act(async () => { title.click(); }); await settle();
     check(openedTask === task.id, "Task navigation failed");
+    await click(`Scheduled prompts (${saved.filter((entry) => entry.enabled).length})`);
+    saved = [];
+    await click("Run Check build now");
+    check(controller.schedules.length === 0, "Removed schedule remained visible after Run now");
+    check(document.querySelector('.github-inbox-popover [role="alert"]')?.textContent === "Schedule not found in this repository", "Missing schedule error was not shown");
+    await click("Dismiss schedule action error");
+    check(!document.querySelector('.github-inbox-popover [role="alert"]'), "Action error remained visible after dismissal");
   }
-  document.getElementById("result")!.textContent = preview ? "Synthetic scheduler preview — no live agents." : "PASS: badge, controls, idle/queue deferral, catch-up, isolated message, failure pause, Done guard, reopening, repository isolation, delayed claim guard, modal, delete, task navigation.";
+  document.getElementById("result")!.textContent = preview ? "Synthetic scheduler preview — no live agents." : "PASS: badge, controls, idle/queue deferral, catch-up, isolated message, Run now after active poll, failure pause, Done guard, reopening, repository isolation, delayed claim guard, modal, deletion error survives polling, successful retry, task navigation, dismiss stale action error.";
 } catch (error) { document.getElementById("result")!.textContent = `FAIL: ${error instanceof Error ? error.stack : String(error)}`; } finally {
   if (!new URLSearchParams(location.search).has("preview")) await act(async () => fixtureRoot?.unmount());
 }

@@ -15,29 +15,39 @@ const message = (error: unknown) => error instanceof Error ? error.message : Str
 
 export function usePromptScheduler(options: Options) {
   const [schedules, setSchedules] = useState<PromptSchedule[]>([]);
-  const [error, setError] = useState("");
+  const [pollError, setPollError] = useState("");
+  const [actionError, setActionError] = useState("");
   const [actionBusy, setActionBusy] = useState(false);
   const latest = useRef(options);
   latest.current = options;
   const epoch = useRef(0);
+  const listVersion = useRef(0);
   const invalidate = useCallback(() => { epoch.current++; }, []);
   const processing = useRef(false);
+  const mutating = useRef(false);
+  const tickPending = useRef(false);
   const tickRef = useRef<() => Promise<void>>(async () => {});
 
   tickRef.current = async () => {
-    if (processing.current || !latest.current.rootPath || !latest.current.ready) return;
+    if (!latest.current.rootPath || !latest.current.ready) return;
+    if (processing.current || mutating.current) {
+      tickPending.current = true;
+      return;
+    }
+    tickPending.current = false;
     processing.current = true;
     const root = latest.current.rootPath;
     const generation = epoch.current;
+    const version = listVersion.current;
     const active = () => generation === epoch.current && latest.current.rootPath === root && latest.current.ready;
     try {
       await fileStore.flush();
-      if (!active()) return;
+      if (!active() || version !== listVersion.current) return;
       const entries = await invoke<PromptSchedule[]>("scheduler_list");
-      if (!active()) return;
-      setSchedules(entries); setError("");
+      if (!active() || version !== listVersion.current) return;
+      setSchedules(entries); setPollError("");
       for (const schedule of entries) {
-        if (!active()) break;
+        if (!active() || version !== listVersion.current) break;
         const state = latest.current;
         const task = state.tasks.find((task) => task.id === schedule.taskId);
         if (!task || !scheduleDue(schedule, Date.now()) || scheduleBlockReason(task, state.busy(task), state.queued(task))) continue;
@@ -54,17 +64,20 @@ export function usePromptScheduler(options: Options) {
           if (!accepted) await finishSchedule(claimed, "failed", "The task could not start. Check its error before retrying.");
         } catch (error) { await finishSchedule(claimed, "failed", message(error)); }
       }
-      if (active()) {
+      if (active() && version === listVersion.current) {
         const refreshed = await invoke<PromptSchedule[]>("scheduler_list");
-        if (active()) setSchedules(refreshed);
+        if (active() && version === listVersion.current) setSchedules(refreshed);
       }
-    } catch (error) { if (active()) setError(message(error)); }
-    finally { processing.current = false; }
+    } catch (error) { if (active() && version === listVersion.current) setPollError(message(error)); }
+    finally {
+      processing.current = false;
+      if (tickPending.current) void tickRef.current();
+    }
   };
 
   useEffect(() => {
     epoch.current++;
-    setSchedules([]); setError("");
+    setSchedules([]); setPollError(""); setActionError("");
     let disposed = false;
     const tick = () => { if (!disposed) void tickRef.current(); };
     const interval = window.setInterval(tick, 15_000);
@@ -74,6 +87,7 @@ export function usePromptScheduler(options: Options) {
     tick();
     return () => {
       disposed = true; invalidate();
+      tickPending.current = false;
       window.clearInterval(interval);
       window.removeEventListener("focus", tick);
       document.removeEventListener("visibilitychange", tick);
@@ -85,16 +99,39 @@ export function usePromptScheduler(options: Options) {
   useEffect(() => { void tickRef.current(); }, [eligibility, options.activity]);
 
   const action = async (command: string, args: Record<string, unknown>) => {
-    setActionBusy(true); setError("");
+    const root = latest.current.rootPath;
+    if (!root || !latest.current.ready || mutating.current) return;
+    mutating.current = true;
+    const version = ++listVersion.current;
+    const generation = epoch.current;
+    const active = () => generation === epoch.current && latest.current.rootPath === root && latest.current.ready;
+    setActionBusy(true); setActionError("");
     try {
-      await fileStore.flush();
-      await invoke(command, args);
-      await tickRef.current();
-    } catch (error) { setError(message(error)); }
-    finally { setActionBusy(false); }
+      try {
+        await fileStore.flush();
+        if (!active()) return;
+        await invoke(command, args);
+        if (active() && command === "scheduler_run_now") tickPending.current = true;
+      } catch (error) {
+        if (active()) setActionError(message(error));
+      }
+      if (!active()) return;
+      const entries = await invoke<PromptSchedule[]>("scheduler_list");
+      if (active() && version === listVersion.current) {
+        setSchedules(entries); setPollError("");
+      }
+    } catch (error) {
+      if (active() && version === listVersion.current) setPollError(message(error));
+    }
+    finally {
+      mutating.current = false;
+      setActionBusy(false);
+      if (tickPending.current) void tickRef.current();
+    }
   };
 
-  return { schedules, error, actionBusy,
+  return { schedules: options.ready ? schedules.filter((schedule) => schedule.repositoryRoot === options.rootPath) : [], error: actionError || pollError, actionBusy,
+    dismissActionError: actionError ? () => setActionError("") : undefined,
     ready: options.ready,
     blockReason: (task: RepositoryTask | undefined) => scheduleBlockReason(task, !!task && options.busy(task), !!task && options.queued(task)),
     refresh: () => tickRef.current(),

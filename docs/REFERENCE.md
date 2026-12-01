@@ -44,6 +44,10 @@ For speech output, select an MP3-compatible OpenRouter speech model and one of i
 
 ## Task statuses
 
+The task search beside the view switcher filters List, Kanban and Gantt together. Combine words with filters using AND, prefix a term with `-` to exclude it, and quote names or values containing spaces: `status:"In development" -field.Priority:Low`. The suggestions list configured statuses, agent names, and custom fields; select fields offer their configured values. Text fields match substrings, while status, agent and select values match exactly, ignoring case. Unknown, incomplete or ambiguous filters show an error instead of results. Clear the search to reorder tasks or delete all cards in a status. Filters reset when switching repositories.
+
+Use `\"` for a literal double quote and `\\` for a literal backslash in a quoted name or value, for example `agent:"QA \"Lead\""`. Suggestions escape these characters automatically.
+
 Use **Settings → Tasks → Task statuses** to add or rename statuses, reorder them by dragging or using the arrow buttons, and choose the default for new tasks. Settings belong to the current repository. The same names and order appear in List, Kanban, Gantt and task status menus; changing the default does not move existing tasks.
 
 Deleting a status requires a replacement for its tasks. The completion status can be renamed or reordered, but remains available for completed tasks. Keep at least one other status. Agents discover the configured status IDs with `get_task_start_context` or `get_tasks`.
@@ -125,6 +129,8 @@ Run `npm test`, `cargo test --manifest-path src-tauri/Cargo.toml --lib`, and `np
 
 ## Agent pipeline tools
 
+`handoff_task_agent(agentId, prompt)` schedules a role change in the calling task only when delegation is explicitly authorized. It requires a running turn, a different saved role, an empty unpaused queue and an existing worktree where applicable. It returns a pipeline run ID and message ID. The handoff starts only after the originating turn completes successfully and keeps that turn's mode, including read-only Plan mode. After a confirmed target failure, use **Resume** to retry the same queued prompt without duplicating it in the conversation. Cancelled or uncertain target turns do not replay on resume. The role snapshot and recent conversation use the same handoff mechanism as pipelines; the visible task conversation remains intact during the handoff.
+
 Saved agent roles can set an approval mode in the agent editor: Ask for approval, Approve for me, or YOLO mode. Use default leaves existing behavior unchanged and follows the global approval setting or a composer override. A composer choice overrides the selected role for that chat; selecting a different role uses that role's setting. Existing chats retain their saved role snapshot until the role is selected again. Pipeline messages use the approval mode in their captured role snapshot, even if the composer has an override; roles without a mode retain the existing fallback. The agent tools accept `approvalMode` (`user`, `auto_review`, `yolo`, or `null` to use the default). YOLO grants full access in default mode without approval prompts.
 
 Task and Workspace chats share eight pipeline tools: `get_pipelines(query?)`, `get_pipeline(pipelineId)`, `create_pipeline(title, description?, steps)`, `update_pipeline(pipelineId, title?, description?, steps?)`, `delete_pipeline(pipelineId)`, `start_task_pipeline(taskId, pipelineId)`, `get_task_pipeline_run(taskId, runId)` and `stop_task_pipeline(taskId, runId)`. Templates use the same app-wide `chaoticreview.pipelines` library as Settings → Pipelines. Reads include UI drafts; writes require a startable template. Step fields are `title`, `agentId` (a saved role ID or `null`) and ordered `messages`. Creation generates IDs. Updates preserve omitted fields; a supplied steps array replaces the list, preserving supplied existing IDs and generating omitted IDs. Unknown fields/IDs, duplicate step IDs and invalid values fail before changing the library. Limits: 200 characters per title, 240 per description, 1–50 steps, 1–50 messages per step, 20,000 characters per message.
@@ -150,6 +156,8 @@ Ask an agent to schedule a prompt for a task, once or every N minutes, hours, or
 Schedules run only while their repository is open, including from Workspace or Memory view. Overdue occurrences catch up once when the repository opens or the app wakes. Busy tasks wait behind active work and queued messages. Fixed days mean 24 hours, including across daylight saving changes. Times display in the local timezone.
 
 Marking a task Done pauses its schedules; reopen the task before explicitly resuming them. Failed, cancelled, or interrupted runs also pause for inspection and manual retry. Pausing/deleting a schedule leaves an already running agent active. An app closure after dispatch can leave an uncertain run, which is paused rather than replayed automatically.
+
+Schedules whose task no longer exists remain visible and paused until explicitly deleted. Deleting an already removed schedule is safe; schedules belonging to other repositories remain untouched.
 
 Agents use `create_prompt_schedule` (`taskId`, `title`, `prompt`, future `runAt` in Unix milliseconds, optional positive integer `intervalMinutes`), `list_prompt_schedules`, `update_prompt_schedule` (`id`, optional title/prompt/timing/enabled fields), and `delete_prompt_schedule` (`id`). Set `intervalMinutes` to null when updating to switch back to one-time. Repository scope is inferred from the agent connection. Prompts use the task's current chat settings and do not consume drafts or pending attachments.
 
