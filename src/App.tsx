@@ -911,9 +911,12 @@ const AppliedPatch = memo(function AppliedPatch({ patch }: { patch: string }) {
       parent: host.current,
       extensions: [EditorState.lineSeparator.of("\n"), EditorState.readOnly.of(true), EditorView.editable.of(false), appliedDiffTheme, EditorView.decorations.of(decorations.finish())],
     });
+    view.scrollDOM.tabIndex = 0;
+    view.scrollDOM.setAttribute("role", "region");
+    view.scrollDOM.setAttribute("aria-label", "Applied diff");
     return () => view.destroy();
   }, [patch]);
-  return <div ref={host} aria-label="Applied diff" className="applied-diff codemirror-diff" />;
+  return <div ref={host} className="applied-diff codemirror-diff" />;
 });
 
 

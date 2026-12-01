@@ -464,8 +464,12 @@ try {
       check(!!diff.querySelector('.cm-editor .cm-content[contenteditable="false"]'), `${source}: the patch must use a read-only CodeMirror editor`);
       chatScroll.scrollTop += diff.getBoundingClientRect().top - chatScroll.getBoundingClientRect().top;
       await settle();
+      const scroller = diff.querySelector<HTMLElement>('.cm-scroller[role="region"][aria-label="Applied diff"]')!;
+      check(scroller?.tabIndex === 0, `${source}: the horizontal scroll area must be a named tab stop`);
+      scroller.focus({ preventScroll: true });
+      check(document.activeElement === scroller, `${source}: the horizontal scroll area must receive focus`);
       if (new URLSearchParams(location.search).has("evidence")) await new Promise((resolve) => setTimeout(resolve, 3000));
-      const scroller = diff.querySelector<HTMLElement>('.cm-scroller')!;
+      scroller.blur();
       const addedLine = diff.querySelector(".applied-diff-added");
       check(addedLine?.textContent === longDiffLine.trimEnd(), `${source}: the long added line must stay highlighted`);
       check(diff.querySelector(".applied-diff-removed")?.textContent === "-old", `${source}: the removed line must stay highlighted`);

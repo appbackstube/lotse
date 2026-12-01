@@ -1103,6 +1103,7 @@ select { color-scheme: light dark; }
 .codemirror-task-diff > .cm-editor .cm-scroller { overflow: visible; }
 .applied-diff > .cm-editor { height: auto; overflow: visible; }
 .applied-diff > .cm-editor .cm-scroller { overflow-x: auto; overflow-y: hidden; }
+.applied-diff > .cm-editor .cm-scroller:focus-visible { outline: 2px solid var(--ios-tint); outline-offset: -2px; }
 .applied-diff .cm-line { min-height: 22px; line-height: 22px; }
 .codemirror-diff .cm-review-gap-line { min-height: 34px; margin: 0 4px; border-radius: 8px; background: var(--diff-gap-fill); padding-left: 12px; color: var(--ios-secondary-label); line-height: 34px; }
 .codemirror-diff .cm-review-selected-line { outline: 2px solid var(--ios-tint); outline-offset: -2px; }
