@@ -2498,8 +2498,12 @@ struct TaskPendingFiles {
     conflicted_paths: Vec<String>,
 }
 
+fn git_unmerged_paths(root: &Path) -> Result<Vec<u8>, String> {
+    run_git(root, &["diff", "--cached", "--name-only", "--diff-filter=U", "-z", "--"])
+}
+
 fn task_pending_files(root: &Path, comparison: &Comparison) -> Result<TaskPendingFiles, String> {
-    let conflicts = run_git(root, &["diff", "--cached", "--name-only", "--diff-filter=U", "-z", "--"])?;
+    let conflicts = git_unmerged_paths(root)?;
     let conflicted_paths = conflicts.split(|byte| *byte == 0).filter(|path| !path.is_empty())
         .map(|path| String::from_utf8_lossy(path).into_owned()).collect::<Vec<_>>();
     let conflicted = conflicted_paths.iter().map(String::as_str).collect::<HashSet<_>>();
@@ -2881,8 +2885,16 @@ fn commit_task_local(root: &Path, message: &str, snapshot_id: &str) -> Result<()
     let message = valid_commit_message(message)?;
     if working_snapshot(root)? != snapshot_id { return Err("Task changes changed. Review them again before committing.".to_owned()); }
     if run_git(root, &["status", "--porcelain=v1", "-z"])?.is_empty() { return Err("There are no open changes to commit.".to_owned()); }
+    stage_and_commit(root, &message)?;
+    Ok(())
+}
+
+fn stage_and_commit(root: &Path, message: &str) -> Result<(), String> {
+    if !git_unmerged_paths(root)?.is_empty() {
+        return Err("Resolve and stage all conflicts in Git before committing.".to_owned());
+    }
     run_git(root, &["add", "--all"])?;
-    run_git(root, &["commit", "-m", &message])?;
+    run_git(root, &["commit", "-m", message])?;
     Ok(())
 }
 
@@ -3393,8 +3405,7 @@ fn commit_current_working_copy(
     if run_git(root, &["status", "--porcelain=v1", "-z"])?.is_empty() {
         return Err("There are no changes to commit.".to_owned());
     }
-    run_git(root, &["add", "--all"])?;
-    run_git(root, &["commit", "-m", &message])?;
+    stage_and_commit(root, &message)?;
     if has_origin(root) {
         let push_args: &[&str] = if run_git(
             root,
@@ -9029,6 +9040,39 @@ mod tests {
         let resolved = workspace_task_changes(&root).unwrap();
         assert!(resolved.conflicted_paths.is_empty());
         assert_eq!(resolved.staged_files[0].path, "conflict.txt");
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn commits_reject_conflicts_even_when_the_working_snapshot_is_unchanged() {
+        let root = std::env::temp_dir().join(format!("lotse-commit-conflicts-{}", SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos()));
+        fs::create_dir_all(&root).unwrap();
+        run_git(&root, &["init", "-qb", "main"]).unwrap();
+        run_git(&root, &["config", "user.email", "test@example.com"]).unwrap();
+        run_git(&root, &["config", "user.name", "Test"]).unwrap();
+        fs::write(root.join("conflict.txt"), "base\n").unwrap();
+        fs::write(root.join("other.txt"), "base\n").unwrap();
+        run_git(&root, &["add", "."]).unwrap();
+        run_git(&root, &["commit", "-qm", "base"]).unwrap();
+        run_git(&root, &["branch", "side"]).unwrap();
+        run_git(&root, &["rm", "conflict.txt"]).unwrap();
+        run_git(&root, &["commit", "-qm", "delete file"]).unwrap();
+        run_git(&root, &["switch", "side"]).unwrap();
+        fs::write(root.join("conflict.txt"), "side\n").unwrap();
+        run_git(&root, &["commit", "-qam", "edit file"]).unwrap();
+        fs::write(root.join("other.txt"), "unrelated edit\n").unwrap();
+        let snapshot = working_snapshot(&root).unwrap();
+        let head = git_text(&root, &["rev-parse", "HEAD"]).unwrap();
+        assert!(run_git(&root, &["merge", "--no-edit", "main"]).is_err());
+        assert_eq!(working_snapshot(&root).unwrap(), snapshot);
+        let status = run_git(&root, &["status", "--porcelain=v1", "-z"]).unwrap();
+        assert_eq!(git_unmerged_paths(&root).unwrap(), b"conflict.txt\0");
+
+        for commit in [commit_task_local as fn(&Path, &str, &str) -> Result<(), String>, commit_current_working_copy] {
+            assert_eq!(commit(&root, "Commit other edit", &snapshot).unwrap_err(), "Resolve and stage all conflicts in Git before committing.");
+            assert_eq!(run_git(&root, &["status", "--porcelain=v1", "-z"]).unwrap(), status);
+            assert_eq!(git_text(&root, &["rev-parse", "HEAD"]).unwrap(), head);
+        }
         fs::remove_dir_all(root).unwrap();
     }
 
