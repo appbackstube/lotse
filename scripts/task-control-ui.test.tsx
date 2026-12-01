@@ -142,7 +142,7 @@ try {
   await click(button("Tasks"));
   for (const view of ["List", "Gantt", "Kanban"]) {
     await click(button(view));
-    check([...document.querySelectorAll(".task-number")].some((badge) => visible(badge) && badge.textContent === "#12"), `${view} must show the task number`);
+    check([...document.querySelectorAll(".task-number")].some((badge) => visible(badge) && badge.parentElement?.textContent === `${first.title} #12`), `${view} must show the task number after the title`);
     await click(button("Options for Inbox column"));
     const items = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].filter(visible);
     check(items.some((item) => item.textContent?.includes("Delete all cards")) && !items.some((item) => item.textContent?.includes("Automation")), `${view} must retain deletion without automation`);
@@ -221,7 +221,7 @@ try {
   check(button("Workspace")?.getAttribute("aria-pressed") === "true" && button("Tasks")?.getAttribute("aria-pressed") === "false", "Opening a workspace task link must keep the Workspace tab active");
   check(document.querySelector('[role="dialog"] [aria-label="Review Agent message"]'), "Workspace task modal must include the task chat");
   check(document.querySelector('[role="dialog"] .task-details-title-input'), "Workspace task modal must include editable task details");
-  check(document.querySelector('[role="dialog"] .task-modal-title')?.textContent === `#12 ${first.title}`, "Task number must precede the title in the modal header");
+  check(document.querySelector('[role="dialog"] .task-modal-title')?.textContent === `${first.title} #12`, "Task number must follow the title in the modal header");
   check(!document.querySelector('[role="dialog"] .task-details-title .task-number'), "Task number must not appear beside the editable title");
   check(document.querySelector<HTMLInputElement>('[role="dialog"] .task-details-title-input')?.value === first.title, "Task number became part of the title");
   await edit(document.querySelector<HTMLTextAreaElement>('[role="dialog"] [aria-label="Review Agent message"]')!, "Keep my task draft");
@@ -443,7 +443,7 @@ try {
   await act(async () => { titleField.blur(); await fileStore.flush(); });
   const renamed = storedTasks().find((task: any) => task.id === parent.id);
   check(renamed?.title === "Renamed UI parent" && renamed.number === parent.number && titleField.value === renamed.title, "Editing must persist only the title and preserve the number");
-  check(document.querySelector('[role="dialog"] .task-modal-title')?.textContent === `#${parent.number} Renamed UI parent`, "The modal header must update the title without changing the number");
+  check(document.querySelector('[role="dialog"] .task-modal-title')?.textContent === `Renamed UI parent #${parent.number}`, "The modal header must update the title without changing the number");
   check(!fileStore.keys().some((key) => key.startsWith("chaoticreview.lane-automation:")), "Lane data must not be recreated");
   check(!failures.length, `Unexpected IPC commands: ${failures.join(", ")}`);
   document.getElementById("result")!.textContent = "PASS: drawing/sandbox window isolation, single replies, persisted writes, stale repository rejection, workspace task-link modals with List/Kanban, unchanged active tab, separate drafts, task chat and changes, workspace/task agent coordination, sidebar removal, task metadata and hierarchy, cross-task comments, persisted writes, agent-template selection and role-switch protection, direct starts, model/worktree/draft preservation, exact queues, cycle prevention, cancellation, playbooks, removed lane tools and stopped/foreign caller checks.";
