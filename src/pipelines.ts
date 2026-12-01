@@ -8,6 +8,7 @@ export type Pipeline = { id: string; title: string; description: string; steps: 
 export type PipelineMessage = {
   runId: string; title: string; stepTitle: string; stepIndex: number; stepCount: number;
   position: number; total: number; agent: ChatAgent | null;
+  handoffFrom?: string;
 };
 export const pipelinesStorageKey = "chaoticreview.pipelines";
 
@@ -50,7 +51,13 @@ export function validPipelineMessage(value: unknown): value is PipelineMessage {
     && typeof p.stepTitle === "string" && !!p.stepTitle.trim() && Number.isInteger(p.stepCount) && p.stepCount > 0 && p.stepCount <= 50
     && Number.isInteger(p.stepIndex) && p.stepIndex >= 0 && p.stepIndex < p.stepCount
     && Number.isInteger(p.total) && p.total > 0 && p.total <= 2500 && Number.isInteger(p.position) && p.position >= 0 && p.position < p.total
-    && (p.agent === null || normalizeAgent(p.agent) !== null);
+    && (p.agent === null || normalizeAgent(p.agent) !== null)
+    && (p.handoffFrom === undefined || typeof p.handoffFrom === "string" && !!p.handoffFrom);
+}
+
+export function handoffReady(task: RepositoryTask, item: QueuedChatMessage): boolean {
+  const source = item.pipeline?.handoffFrom;
+  return !source || task.chatMessages.some((message) => message.id === source && message.runStatus === "completed");
 }
 
 export function pipelineError(pipeline: Pipeline, agents: ChatAgent[]): string | null {
