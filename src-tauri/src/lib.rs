@@ -2440,9 +2440,27 @@ struct TaskChanges {
 struct TaskChangeCommit {
     oid: String,
     parent_oid: String,
+    remerge_diff: bool,
     subject: String,
     push_status: Option<bool>,
     files: Vec<ChangedFile>,
+}
+
+impl TaskChangeCommit {
+    fn diff_args<'a>(&'a self, options: &[&'a str]) -> Vec<&'a str> {
+        let mut args = vec!["--literal-pathspecs"];
+        if self.remerge_diff {
+            args.extend(["show", "--format=", "--remerge-diff"]);
+        } else {
+            args.push("diff");
+        }
+        args.extend_from_slice(options);
+        if !self.remerge_diff {
+            args.push(&self.parent_oid);
+        }
+        args.extend([self.oid.as_str(), "--"]);
+        args
+    }
 }
 
 fn task_change_commits(root: &Path, base: &str, head: &str) -> Result<(Vec<TaskChangeCommit>, Option<String>), String> {
@@ -2462,26 +2480,35 @@ fn task_change_commits(root: &Path, base: &str, head: &str) -> Result<(Vec<TaskC
     });
     let excluded = format!("^{base}");
     let history = git_text(root, &["rev-list", "--topo-order", "--parents", head, &excluded])?;
+    let task_oids: HashSet<_> = history.lines().filter_map(|line| line.split_whitespace().next()).collect();
     let mut commits = Vec::new();
     for line in history.lines() {
         let mut ids = line.split_whitespace();
         let Some(oid) = ids.next() else { continue; };
         let Some(parent) = ids.next() else { continue; };
-        let names = run_git(root, &["diff", "--name-status", "-z", "--find-renames", parent, oid, "--"])?;
-        let numbers = run_git(root, &["diff", "--numstat", "-z", "--find-renames", parent, oid, "--"])?;
-        let mut files = parse_name_status(&names);
-        for (file, (additions, deletions)) in files.iter_mut().zip(parse_numstat(&numbers)) {
+        let comparison_parent = ids.next().is_some_and(|parent| !task_oids.contains(parent));
+        let mut commit = TaskChangeCommit {
+            oid: oid.to_owned(),
+            parent_oid: parent.to_owned(),
+            remerge_diff: comparison_parent && ids.next().is_none(),
+            subject: git_text(root, &["log", "-1", "--format=%s", oid])?,
+            push_status: unpushed.as_ref().map(|commits| !commits.contains(oid)),
+            files: Vec::new(),
+        };
+        let names = run_git(root, &commit.diff_args(&["--name-status", "-z", "--find-renames"]))?;
+        let numbers = run_git(root, &commit.diff_args(&["--numstat", "-z", "--find-renames"]))?;
+        commit.files = parse_name_status(&names);
+        if commit.remerge_diff {
+            for file in &mut commit.files {
+                file.snapshot_id = "remerge".to_owned();
+            }
+        }
+        for (file, (additions, deletions)) in commit.files.iter_mut().zip(parse_numstat(&numbers)) {
             file.binary = additions.is_none() || deletions.is_none();
             file.additions = additions;
             file.deletions = deletions;
         }
-        commits.push(TaskChangeCommit {
-            oid: oid.to_owned(),
-            parent_oid: parent.to_owned(),
-            subject: git_text(root, &["log", "-1", "--format=%s", oid])?,
-            push_status: unpushed.as_ref().map(|commits| !commits.contains(oid)),
-            files,
-        });
+        commits.push(commit);
     }
     if unpushed.is_some() || upstream_ref.is_none() {
         if let Ok(mut cache) = cache.lock() {
@@ -2793,7 +2820,11 @@ fn task_section_diff(root: &Path, changes: &TaskChanges, input: &TaskSectionDiff
         if !commit.files.iter().any(|file| file.path == input.path && file.old_path == input.old_path) {
             return Err("File is no longer in this commit.".to_owned());
         }
-        return commit_file_diff(root, &commit.parent_oid, &commit.oid, input.old_path.clone(), input.path.clone(), false);
+        let mut args = commit.diff_args(&["--no-color", "--no-ext-diff", "--find-renames", "--unified=1"]);
+        args.extend(input.old_path.as_deref());
+        args.push(&input.path);
+        let output = run_git(root, &args)?;
+        return Ok(FileDiff { old_path: input.old_path.clone(), path: input.path.clone(), hunks: parse_diff(&String::from_utf8_lossy(&output)) });
     }
     let files = match input.kind.as_str() {
         "staged" => &changes.staged_files,
@@ -9140,6 +9171,8 @@ mod tests {
         assert_eq!(changes.comparison.base_oid, upstream);
         assert_eq!(changes.comparison.files.len(), 1);
         assert_eq!(changes.comparison.files[0].path, "feature.txt");
+        assert!(changes.commits[0].remerge_diff);
+        assert!(changes.commits[0].files.is_empty());
         assert!(changes.committed_changes);
         assert!(working_file_diff(&task, &changes.comparison.base_oid, None, "feature.txt".to_owned(), false).unwrap().hunks.iter().any(|hunk| hunk.rows.iter().any(|row| row.new.as_ref().is_some_and(|cell| cell.text == "task work"))));
 
@@ -9162,6 +9195,71 @@ mod tests {
 
         run_git(&repository, &["worktree", "remove", "--force", task.to_str().unwrap()]).unwrap();
         fs::remove_dir_all(parent).unwrap();
+    }
+
+    #[test]
+    fn task_upstream_merge_shows_only_conflict_resolution() {
+        let root = std::env::temp_dir().join(format!("lotse-section-resolution-{}", SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos()));
+        fs::create_dir_all(&root).unwrap();
+        run_git(&root, &["init", "-qb", "main"]).unwrap();
+        run_git(&root, &["config", "user.email", "test@example.com"]).unwrap();
+        run_git(&root, &["config", "user.name", "Test"]).unwrap();
+        fs::write(root.join("shared.txt"), "base\n").unwrap();
+        run_git(&root, &["add", "."]).unwrap();
+        run_git(&root, &["commit", "-qm", "base"]).unwrap();
+        let base = git_text(&root, &["rev-parse", "HEAD"]).unwrap();
+        run_git(&root, &["checkout", "-qb", "task"]).unwrap();
+        fs::write(root.join("shared.txt"), "task\n").unwrap();
+        run_git(&root, &["commit", "-qam", "task"]).unwrap();
+        run_git(&root, &["checkout", "-q", "main"]).unwrap();
+        fs::write(root.join("shared.txt"), "upstream\n").unwrap();
+        fs::write(root.join("incoming.txt"), "incoming\n").unwrap();
+        run_git(&root, &["add", "."]).unwrap();
+        run_git(&root, &["commit", "-qm", "upstream"]).unwrap();
+        run_git(&root, &["checkout", "-q", "task"]).unwrap();
+        assert!(run_git(&root, &["merge", "main"]).is_err());
+        fs::write(root.join("shared.txt"), "resolved\n").unwrap();
+        run_git(&root, &["add", "shared.txt"]).unwrap();
+        run_git(&root, &["commit", "-qm", "resolve merge"]).unwrap();
+
+        let changes = task_changes_at(&root, &base, Some("main")).unwrap();
+        let merge = &changes.commits[0];
+        assert!(merge.remerge_diff);
+        assert_eq!(merge.files.iter().map(|file| file.path.as_str()).collect::<Vec<_>>(), ["shared.txt"]);
+        let input = TaskSectionDiffRequest {
+            task_id: "task".to_owned(), base_oid: Some(base), base_ref: Some("main".to_owned()),
+            kind: "commit".to_owned(), commit_oid: Some(merge.oid.clone()), snapshot_id: String::new(),
+            path: "shared.txt".to_owned(), old_path: None,
+        };
+        let diff = task_section_diff(&root, &changes, &input).unwrap();
+        assert!(diff.hunks.iter().flat_map(|hunk| &hunk.rows).any(|row| row.new.as_ref().is_some_and(|cell| cell.text == "resolved")));
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn task_commit_diff_matches_a_literal_filename() {
+        let root = std::env::temp_dir().join(format!("lotse-section-path-{}", SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos()));
+        fs::create_dir_all(&root).unwrap();
+        run_git(&root, &["init", "-qb", "main"]).unwrap();
+        run_git(&root, &["config", "user.email", "test@example.com"]).unwrap();
+        run_git(&root, &["config", "user.name", "Test"]).unwrap();
+        run_git(&root, &["commit", "--allow-empty", "-qm", "base"]).unwrap();
+        let base = git_text(&root, &["rev-parse", "HEAD"]).unwrap();
+        fs::write(root.join("route[id].ts"), "requested\n").unwrap();
+        fs::write(root.join("routei.ts"), "unrelated\n").unwrap();
+        run_git(&root, &["add", "."]).unwrap();
+        run_git(&root, &["commit", "-qm", "add routes"]).unwrap();
+
+        let changes = task_changes_at(&root, &base, None).unwrap();
+        let input = TaskSectionDiffRequest {
+            task_id: "task".to_owned(), base_oid: Some(base), base_ref: None,
+            kind: "commit".to_owned(), commit_oid: Some(changes.commits[0].oid.clone()), snapshot_id: String::new(),
+            path: "route[id].ts".to_owned(), old_path: None,
+        };
+        let diff = task_section_diff(&root, &changes, &input).unwrap();
+        let lines = diff.hunks.iter().flat_map(|hunk| &hunk.rows).filter_map(|row| row.new.as_ref().map(|cell| cell.text.as_str())).collect::<Vec<_>>();
+        assert_eq!(lines, ["requested"]);
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
