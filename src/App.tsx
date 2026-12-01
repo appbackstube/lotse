@@ -4,6 +4,7 @@ import { addTelegramEntry, changeTelegramPhase, readTelegramJournal, telegramJou
 import { formatTelegramMessage } from "./telegramFormat";
 import {
   Children,
+  cloneElement,
   Fragment,
   Suspense,
   isValidElement,
@@ -61,8 +62,9 @@ import { Decoration, EditorView, GutterMarker, gutter, gutterLineClass, keymap, 
 import { tags } from "@lezer/highlight";
 import { FitAddon } from "@xterm/addon-fit";
 import { Terminal as XtermTerminal } from "@xterm/xterm";
-import ReactMarkdown from "react-markdown";
+import ReactMarkdown, { type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
+import { taskDescriptionImages, taskDescriptionUrl } from "./taskDescriptionImages";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Switch } from "@/components/ui/switch";
@@ -1719,19 +1721,24 @@ function TerminalPanel({ rootPath, taskId, visible, onClose }: { rootPath: strin
   return <section className={`ios-terminal-panel flex h-[clamp(180px,32vh,300px)] shrink-0 flex-col border-t border-[#294536] bg-[#0B110E] p-2 ${visible ? "" : "hidden"}`} aria-label={taskId ? "Task worktree terminal" : "Repository terminal"}><div className="flex shrink-0 items-center justify-between pb-1 text-xs text-[#7C9B88]"><span>Terminal</span><button type="button" onClick={onClose} aria-label="Close terminal session" title="End this terminal session and its running commands" className="quiet-button grid size-6 place-items-center"><X size={14} /></button></div><div ref={hostRef} className="min-h-0 flex-1" /></section>;
 }
 
-function TaskDescriptionImage({ src, alt, preview }: { src?: string; alt?: string; preview?: (source: string) => Promise<string> }) {
+function TaskDescriptionImage({ src, alt, width, height, preview }: Pick<ComponentProps<"img">, "src" | "alt" | "width" | "height"> & { preview?: (source: string) => Promise<string> }) {
   const [resolved, setResolved] = useState(src);
   useEffect(() => {
     let active = true;
     void (src && preview ? preview(src) : Promise.resolve(src)).then((result) => { if (active) setResolved(result); });
     return () => { active = false; };
   }, [src, preview]);
-  return <img src={resolved} alt={alt ?? ""} />;
+  return <img src={resolved || undefined} alt={alt ?? ""} width={width} height={height} />;
 }
 
 function TaskDescriptionEditor({ value, onChange, github }: { value: string; onChange: (value: string) => void; github?: GitHubLink }) {
   const [imageError, setImageError] = useState("");
   const containerRef = useRef<HTMLDivElement>(null);
+  const [overlayContainer, setOverlayContainer] = useState<HTMLDivElement | null>(null);
+  const attachContainer = useCallback((element: HTMLDivElement | null) => {
+    containerRef.current = element;
+    setOverlayContainer(element);
+  }, []);
   const [draft, setDraft] = useState(value);
   const [editing, setEditing] = useState(false);
   const draftRef = useRef(value);
@@ -1779,35 +1786,52 @@ function TaskDescriptionEditor({ value, onChange, github }: { value: string; onC
       return previews.get(source)!;
     };
   }, [github]);
+  const descriptionComponents = useMemo<Components>(() => ({
+    a: ({ href, children }) => <ExternalLink href={href}>{children}</ExternalLink>,
+    img: ({ src, alt, width, height }) => <TaskDescriptionImage src={src} alt={alt} width={width} height={height} preview={imagePreviewHandler} />,
+    li: ({ node, children, ...props }) => {
+      const items = Children.toArray(children);
+      const firstIndex = items.findIndex((item) => typeof item !== "string" || item.trim() !== "");
+      const first = items[firstIndex];
+      const paragraph = isValidElement<{ children: ReactNode }>(first) && first.type === "p" ? first : null;
+      const paragraphItems = paragraph ? Children.toArray(paragraph.props.children) : [];
+      const checkbox = paragraph ? paragraphItems[0] : first;
+      const offset = node?.position?.start.offset;
+      if (typeof offset !== "number" || !isValidElement<{ checked?: boolean }>(checkbox) || checkbox.type !== "input") return <li {...props}>{children}</li>;
+      const onToggle = () => {
+        const next = toggleTaskCommentCheckbox(draftRef.current, offset);
+        draftRef.current = next;
+        setDraft(next);
+        latestRef.current.onChange(next);
+      };
+      const toggle = <input key={checkbox.key} type="checkbox" checked={Boolean(checkbox.props.checked)} aria-label="Toggle description checklist item" onChange={onToggle} />;
+      if (paragraph) {
+        paragraphItems[0] = toggle;
+        items[firstIndex] = cloneElement(paragraph, undefined, paragraphItems);
+      } else {
+        items[firstIndex] = toggle;
+      }
+      return <li {...props}>{items}</li>;
+    },
+  }), [imagePreviewHandler]);
   const startEditing = () => {
     editingRef.current = true;
     setEditing(true);
     requestAnimationFrame(() => containerRef.current?.querySelector<HTMLElement>('[contenteditable="true"], textarea')?.focus());
   };
   const finishEditing = () => {
-    if (dirtyRef.current) flush(); else { editingRef.current = false; acceptExternal(); }
     editingRef.current = false;
+    if (dirtyRef.current) flush(); else acceptExternal();
     setEditing(false);
   };
-  return <div ref={containerRef} className="task-details-control task-description-editor min-w-0" role="group" aria-label="Issue description" onFocusCapture={() => { editingRef.current = true; }} onBlurCapture={(event) => {
-    if (event.currentTarget.contains(event.relatedTarget)) return;
-    if (editing) finishEditing(); else { editingRef.current = false; acceptExternal(); }
+  return <div ref={attachContainer} className="task-details-control task-description-editor min-w-0" role="group" aria-label="Issue description" onBlurCapture={(event) => {
+    if (editing && !event.currentTarget.contains(event.relatedTarget)) finishEditing();
   }}>
     {editing ? <>
-      <MarkdownEditor value={draft} onChange={change} imagePreviewHandler={imagePreviewHandler} placeholder="What needs to be done?" contentClassName="chat-markdown task-description-content" maxLength={20_000} />
+      <MarkdownEditor value={draft} onChange={change} imagePreviewHandler={imagePreviewHandler} overlayContainer={overlayContainer} placeholder="What needs to be done?" contentClassName="chat-markdown task-description-content" maxLength={20_000} />
       <div className="flex justify-end"><button type="button" aria-label="Save description" onClick={finishEditing} className="quiet-button px-3 py-1 text-xs">Save</button></div>
     </> : <div className="chat-markdown task-description-content" tabIndex={0} aria-label="Description; press Enter to edit" title="Double-click or press Enter to edit" onDoubleClick={(event) => { if (!(event.target as HTMLElement).closest('a, button, input')) startEditing(); }} onKeyDown={(event) => { if (event.target === event.currentTarget && (event.key === "Enter" || event.key === " ")) { event.preventDefault(); startEditing(); } }}>
-      {draft ? <ReactMarkdown remarkPlugins={[remarkGfm]} components={{
-        a: ({ href, children }) => <ExternalLink href={href}>{children}</ExternalLink>,
-        img: ({ src, alt }) => <TaskDescriptionImage src={src} alt={alt} preview={imagePreviewHandler} />,
-        li: ({ node, children, ...props }) => {
-          const items = Children.toArray(children);
-          const checkbox = items[0];
-          const offset = node?.position?.start.offset;
-          if (typeof offset !== "number" || !isValidElement<{ checked?: boolean }>(checkbox) || checkbox.type !== "input") return <li {...props}>{children}</li>;
-          return <li {...props}><input type="checkbox" checked={Boolean(checkbox.props.checked)} aria-label="Toggle description checklist item" onChange={() => { const next = toggleTaskCommentCheckbox(draft, offset); draftRef.current = next; setDraft(next); latestRef.current.onChange(next); }} />{items.slice(1)}</li>;
-        },
-      }}>{draft}</ReactMarkdown> : <span className="text-[#7C9B88]">What needs to be done?</span>}
+      {draft ? <ReactMarkdown remarkPlugins={[remarkGfm]} rehypePlugins={[taskDescriptionImages]} urlTransform={taskDescriptionUrl} components={descriptionComponents}>{draft}</ReactMarkdown> : <span className="text-[#7C9B88]">What needs to be done?</span>}
     </div>}
     {imageError && <p role="alert" className="mt-2 text-xs text-[#FB7185]">Could not load a GitHub image: {imageError}</p>}
   </div>;
