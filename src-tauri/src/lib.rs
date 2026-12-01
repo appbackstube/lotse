@@ -1017,7 +1017,11 @@ impl Default for ReviewStore {
 }
 
 fn run_git(root: &Path, args: &[&str]) -> Result<Vec<u8>, String> {
-    let output = Command::new("git")
+    run_git_command(root, args, &mut Command::new("git"))
+}
+
+fn run_git_command(root: &Path, args: &[&str], command: &mut Command) -> Result<Vec<u8>, String> {
+    let output = command
         .arg("-C")
         .arg(root)
         .args(args)
@@ -2441,26 +2445,48 @@ struct TaskChangeCommit {
     oid: String,
     parent_oid: String,
     remerge_diff: bool,
+    merge_diff_unavailable: bool,
+    #[serde(skip)]
+    octopus_parents: Vec<String>,
     subject: String,
     push_status: Option<bool>,
     files: Vec<ChangedFile>,
 }
 
 impl TaskChangeCommit {
-    fn diff_args<'a>(&'a self, options: &[&'a str]) -> Vec<&'a str> {
+    fn diff_args<'a>(&'a self, options: &[&'a str], automatic_tree: Option<&'a str>) -> Vec<&'a str> {
         let mut args = vec!["--literal-pathspecs"];
-        if self.remerge_diff {
+        let use_remerge = self.remerge_diff && automatic_tree.is_none();
+        if use_remerge {
             args.extend(["show", "--format=", "--remerge-diff"]);
         } else {
             args.push("diff");
         }
         args.extend_from_slice(options);
-        if !self.remerge_diff {
-            args.push(&self.parent_oid);
+        if !use_remerge {
+            args.push(automatic_tree.unwrap_or(&self.parent_oid));
         }
         args.extend([self.oid.as_str(), "--"]);
         args
     }
+}
+
+fn task_octopus_merge_tree(root: &Path, first_parent: &str, incoming: &[String]) -> Result<String, String> {
+    let mut accumulated = first_parent.to_owned();
+    for (index, parent) in incoming.iter().enumerate() {
+        let tree = git_text(root, &["merge-tree", "--write-tree", "--no-messages", &accumulated, parent])?;
+        if index + 1 == incoming.len() {
+            return Ok(tree);
+        }
+        let mut command = Command::new("git");
+        command
+            .env("GIT_AUTHOR_NAME", "Lotse").env("GIT_AUTHOR_EMAIL", "lotse@localhost")
+            .env("GIT_COMMITTER_NAME", "Lotse").env("GIT_COMMITTER_EMAIL", "lotse@localhost")
+            .env("GIT_AUTHOR_DATE", "2000-01-01T00:00:00Z").env("GIT_COMMITTER_DATE", "2000-01-01T00:00:00Z");
+        let output = run_git_command(root, &["commit-tree", "--no-gpg-sign", &tree, "-p", &accumulated, "-p", parent, "-m", "Lotse automatic merge"], &mut command)?;
+        accumulated = String::from_utf8_lossy(&output).trim().to_owned();
+    }
+    Err("An octopus merge needs incoming parents.".to_owned())
 }
 
 fn task_change_commits(root: &Path, base: &str, head: &str) -> Result<(Vec<TaskChangeCommit>, Option<String>), String> {
@@ -2486,17 +2512,35 @@ fn task_change_commits(root: &Path, base: &str, head: &str) -> Result<(Vec<TaskC
         let mut ids = line.split_whitespace();
         let Some(oid) = ids.next() else { continue; };
         let Some(parent) = ids.next() else { continue; };
-        let comparison_parent = ids.next().is_some_and(|parent| !task_oids.contains(parent));
+        let incoming: Vec<_> = ids.collect();
+        let comparison_merge = !incoming.is_empty() && std::iter::once(parent).chain(incoming.iter().copied())
+            .any(|parent| !task_oids.contains(parent));
+        let octopus_parents: Vec<_> = if comparison_merge && incoming.len() > 1 {
+            incoming.iter().map(|parent| (*parent).to_owned()).collect()
+        } else {
+            Vec::new()
+        };
+        let automatic_tree = if octopus_parents.is_empty() {
+            None
+        } else {
+            task_octopus_merge_tree(root, parent, &octopus_parents).ok()
+        };
         let mut commit = TaskChangeCommit {
             oid: oid.to_owned(),
             parent_oid: parent.to_owned(),
-            remerge_diff: comparison_parent && ids.next().is_none(),
+            remerge_diff: (comparison_merge && incoming.len() == 1) || automatic_tree.is_some(),
+            merge_diff_unavailable: !octopus_parents.is_empty() && automatic_tree.is_none(),
+            octopus_parents,
             subject: git_text(root, &["log", "-1", "--format=%s", oid])?,
             push_status: unpushed.as_ref().map(|commits| !commits.contains(oid)),
             files: Vec::new(),
         };
-        let names = run_git(root, &commit.diff_args(&["--name-status", "-z", "--find-renames"]))?;
-        let numbers = run_git(root, &commit.diff_args(&["--numstat", "-z", "--find-renames"]))?;
+        if commit.merge_diff_unavailable {
+            commits.push(commit);
+            continue;
+        }
+        let names = run_git(root, &commit.diff_args(&["--name-status", "-z", "--find-renames"], automatic_tree.as_deref()))?;
+        let numbers = run_git(root, &commit.diff_args(&["--numstat", "-z", "--find-renames"], automatic_tree.as_deref()))?;
         commit.files = parse_name_status(&names);
         if commit.remerge_diff {
             for file in &mut commit.files {
@@ -2820,7 +2864,12 @@ fn task_section_diff(root: &Path, changes: &TaskChanges, input: &TaskSectionDiff
         if !commit.files.iter().any(|file| file.path == input.path && file.old_path == input.old_path) {
             return Err("File is no longer in this commit.".to_owned());
         }
-        let mut args = commit.diff_args(&["--no-color", "--no-ext-diff", "--find-renames", "--unified=1"]);
+        let automatic_tree = if commit.octopus_parents.is_empty() {
+            None
+        } else {
+            Some(task_octopus_merge_tree(root, &commit.parent_oid, &commit.octopus_parents)?)
+        };
+        let mut args = commit.diff_args(&["--no-color", "--no-ext-diff", "--find-renames", "--unified=1"], automatic_tree.as_deref());
         args.extend(input.old_path.as_deref());
         args.push(&input.path);
         let output = run_git(root, &args)?;
@@ -9195,6 +9244,53 @@ mod tests {
 
         run_git(&repository, &["worktree", "remove", "--force", task.to_str().unwrap()]).unwrap();
         fs::remove_dir_all(parent).unwrap();
+    }
+
+    #[test]
+    fn task_octopus_merge_shows_only_changes_beyond_the_automatic_merge() {
+        let root = std::env::temp_dir().join(format!("lotse-section-octopus-{}", agent_id().unwrap()));
+        fs::create_dir_all(&root).unwrap();
+        run_git(&root, &["init", "-qb", "main"]).unwrap();
+        run_git(&root, &["config", "user.email", "test@example.com"]).unwrap();
+        run_git(&root, &["config", "user.name", "Test"]).unwrap();
+        run_git(&root, &["commit", "--allow-empty", "-qm", "base"]).unwrap();
+        let base = git_text(&root, &["rev-parse", "HEAD"]).unwrap();
+        for (branch, file) in [("task", "task.txt"), ("side", "side.txt"), ("main", "upstream.txt")] {
+            if branch == "main" {
+                run_git(&root, &["checkout", "-q", "main"]).unwrap();
+            } else {
+                run_git(&root, &["checkout", "-qb", branch, &base]).unwrap();
+            }
+            fs::write(root.join(file), format!("{branch}\n")).unwrap();
+            run_git(&root, &["add", file]).unwrap();
+            run_git(&root, &["commit", "-qm", branch]).unwrap();
+        }
+        let task_head = git_text(&root, &["rev-parse", "task"]).unwrap();
+        for (branch, first, second) in [("upstream-first", "main", "side"), ("upstream-last", "side", "main")] {
+            run_git(&root, &["checkout", "-qb", branch, &task_head]).unwrap();
+            run_git(&root, &["merge", "--no-ff", "-m", "octopus", first, second]).unwrap();
+            let changes = task_changes_at(&root, &base, Some("main")).unwrap();
+            assert!(changes.commits[0].remerge_diff);
+            assert!(changes.commits[0].files.is_empty());
+            assert_eq!(changes.comparison.files.iter().map(|file| file.path.as_str()).collect::<Vec<_>>(), ["side.txt", "task.txt"]);
+            assert!(changes.commits.iter().skip(1).flat_map(|commit| &commit.files).any(|file| file.path == "side.txt"));
+
+            fs::write(root.join("side.txt"), "side\nmerge edit\n").unwrap();
+            run_git(&root, &["commit", "--amend", "-aq", "--no-edit"]).unwrap();
+            let changes = task_changes_at(&root, &base, Some("main")).unwrap();
+            let merge = &changes.commits[0];
+            assert_eq!(merge.files.iter().map(|file| file.path.as_str()).collect::<Vec<_>>(), ["side.txt"]);
+            assert_eq!(merge.files[0].additions, Some(1));
+            assert_eq!(merge.files[0].deletions, Some(0));
+            let input = TaskSectionDiffRequest {
+                task_id: "task".to_owned(), base_oid: Some(base.clone()), base_ref: Some("main".to_owned()),
+                kind: "commit".to_owned(), commit_oid: Some(merge.oid.clone()), snapshot_id: String::new(),
+                path: "side.txt".to_owned(), old_path: None,
+            };
+            let diff = task_section_diff(&root, &changes, &input).unwrap();
+            assert!(diff.hunks.iter().flat_map(|hunk| &hunk.rows).any(|row| row.new.as_ref().is_some_and(|cell| cell.text == "merge edit")));
+        }
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
