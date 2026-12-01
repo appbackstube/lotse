@@ -76,7 +76,12 @@ mockIPC(async (command, args: any) => {
     return;
   }
   if (command === "scheduler_update") { if (s) { s.enabled = args.arguments.enabled; s.pauseReason = s.enabled ? null : "Paused"; } return; }
-  if (command === "scheduler_run_now") { if (s) s.runNowRequested = true; await emit("prompt-schedules-changed"); return; }
+  if (command === "scheduler_run_now") {
+    if (!s || s.repositoryRoot !== root) throw new Error("Schedule not found in this repository");
+    s.runNowRequested = true;
+    await emit("prompt-schedules-changed");
+    return;
+  }
   if (command === "scheduler_delete") {
     if (holdDelete) await new Promise<void>((resolve) => { releaseDelete = resolve; });
     if (deleteError) throw new Error(deleteError);
@@ -213,8 +218,15 @@ try {
     const title = document.querySelector<HTMLButtonElement>(".scheduler-modal .github-inbox-title")!;
     await act(async () => { title.click(); }); await settle();
     check(openedTask === task.id, "Task navigation failed");
+    await click(`Scheduled prompts (${saved.filter((entry) => entry.enabled).length})`);
+    saved = [];
+    await click("Run Check build now");
+    check(controller.schedules.length === 0, "Removed schedule remained visible after Run now");
+    check(document.querySelector('.github-inbox-popover [role="alert"]')?.textContent === "Schedule not found in this repository", "Missing schedule error was not shown");
+    await click("Dismiss schedule action error");
+    check(!document.querySelector('.github-inbox-popover [role="alert"]'), "Action error remained visible after dismissal");
   }
-  document.getElementById("result")!.textContent = preview ? "Synthetic scheduler preview — no live agents." : "PASS: badge, controls, idle/queue deferral, catch-up, isolated message, Run now after active poll, failure pause, Done guard, reopening, repository isolation, delayed claim guard, modal, deletion error survives polling, successful retry, task navigation.";
+  document.getElementById("result")!.textContent = preview ? "Synthetic scheduler preview — no live agents." : "PASS: badge, controls, idle/queue deferral, catch-up, isolated message, Run now after active poll, failure pause, Done guard, reopening, repository isolation, delayed claim guard, modal, deletion error survives polling, successful retry, task navigation, dismiss stale action error.";
 } catch (error) { document.getElementById("result")!.textContent = `FAIL: ${error instanceof Error ? error.stack : String(error)}`; } finally {
   if (!new URLSearchParams(location.search).has("preview")) await act(async () => fixtureRoot?.unmount());
 }

@@ -131,6 +131,7 @@ export function usePromptScheduler(options: Options) {
   };
 
   return { schedules: options.ready ? schedules.filter((schedule) => schedule.repositoryRoot === options.rootPath) : [], error: actionError || pollError, actionBusy,
+    dismissActionError: actionError ? () => setActionError("") : undefined,
     ready: options.ready,
     blockReason: (task: RepositoryTask | undefined) => scheduleBlockReason(task, !!task && options.busy(task), !!task && options.queued(task)),
     refresh: () => tickRef.current(),
