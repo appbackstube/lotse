@@ -16,9 +16,11 @@ Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 let repo = { rootPath: "/synthetic-repository", name: "Monthly Report", currentBranch: "main", hasOrigin: true };
 const comparison = { mode: "workingCopy", baseRef: null, compareRef: null, baseOid: "a".repeat(40), baseCommitOid: "a".repeat(40), compareCommitOid: "a".repeat(40), snapshotId: "snapshot", files: [] };
 const savedAgent = { id: "owner", title: "Product owner", prompt: "Clarify goals" };
-const first = normalizeTask({ id: "12345678-1234-1234-1234-123456789abc", title: "Polish keyboard navigation", manualStatus: "inbox", chatMode: "default", location: "workspace", chatAgent: savedAgent, attachments: [{ kind: "image", path: "/synthetic/draft.png", name: "draft.png" }] })!;
-const second = { ...first, id: "22345678-1234-1234-1234-123456789abc", title: "Wait behind my queued message", location: "worktree" as const, worktreeStart: { kind: "branch" as const, branch: "main" }, attachments: [] };
-const third = { ...first, id: "32345678-1234-1234-1234-123456789abc", title: "Review empty states", attachments: [] };
+const first = normalizeTask({ id: "12345678-1234-1234-1234-123456789abc", number: 12, title: "Polish keyboard navigation", manualStatus: "inbox", chatMode: "default", location: "workspace", chatAgent: savedAgent, attachments: [{ kind: "image", path: "/synthetic/draft.png", name: "draft.png" }] })!;
+const second = { ...first, id: "22345678-1234-1234-1234-123456789abc", number: 123, title: "Wait behind my queued message", location: "worktree" as const, worktreeStart: { kind: "branch" as const, branch: "main" }, attachments: [] };
+const third = { ...first, id: "32345678-1234-1234-1234-123456789abc", number: 124, title: "Review empty states (#12)", attachments: [] };
+let lastTaskNumber = 124;
+let taskRevision = 0;
 const sends: any[] = [];
 const preparations: any[] = [];
 const failures: string[] = [];
@@ -60,7 +62,7 @@ mockIPC(async (command, args: any) => {
     const updatedAt = Date.now();
     const key = taskStorageKey(args.repositoryRoot);
     storage[key] = patchSavedSandbox(storage[key], args.taskId, args.update.html, updatedAt);
-    return updatedAt;
+    return { value: storage[key], revision: ++taskRevision, updatedAt };
   }
   if (command === "task_browser_supported") return false;
   if (command === "plugin:dialog|open") return selectedRepository;
@@ -72,6 +74,12 @@ mockIPC(async (command, args: any) => {
   if (command === "set_frontend_storage") {
     if (failLibraryWrite && args.key === "chaoticreview.agents") throw new Error("Synthetic library write failure");
     if (failWrite && args.key === taskStorageKey(repo.rootPath)) throw new Error("Synthetic disk write failure");
+    if (args.key.startsWith("chaoticreview.repository-tasks:")) {
+      const byId = new Map(JSON.parse(storage[args.key] ?? "[]").map((task: { id: string; number: number }) => [task.id, task.number]));
+      const tasks = JSON.parse(args.value).map((task: { id: string }) => ({ ...task, number: byId.get(task.id) ?? ++lastTaskNumber }));
+      storage[args.key] = JSON.stringify(tasks);
+      return { value: storage[args.key], revision: ++taskRevision };
+    }
     if (args.value === null) delete storage[args.key]; else storage[args.key] = args.value; return;
   }
   if (command === "current_repository" || command === "refresh_repository") return repo;
@@ -112,9 +120,10 @@ const request = async (callerTaskId: string | null, name: string, args: Record<s
   return ack;
 };
 const event = async (index: number, payload: Record<string, unknown>) => { await act(async () => sends[index].events.onmessage({ type: "chat", payload: { requestId: `run-${index + 1}`, threadId: `thread-${index + 1}`, turnId: `turn-${index + 1}`, ...payload } })); await settle(); };
-const edit = async (element: HTMLTextAreaElement, value: string) => {
-  check(element, "Missing chat composer");
-  await act(async () => { element.focus(); Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(element, value); element.dispatchEvent(new Event("input", { bubbles: true })); }); await settle();
+const edit = async (element: HTMLInputElement | HTMLTextAreaElement, value: string) => {
+  check(element, "Missing text field");
+  const prototype = element instanceof HTMLInputElement ? HTMLInputElement.prototype : HTMLTextAreaElement.prototype;
+  await act(async () => { element.focus(); Object.getOwnPropertyDescriptor(prototype, "value")!.set!.call(element, value); element.dispatchEvent(new Event("input", { bubbles: true })); }); await settle();
 };
 const sendFromComposer = async (prompt: string) => {
   const composer = [...document.querySelectorAll<HTMLTextAreaElement>('[aria-label="Review Agent message"]')].find(visible)!;
@@ -133,6 +142,7 @@ try {
   await click(button("Tasks"));
   for (const view of ["List", "Gantt", "Kanban"]) {
     await click(button(view));
+    check([...document.querySelectorAll(".task-number")].some((badge) => visible(badge) && badge.textContent === "#12"), `${view} must show the task number`);
     await click(button("Options for Inbox column"));
     const items = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].filter(visible);
     check(items.some((item) => item.textContent?.includes("Delete all cards")) && !items.some((item) => item.textContent?.includes("Automation")), `${view} must retain deletion without automation`);
@@ -186,6 +196,10 @@ try {
   const list = await request(null, "get_tasks", {});
   check(!list.error && list.result.tasks.length === 3, "Workspace cannot list tasks");
   check(list.result.tasks[0].url === `#task=${first.id}`, "Task tools must return clickable URLs");
+  const exact = await request(null, "get_tasks", { query: "#12" });
+  check(exact.result.tasks.length === 1 && exact.result.tasks[0].id === first.id && exact.result.tasks[0].number === 12, "Number search matched title text or a longer number");
+  const numberedDetail = await request(null, "get_task", { taskId: "#12" });
+  check(numberedDetail.result.id === first.id && numberedDetail.result.url === `#task=${first.id}`, "Number lookup did not retain the UUID link");
   const roles = await request(null, "get_agents", { query: "PRODUCT" });
   check(!roles.error && roles.result.length === 1 && roles.result[0].id === savedAgent.id && !("prompt" in roles.result[0]), "Workspace cannot search saved agents");
   const readRole = await request(null, "get_agent", { agentId: savedAgent.id });
@@ -207,6 +221,8 @@ try {
   check(button("Workspace")?.getAttribute("aria-pressed") === "true" && button("Tasks")?.getAttribute("aria-pressed") === "false", "Opening a workspace task link must keep the Workspace tab active");
   check(document.querySelector('[role="dialog"] [aria-label="Review Agent message"]'), "Workspace task modal must include the task chat");
   check(document.querySelector('[role="dialog"] .task-details-title-input'), "Workspace task modal must include editable task details");
+  check(document.querySelector('[role="dialog"] .task-details-title .task-number')?.textContent === "#12", "Task number missing beside the title field");
+  check(document.querySelector<HTMLInputElement>('[role="dialog"] .task-details-title-input')?.value === first.title, "Task number became part of the title");
   await edit(document.querySelector<HTMLTextAreaElement>('[role="dialog"] [aria-label="Review Agent message"]')!, "Keep my task draft");
   await click(button("Close task modal"));
   check(button("Workspace")?.getAttribute("aria-pressed") === "true", "Closing the task modal must stay in Workspace");
@@ -225,7 +241,7 @@ try {
   const branchStartContext = await request(null, "get_task_start_context", {});
   check(branchStartContext.result.defaultBranchStart?.kind === "branch" && branchStartContext.result.defaultBranchStart.branch === "main", "Start context must expose the configured branch default");
   const created = await request(null, "create_task", { title: "Shared coordination", description: "From workspace", agentId: createdRole.result.id, startDate: "2026-11-06", deadline: "2026-11-07" });
-  check(!created.error && storedTasks().some((task: any) => task.id === created.result.id), "Task creation not persisted");
+  check(!created.error && storedTasks().some((task: any) => task.id === created.result.id && task.number === created.result.number) && created.result.number > 124, "Task creation did not return its persisted number");
   check(storedTasks().find((task: any) => task.id === created.result.id).worktreeStart?.branch === "main", "MCP-created task must use the configured branch start");
   check(created.result.agent.id === createdRole.result.id && storedTasks().find((task: any) => task.id === created.result.id).chatAgent.prompt === "Review changes", "Task creation did not select and persist the canonical agent role");
   check(storedTasks().find((task: any) => task.id === created.result.id).chatModel === "model-a" && storedTasks().find((task: any) => task.id === created.result.id).chatEffort === "high", "Task creation did not apply the agent model and effort");
@@ -238,7 +254,7 @@ try {
   const configuredDefault = await request(null, "update_agent", { agentId: savedAgent.id, modelConfig: { model: "model-a", effort: "high" } });
   check(!configuredDefault.error, "Cannot configure default agent model");
   const defaultRoleTask = await request(null, "add_task", { title: "Use default role" });
-  check(!defaultRoleTask.error && defaultRoleTask.result.agent.id === savedAgent.id, "Omitting agentId lost the default role");
+  check(!defaultRoleTask.error && defaultRoleTask.result.agent.id === savedAgent.id && defaultRoleTask.result.number > created.result.number, "add_task lost its number or default role");
   check(storedTasks().find((task: any) => task.id === defaultRoleTask.result.id).chatModel === "model-a", "New task did not apply its default agent model");
   const noRoleTask = await request(null, "create_task", { title: "Use no role", agentId: null });
   check(!noRoleTask.error && noRoleTask.result.agent === null && storedTasks().find((task: any) => task.id === noRoleTask.result.id).chatAgent === null, "Explicit null fell back to the default role");
@@ -402,6 +418,30 @@ try {
   check(customFilter.result.tasks.some((task: any) => task.id === customTask.result.id), "Status filters must support custom lanes");
   const customCompletion = await request(null, "update_task", { taskId: customTask.result.id, status: "done" });
   check(!customCompletion.error && customCompletion.result.status === "done", "Custom tasks must preserve normal completion behavior");
+  await click(button("Tasks"));
+  await click(button("Kanban"));
+  const parentTitle = "Numbered UI parent";
+  await edit(document.querySelector<HTMLInputElement>('[aria-label="Add task to Inbox"]')!, parentTitle);
+  await click(button("Create task in Inbox"));
+  await act(async () => { await fileStore.flush(); });
+  const parent = storedTasks().find((task: any) => task.title === parentTitle);
+  check(Number.isSafeInteger(parent?.number), "UI task creation must save a task number");
+  const parentBadge = [...document.querySelectorAll<HTMLElement>(".task-number")].find((badge) => visible(badge) && badge.textContent === `#${parent.number}`)!;
+  const parentCard = parentBadge.closest<HTMLElement>(".task-board-card")!;
+  await click(button(`Options for ${parentTitle}`));
+  await click([...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find((item) => visible(item) && item.textContent?.trim() === "Add subtask")!);
+  const childInput = document.querySelector<HTMLInputElement>(`[aria-label="New subtask for ${parentTitle}"]`)!;
+  await edit(childInput, "Numbered UI child");
+  await click(childInput.form!.querySelector('button[type="submit"]')!);
+  await act(async () => { await fileStore.flush(); });
+  const child = storedTasks().find((task: any) => task.title === "Numbered UI child");
+  check(child?.parentId === parent.id && child.number === parent.number + 1, "UI subtask must retain the parent UUID and receive the next number");
+  await click(parentCard);
+  const titleField = document.querySelector<HTMLInputElement>('[role="dialog"] .task-details-title-input')!;
+  await edit(titleField, "Renamed UI parent");
+  await act(async () => { titleField.blur(); await fileStore.flush(); });
+  const renamed = storedTasks().find((task: any) => task.id === parent.id);
+  check(renamed?.title === "Renamed UI parent" && renamed.number === parent.number && titleField.value === renamed.title, "Editing must persist only the title and preserve the number");
   check(!fileStore.keys().some((key) => key.startsWith("chaoticreview.lane-automation:")), "Lane data must not be recreated");
   check(!failures.length, `Unexpected IPC commands: ${failures.join(", ")}`);
   document.getElementById("result")!.textContent = "PASS: drawing/sandbox window isolation, single replies, persisted writes, stale repository rejection, workspace task-link modals with List/Kanban, unchanged active tab, separate drafts, task chat and changes, workspace/task agent coordination, sidebar removal, task metadata and hierarchy, cross-task comments, persisted writes, agent-template selection and role-switch protection, direct starts, model/worktree/draft preservation, exact queues, cycle prevention, cancellation, playbooks, removed lane tools and stopped/foreign caller checks.";

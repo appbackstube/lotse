@@ -1,14 +1,14 @@
 import { normalizeAgent } from "./agents.ts";
 import type { ChatAttachment, RepositoryTask, TaskAsset, TaskColor, TaskComment, TaskCustomField } from "./types";
 import { chatEfforts, validChatModel, defaultChatDefaults, type ChatDefaults } from "./chatDefaults.ts";
-import { fileStore } from "./fileStore.ts";
+import { fileStore, taskStoragePrefix } from "./fileStore.ts";
 import { normalizeTaskDate } from "./taskSchedule.ts";
 import { normalizeChatGoal } from "./chatGoal.ts";
 import { normalizeGitHubLink } from "./github.ts";
 import { validSandboxHtml } from "./taskSandbox.ts";
 import { loadTaskStatuses, reconcileTaskStatuses } from "./taskStatuses.ts";
 
-export const taskStoragePrefix = "chaoticreview.repository-tasks:";
+export { taskStoragePrefix } from "./fileStore.ts";
 export const taskStorageKey = (rootPath: string) => `${taskStoragePrefix}${rootPath}`;
 export const customFieldsStorageKey = "chaoticreview.task-custom-fields";
 const collapsedStorageKey = "chaoticreview.collapsed-tasks";
@@ -371,7 +371,7 @@ export function taskListMetadata(tasks: RepositoryTask[], groups: { tasks: Repos
 
 export function taskMcpContext(task: RepositoryTask) {
   return {
-    id: task.id, createdAt: task.createdAt, updatedAt: task.updatedAt, title: task.title, parentId: task.parentId, color: task.color, manualStatus: task.manualStatus,
+    id: task.id, number: task.number, createdAt: task.createdAt, updatedAt: task.updatedAt, title: task.title, parentId: task.parentId, color: task.color, manualStatus: task.manualStatus,
     completed: task.completed, planReady: task.planReady, customFields: task.customFields,
     details: { description: task.description, drawing: task.drawing, sandboxHtml: task.sandboxHtml, location: task.location, newBranchName: task.newBranchName,
       worktreeStart: task.worktreeStart, worktree: task.worktree, assets: task.assets, comments: task.comments },
@@ -389,6 +389,7 @@ export function normalizeTask(value: unknown, defaults: ChatDefaults = defaultCh
   const github = normalizeGitHubLink(task.github);
   return {
     id: task.id,
+    ...(typeof task.number === "number" && Number.isSafeInteger(task.number) && task.number > 0 ? { number: task.number } : {}),
     // Legacy tasks have no reliable creation or modification time.
     createdAt: typeof task.createdAt === "number" && Number.isSafeInteger(task.createdAt) && task.createdAt >= 0 ? task.createdAt : null,
     updatedAt: typeof task.updatedAt === "number" && Number.isSafeInteger(task.updatedAt) && task.updatedAt >= 0 ? task.updatedAt : null,

@@ -1,9 +1,8 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type Dispatch, type SetStateAction } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import type { RepositoryTask } from "./types";
 import { fileStore } from "./fileStore";
-import { saveTasks } from "./tasks";
 import { dismissGitHubItem, githubImportedTask, githubInboxKey, githubIntervalKey, githubItemKey, githubNotificationsContext, loadGitHubInbox, loadGitHubInterval, mergeGitHubNotifications, saveGitHubInbox,
   type GitHubAccount, type GitHubInboxState, type GitHubItem, type GitHubNotification, type GitHubPendingItem, type GitHubRepository } from "./github";
 
@@ -11,7 +10,7 @@ const errorMessage = (error: unknown) => error instanceof Error ? error.message 
 
 export function useGitHubInbox(options: {
   rootPath: string | undefined; ready: boolean; tasks: RepositoryTask[];
-  setTasks: Dispatch<SetStateAction<RepositoryTask[]>>; makeTask: (item: GitHubItem) => RepositoryTask;
+  setTasks: (update: (tasks: RepositoryTask[]) => RepositoryTask[]) => void; makeTask: (item: GitHubItem) => RepositoryTask;
 }) {
   const [account, setAccount] = useState<GitHubAccount | null>(null);
   const [accountBusy, setAccountBusy] = useState(false);
@@ -109,7 +108,6 @@ export function useGitHubInbox(options: {
       const linked = latest.current.tasks.filter((task) => task.github?.accountId === account.id && task.github.repositoryId === repository.id);
       if (linked.length) {
         try {
-          saveTasks(rootPath, latest.current.tasks);
           await fileStore.flush();
           if (!active()) return;
           changeInbox(key, (state) => linked.reduce((state, task) => dismissGitHubItem(state, task.github!, "imported"), state));
@@ -172,11 +170,8 @@ export function useGitHubInbox(options: {
     if (state.ignored.includes(id) || state.imported.includes(id)) return;
     const task = githubImportedTask(pending.item, account, repository, options.makeTask(pending.item));
     importingRef.current = true; setImporting(true);
-    const tasks = latest.current.tasks;
-    const next = tasks.some((entry) => entry.github?.accountId === account.id && entry.github.repositoryId === repository.id && githubItemKey(entry.github) === id) ? tasks : [...tasks, task];
-    saveTasks(options.rootPath, next);
-    options.setTasks(next);
     try {
+      options.setTasks((tasks) => tasks.some((entry) => entry.github?.accountId === account.id && entry.github.repositoryId === repository.id && githubItemKey(entry.github) === id) ? tasks : [...tasks, task]);
       // Persist the task before its tombstone; interrupted imports recover from the link.
       await fileStore.flush();
       changeInbox(scopeKey, (state) => dismissGitHubItem(state, pending, "imported"));

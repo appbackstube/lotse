@@ -362,10 +362,11 @@ assert.equal(flatMetadata.closingParents.size, 0);
 assert.ok(parentReads <= flatTasks.length * 3, `Flat task layout must be linear; read parents ${parentReads} times`);
 
 const { taskMcpContext } = await import("../src/tasks.ts");
-const contextTask = { ...task, description: "Only include once", drawing: '{"scene":"drawing"}', assets: [asset], comments: [comment],
+const contextTask = { ...task, number: 12, description: "Only include once", drawing: '{"scene":"drawing"}', assets: [asset], comments: [comment],
   chatMessages: [{ id: "large-history", body: "x".repeat(100_000) }], attachments: [{ kind: "image", path: "/private/image.png", name: "image.png" }] } as typeof task;
 const mcpTask = taskMcpContext(contextTask);
-assert.deepEqual(Object.keys(mcpTask).sort(), ["id", "createdAt", "updatedAt", "title", "parentId", "color", "manualStatus", "completed", "planReady", "customFields", "details"].sort());
+assert.deepEqual(Object.keys(mcpTask).sort(), ["id", "number", "createdAt", "updatedAt", "title", "parentId", "color", "manualStatus", "completed", "planReady", "customFields", "details"].sort());
+assert.equal(mcpTask.number, contextTask.number);
 assert.equal(mcpTask.details.description, contextTask.description);
 assert.equal(mcpTask.details.drawing, contextTask.drawing);
 assert.deepEqual(mcpTask.details.assets, contextTask.assets);

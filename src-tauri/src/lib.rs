@@ -81,9 +81,16 @@ fn configure_macos_command_path() {
 struct FrontendStorage {
     values: HashMap<String, String>,
     migrated_origins: HashSet<String>,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    last_task_number: u64,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    task_revision: u64,
 }
 
+fn is_zero(number: &u64) -> bool { *number == 0 }
+
 const TASK_STORAGE_PREFIX: &str = "chaoticreview.repository-tasks:";
+const MAX_TASK_NUMBER: u64 = 9_007_199_254_740_991;
 
 fn repository_tasks_file(storage_path: &Path, root: &str) -> Result<PathBuf, String> {
     use sha2::Digest;
@@ -93,23 +100,152 @@ fn repository_tasks_file(storage_path: &Path, root: &str) -> Result<PathBuf, Str
 }
 
 fn read_repository_tasks(storage_path: &Path, root: &str) -> Result<Option<String>, String> {
+    let (storage, key) = repository_task_storage(storage_path, root)?;
+    Ok(storage.values.get(&key).cloned())
+}
+
+fn repository_task_storage(storage_path: &Path, root: &str) -> Result<(FrontendStorage, String), String> {
     let storage = read_frontend_storage(&repository_tasks_file(storage_path, root)?)?;
     let key = format!("{TASK_STORAGE_PREFIX}{root}");
     if !storage.values.is_empty() && !storage.values.contains_key(&key) { return Err("Repository task storage key mismatch".into()); }
-    let value = storage.values.get(&key).cloned();
-    if let Some(value) = &value {
-        let tasks: Value = serde_json::from_str(value).map_err(|error| format!("Task storage is invalid: {error}"))?;
-        if !tasks.is_array() { return Err("Task storage must be an array".into()); }
-    }
-    Ok(value)
+    if let Some(value) = storage.values.get(&key) { parse_task_list(value)?; }
+    Ok((storage, key))
 }
 
-fn write_repository_tasks(storage_path: &Path, root: &str, value: &str) -> Result<(), String> {
-    let tasks: Value = serde_json::from_str(value).map_err(|error| format!("Task storage is invalid: {error}"))?;
-    if !tasks.is_array() { return Err("Task storage must be an array".into()); }
-    let path = repository_tasks_file(storage_path, root)?;
-    read_repository_tasks(storage_path, root)?;
-    write_frontend_storage(&path, &FrontendStorage { values: HashMap::from([(format!("{TASK_STORAGE_PREFIX}{root}"), value.into())]), ..Default::default() })
+fn parse_task_list(value: &str) -> Result<Vec<Value>, String> {
+    serde_json::from_str(value).map_err(|error| format!("Task storage is invalid: {error}"))
+}
+
+fn task_number(task: &Value) -> Option<u64> {
+    task["number"].as_u64().filter(|number| (1..=MAX_TASK_NUMBER).contains(number))
+}
+
+fn number_tasks(tasks: &mut [Value], last_number: &mut u64) -> Result<bool, String> {
+    let previous = *last_number;
+    *last_number = tasks.iter().filter_map(task_number).fold(previous, u64::max);
+    let mut seen = HashSet::new();
+    for task in tasks.iter_mut().filter(|task| task["id"].is_string()) {
+        if task_number(task).is_some_and(|number| seen.insert(number)) { continue; }
+        if *last_number >= MAX_TASK_NUMBER { return Err("Repository task numbers exhausted".into()); }
+        *last_number += 1;
+        task["number"] = serde_json::json!(*last_number);
+    }
+    Ok(previous != *last_number)
+}
+
+fn migrate_task_numbers(storage: &mut FrontendStorage) -> Result<bool, String> {
+    let Some((_, value)) = storage.values.iter_mut().find(|(key, _)| key.starts_with(TASK_STORAGE_PREFIX)) else { return Ok(false); };
+    let mut tasks = parse_task_list(value)?;
+    let changed = number_tasks(&mut tasks, &mut storage.last_task_number)?;
+    if changed {
+        *value = serde_json::to_string(&tasks).map_err(|error| error.to_string())?;
+    }
+    Ok(changed)
+}
+
+#[derive(Serialize)]
+struct SavedRepositoryTasks {
+    value: String,
+    revision: u64,
+}
+
+fn write_repository_tasks(storage_path: &Path, root: &str, value: &str) -> Result<SavedRepositoryTasks, String> {
+    let (mut storage, key) = repository_task_storage(storage_path, root)?;
+    let mut saved = parse_task_list(storage.values.get(&key).map(String::as_str).unwrap_or("[]"))?;
+    number_tasks(&mut saved, &mut storage.last_task_number)?;
+    let numbers: HashMap<_, _> = saved.iter().filter_map(|task| Some((task["id"].as_str()?, task_number(task)?))).collect();
+    let mut tasks = parse_task_list(value)?;
+    for task in tasks.iter_mut().filter(|task| task["id"].is_string()) {
+        let number = task["id"].as_str().and_then(|id| numbers.get(id));
+        let object = task.as_object_mut().unwrap();
+        if let Some(number) = number { object.insert("number".into(), serde_json::json!(number)); }
+        else { object.remove("number"); }
+    }
+    number_tasks(&mut tasks, &mut storage.last_task_number)?;
+    let value = serde_json::to_string(&tasks).map_err(|error| error.to_string())?;
+    storage.task_revision += 1;
+    storage.values.insert(key, value.clone());
+    write_frontend_storage(&repository_tasks_file(storage_path, root)?, &storage)?;
+    Ok(SavedRepositoryTasks { value, revision: storage.task_revision })
+}
+
+fn stored_task_id(task: &Value) -> Option<&str> { task["id"].as_str() }
+
+fn merge_task_changes(mut saved: Vec<Value>, base: &[Value], incoming: &[Value]) -> Vec<Value> {
+    let base_by_id: HashMap<_, _> = base.iter().filter_map(|task| Some((stored_task_id(task)?, task.as_object()?))).collect();
+    let incoming_by_id: HashMap<_, _> = incoming.iter().filter_map(|task| Some((stored_task_id(task)?, task.as_object()?))).collect();
+    let known_ids: HashSet<_> = saved.iter().chain(base).filter_map(stored_task_id).map(str::to_owned).collect();
+    saved.retain(|task| stored_task_id(task).is_none_or(|id| !base_by_id.contains_key(id) || incoming_by_id.contains_key(id)));
+    for task in &mut saved {
+        let Some((previous, next)) = stored_task_id(task).and_then(|id| Some((base_by_id.get(id)?, incoming_by_id.get(id)?))) else { continue; };
+        let object = task.as_object_mut().unwrap();
+        for key in previous.keys().chain(next.keys().filter(|key| !previous.contains_key(*key))) {
+            if matches!(key.as_str(), "id" | "number" | "sandboxHtml") || previous.get(key) == next.get(key) { continue; }
+            match next.get(key) {
+                Some(value) if key == "updatedAt" && object.get(key).and_then(Value::as_u64) > value.as_u64() => {},
+                Some(value) => { object.insert(key.clone(), value.clone()); },
+                None => { object.remove(key); },
+            }
+        }
+    }
+    let saved_ids: HashSet<_> = saved.iter().filter_map(stored_task_id).map(str::to_owned).collect();
+    let shared = |task: &Value| stored_task_id(task).is_some_and(|id| saved_ids.contains(id) && base_by_id.contains_key(id) && incoming_by_id.contains_key(id));
+    if base.iter().filter(|task| shared(task)).filter_map(stored_task_id).ne(incoming.iter().filter(|task| shared(task)).filter_map(stored_task_id)) {
+        let by_id: HashMap<_, _> = saved.iter().filter(|task| shared(task)).filter_map(|task| Some((stored_task_id(task)?.to_owned(), task.clone()))).collect();
+        let order = incoming.iter().filter_map(|task| stored_task_id(task).and_then(|id| by_id.get(id))).cloned();
+        for (slot, task) in saved.iter_mut().filter(|task| shared(task)).zip(order) { *slot = task; }
+    }
+    let mut additions = Vec::new();
+    for task in incoming {
+        let Some(id) = stored_task_id(task) else { continue; };
+        if saved_ids.contains(id) {
+            if !additions.is_empty() {
+                let position = saved.iter().position(|task| stored_task_id(task) == Some(id)).unwrap();
+                saved.splice(position..position, additions.drain(..));
+            }
+        } else if !base_by_id.contains_key(id) {
+            additions.push(task.clone());
+        }
+    }
+    saved.extend(additions);
+    let remaining_ids: HashSet<_> = saved.iter().filter_map(stored_task_id).map(str::to_owned).collect();
+    for task in saved.iter_mut().filter(|task| stored_task_id(task).is_some()) {
+        if task["parentId"].as_str().is_some_and(|parent| known_ids.contains(parent) && !remaining_ids.contains(parent)) {
+            task["parentId"] = Value::Null;
+        }
+    }
+    saved
+}
+
+fn append_legacy_repository_task(path: &Path, root: &str, task: Value) -> Result<(SavedRepositoryTasks, Value), String> {
+    let raw = read_repository_tasks(path, root)?;
+    let mut tasks = parse_task_list(raw.as_deref().unwrap_or("[]"))?;
+    if task["parentId"].as_str().is_some_and(|parent| !tasks.iter().any(|entry| stored_task_id(entry) == Some(parent))) {
+        return Err("Parent task not found. Read tasks again.".into());
+    }
+    tasks.push(task);
+    let saved = write_repository_tasks(path, root, &serde_json::json!(tasks).to_string())?;
+    let task = parse_task_list(&saved.value)?.pop().ok_or("Saved task is unavailable")?;
+    Ok((saved, task))
+}
+
+fn save_repository_task_changes(path: &Path, root: &str, base: Option<&str>, incoming: &str) -> Result<SavedRepositoryTasks, String> {
+    let saved = read_repository_tasks(path, root)?;
+    let tasks = merge_task_changes(
+        parse_task_list(saved.as_deref().unwrap_or("[]"))?,
+        &parse_task_list(base.unwrap_or("[]"))?,
+        &parse_task_list(incoming)?,
+    );
+    let value = serde_json::to_string(&tasks).map_err(|error| error.to_string())?;
+    let value = sandbox::preserve_saved_html(saved.as_deref(), &value)?;
+    write_repository_tasks(path, root, &value)
+}
+
+fn publish_repository_tasks(app: &AppHandle, root: &str, saved: &SavedRepositoryTasks, source: &str) {
+    app.state::<sandbox::SandboxState>().storage_changed(root, Some(&saved.value));
+    let _ = app.emit("frontend-storage-changed", serde_json::json!({
+        "key": format!("{TASK_STORAGE_PREFIX}{root}"), "value": saved.value, "revision": saved.revision, "source": source,
+    }));
 }
 
 fn migrate_repository_tasks(path: &Path, storage: &mut FrontendStorage) -> Result<bool, String> {
@@ -120,7 +256,13 @@ fn migrate_repository_tasks(path: &Path, storage: &mut FrontendStorage) -> Resul
         if !tasks.is_array() { return Err("Task storage must contain arrays".into()); }
     }
     for (root, tasks) in repositories {
-        if read_repository_tasks(path, &root)?.is_none() { write_repository_tasks(path, &root, &tasks.to_string())?; }
+        let (mut storage, key) = repository_task_storage(path, &root)?;
+        if let std::collections::hash_map::Entry::Vacant(entry) = storage.values.entry(key) {
+            let file = repository_tasks_file(path, &root)?;
+            entry.insert(tasks.to_string());
+            migrate_task_numbers(&mut storage)?;
+            write_frontend_storage(&file, &storage)?;
+        }
     }
     // Remove the legacy copy only after every repository has been durably written.
     storage.values.remove("chaoticreview.repository-tasks");
@@ -160,7 +302,7 @@ fn merge_legacy_frontend_storage(storage: &mut FrontendStorage, origin: String, 
 }
 
 #[tauri::command]
-fn load_frontend_storage(app: AppHandle, origin: String, legacy: HashMap<String, String>) -> Result<HashMap<String, String>, String> {
+fn load_frontend_storage(app: AppHandle, origin: String, legacy: HashMap<String, String>) -> Result<LoadedFrontendStorage, String> {
     let _guard = FRONTEND_STORAGE_LOCK.lock().map_err(|error| error.to_string())?;
     let path = frontend_storage_file(&app)?;
     let mut storage = read_frontend_storage(&path)?;
@@ -169,15 +311,26 @@ fn load_frontend_storage(app: AppHandle, origin: String, legacy: HashMap<String,
         write_frontend_storage(&path, &storage)?;
     }
     let directory = path.parent().ok_or("Invalid storage path")?.join("repository-tasks");
+    let mut task_revisions = HashMap::new();
     if directory.exists() {
         for entry in fs::read_dir(directory).map_err(|error| error.to_string())? {
             let path = entry.map_err(|error| error.to_string())?.path();
             if path.extension().is_some_and(|extension| extension == "json") {
-                storage.values.extend(read_frontend_storage(&path)?.values);
+                let mut repository = read_frontend_storage(&path)?;
+                if migrate_task_numbers(&mut repository)? { write_frontend_storage(&path, &repository)?; }
+                task_revisions.extend(repository.values.keys().map(|key| (key.clone(), repository.task_revision)));
+                storage.values.extend(repository.values);
             }
         }
     }
-    Ok(storage.values)
+    Ok(LoadedFrontendStorage { values: storage.values, task_revisions })
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct LoadedFrontendStorage {
+    values: HashMap<String, String>,
+    task_revisions: HashMap<String, u64>,
 }
 
 fn check_frontend_queue_revision(storage: &FrontendStorage, key: &str, conditional: bool, expected: Option<&str>) -> Result<(), String> {
@@ -188,26 +341,14 @@ fn check_frontend_queue_revision(storage: &FrontendStorage, key: &str, condition
 }
 
 #[tauri::command]
-fn set_frontend_storage(app: AppHandle, window: WebviewWindow, key: String, value: Option<String>, conditional: Option<bool>, expected_value: Option<String>) -> Result<(), String> {
+fn set_frontend_storage(app: AppHandle, window: WebviewWindow, key: String, value: Option<String>, conditional: Option<bool>, expected_value: Option<String>) -> Result<Option<SavedRepositoryTasks>, String> {
     if !key.starts_with("chaoticreview.") { return Err("Invalid frontend storage key".into()); }
     let _guard = FRONTEND_STORAGE_LOCK.lock().map_err(|error| error.to_string())?;
     let path = frontend_storage_file(&app)?;
-    let mut value = value;
     if let Some(root) = key.strip_prefix(TASK_STORAGE_PREFIX) {
-        if let Some(incoming) = &value {
-            let saved = read_repository_tasks(&path, root)?;
-            // Only the sandbox command may replace an existing document, with an atomic revision check.
-            value = Some(sandbox::preserve_saved_html(saved.as_deref(), incoming)?);
-        }
-        match &value {
-            Some(value) => write_repository_tasks(&path, root, value)?,
-            None => match fs::remove_file(repository_tasks_file(&path, root)?) {
-                Ok(()) => {},
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {},
-                Err(error) => return Err(error.to_string()),
-            },
-        }
-        app.state::<sandbox::SandboxState>().storage_changed(root, value.as_deref());
+        let saved = save_repository_task_changes(&path, root, expected_value.as_deref(), value.as_deref().unwrap_or("[]"))?;
+        publish_repository_tasks(&app, root, &saved, window.label());
+        return Ok(Some(saved));
     } else {
         let mut storage = read_frontend_storage(&path)?;
         check_frontend_queue_revision(&storage, &key, conditional.unwrap_or(false), expected_value.as_deref())?;
@@ -218,7 +359,7 @@ fn set_frontend_storage(app: AppHandle, window: WebviewWindow, key: String, valu
         write_frontend_storage(&path, &storage)?;
     }
     let _ = app.emit("frontend-storage-changed", serde_json::json!({ "key": key, "value": value, "source": window.label() }));
-    Ok(())
+    Ok(None)
 }
 
 #[tauri::command]
@@ -783,6 +924,8 @@ struct McpCustomFieldOption {
 #[serde(rename_all = "camelCase")]
 struct McpTask {
     id: String,
+    #[serde(default)]
+    number: Option<u64>,
     #[serde(default)]
     created_at: Option<u64>,
     #[serde(default)]
@@ -3741,6 +3884,7 @@ fn task_from_input(tasks: &[McpTask], input: McpTaskInput, fields: &[McpCustomFi
     let now = task_timestamp()?;
     Ok(McpTask {
         id: agent_id()?,
+        number: None,
         created_at: Some(now),
         updated_at: Some(now),
         title,
@@ -4470,9 +4614,8 @@ fn mcp_add_task(state: &McpServerState, arguments: Value) -> Result<Value, Strin
     if context.repository_root.as_deref() != Some(root.to_string_lossy().as_ref()) {
         return Err("The open review changed. Read tasks again.".to_owned());
     }
-    let task = task_from_input(&context.tasks, input, &context.custom_fields)?;
-    context.tasks.push(task.clone());
-    let task = serde_json::json!({
+    let mut task = task_from_input(&context.tasks, input, &context.custom_fields)?;
+    let draft = serde_json::json!({
         "id": task.id,
         "createdAt": task.created_at,
         "updatedAt": task.updated_at,
@@ -4487,11 +4630,14 @@ fn mcp_add_task(state: &McpServerState, arguments: Value) -> Result<Value, Strin
         "planReady": task.plan_ready,
         "customFields": task.custom_fields
     });
-    let payload = serde_json::json!({ "repositoryRoot": root, "task": task });
-    state
-        .app
-        .emit_to(&state.window_label, "mcp-task-added", &payload)
-        .map_err(|error| error.to_string())?;
+    let repository_root = root.to_string_lossy();
+    let path = frontend_storage_file(&state.app)?;
+    let _guard = FRONTEND_STORAGE_LOCK.lock().map_err(|error| error.to_string())?;
+    let (saved, task_value) = append_legacy_repository_task(&path, &repository_root, draft)?;
+    task.number = task_number(&task_value);
+    context.tasks.push(task);
+    publish_repository_tasks(&state.app, &repository_root, &saved, "legacy-mcp");
+    let payload = serde_json::json!({ "repositoryRoot": root, "task": task_value });
     Ok(payload)
 }
 
@@ -7011,8 +7157,8 @@ mod tests {
         write_repository_tasks(&path, "/one", r#"[{"id":"newer"}]"#).unwrap();
         assert!(migrate_repository_tasks(&path, &mut storage).unwrap());
         write_frontend_storage(&path, &storage).unwrap();
-        assert_eq!(read_repository_tasks(&path, "/one").unwrap().unwrap(), r#"[{"id":"newer"}]"#);
-        assert_eq!(read_repository_tasks(&path, "/two").unwrap().unwrap(), r#"[{"id":"two"}]"#);
+        assert_eq!(parse_task_list(&read_repository_tasks(&path, "/one").unwrap().unwrap()).unwrap(), [serde_json::json!({"id":"newer","number":1})]);
+        assert_eq!(parse_task_list(&read_repository_tasks(&path, "/two").unwrap().unwrap()).unwrap(), [serde_json::json!({"id":"two","number":1})]);
         assert!(!read_frontend_storage(&path).unwrap().values.contains_key("chaoticreview.repository-tasks"));
         let second = fs::read(repository_tasks_file(&path, "/two").unwrap()).unwrap();
         let settings = fs::read(&path).unwrap();
@@ -7021,6 +7167,97 @@ mod tests {
         assert_eq!(fs::read(&path).unwrap(), settings);
         assert!(!migrate_repository_tasks(&path, &mut storage).unwrap());
         fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn repository_task_number_migration_preserves_order_content_and_assigned_numbers() {
+        let directory = std::env::temp_dir().join(format!("lotse-task-numbers-{}", agent_id().unwrap()));
+        let path = directory.join("storage.json");
+        let repo = "/repo";
+        let file = repository_tasks_file(&path, repo).unwrap();
+        let original = serde_json::json!([
+            {"id":"child","title":"Old child","parentId":"parent","sandboxHtml":"<p>Preview</p>"},
+            {"id":"parent","title":"Old parent","number":5,"futureField":{"values":[1,null]}},
+            {"id":"another","title":"Another","comments":[{"body":"Keep me"}]}
+        ]);
+        let mut storage = FrontendStorage { values: HashMap::from([(format!("{TASK_STORAGE_PREFIX}{repo}"), original.to_string())]), ..Default::default() };
+        write_frontend_storage(&file, &storage).unwrap();
+        assert!(migrate_task_numbers(&mut storage).unwrap());
+        write_frontend_storage(&file, &storage).unwrap();
+        let saved = read_repository_tasks(&path, repo).unwrap().unwrap();
+        let mut expected = original;
+        expected[0]["number"] = serde_json::json!(6);
+        expected[2]["number"] = serde_json::json!(7);
+        assert_eq!(serde_json::from_str::<Value>(&saved).unwrap(), expected);
+        let bytes = fs::read(&file).unwrap();
+        assert!(!migrate_task_numbers(&mut read_frontend_storage(&file).unwrap()).unwrap());
+        assert_eq!(fs::read(&file).unwrap(), bytes);
+        let mut renamed = expected;
+        renamed[1]["title"] = serde_json::json!("Renamed parent");
+        assert_eq!(serde_json::from_str::<Value>(&save_repository_task_changes(&path, repo, Some(&saved), &renamed.to_string()).unwrap().value).unwrap(), renamed);
+        let saved = read_repository_tasks(&path, repo).unwrap().unwrap();
+        save_repository_task_changes(&path, repo, Some(&saved), "[]").unwrap();
+        assert_eq!(read_repository_tasks(&path, repo).unwrap().as_deref(), Some("[]"));
+        let new_task = r#"[{"id":"new","title":"Fresh","number":1}]"#;
+        for (root, number) in [(repo, 8), ("/other", 1)] {
+            let saved = save_repository_task_changes(&path, root, None, new_task).unwrap();
+            assert_eq!(task_number(&parse_task_list(&saved.value).unwrap()[0]), Some(number));
+        }
+        fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn repository_task_writers_merge_concurrent_creations_without_overwriting_changes() {
+        let directory = std::env::temp_dir().join(format!("lotse-task-writers-{}", agent_id().unwrap()));
+        let path = directory.join("storage.json");
+        let repo = "/repo";
+        let base = save_repository_task_changes(&path, repo, None, r#"[{"id":"parent","title":"Original"}]"#).unwrap().value;
+        let start = std::sync::Barrier::new(2);
+        let edits = [r#"[{"id":"parent","title":"Renamed"},{"id":"child","parentId":"parent"}]"#,
+            r#"[{"id":"parent","title":"Original","description":"Notes"},{"id":"root"}]"#];
+        std::thread::scope(|scope| {
+            for incoming in edits {
+                let (path, base, start) = (&path, &base, &start);
+                scope.spawn(move || {
+                    start.wait();
+                    let _guard = FRONTEND_STORAGE_LOCK.lock().unwrap();
+                    save_repository_task_changes(path, repo, Some(base), incoming).unwrap();
+                });
+            }
+        });
+        let saved = parse_task_list(&read_repository_tasks(&path, repo).unwrap().unwrap()).unwrap();
+        assert_eq!(saved[0], serde_json::json!({"id":"parent","number":1,"title":"Renamed","description":"Notes"}));
+        assert_eq!(saved.iter().filter_map(task_number).collect::<HashSet<_>>(), HashSet::from([1, 2, 3]));
+        assert!(saved.iter().any(|task| task["id"] == "child" && task["parentId"] == "parent"));
+        assert!(saved.iter().any(|task| task["id"] == "root"));
+        fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn repository_task_writers_keep_a_concurrent_child_when_its_parent_is_deleted() {
+        let parent = serde_json::json!({"id":"parent"});
+        let child = serde_json::json!({"id":"child","parentId":"parent"});
+        let tree = [parent.clone(), child];
+        let expected = vec![serde_json::json!({"id":"child","parentId":null})];
+        assert_eq!(merge_task_changes(tree.to_vec(), std::slice::from_ref(&parent), &[]), expected);
+        assert_eq!(merge_task_changes(vec![], &[parent], &tree), expected);
+    }
+
+    #[test]
+    fn legacy_task_creation_uses_the_same_repository_sequence() {
+        let directory = std::env::temp_dir().join(format!("lotse-legacy-task-{}", agent_id().unwrap()));
+        let path = directory.join("storage.json");
+        let repo = "/repo";
+        let base = save_repository_task_changes(&path, repo, None, r#"[{"id":"parent"}]"#).unwrap().value;
+        let (saved, child) = append_legacy_repository_task(&path, repo, serde_json::json!({"id":"child","parentId":"parent"})).unwrap();
+        assert_eq!(child, serde_json::json!({"id":"child","number":2,"parentId":"parent"}));
+        assert!(append_legacy_repository_task(&path, repo, serde_json::json!({"id":"invalid","parentId":"missing"})).is_err());
+        assert_eq!(read_repository_tasks(&path, repo).unwrap().unwrap(), saved.value);
+        let merged = save_repository_task_changes(&path, repo, Some(&base), r#"[{"id":"parent"},{"id":"modern"}]"#).unwrap();
+        let tasks = parse_task_list(&merged.value).unwrap();
+        assert_eq!(tasks[1], child);
+        assert_eq!(task_number(&tasks[2]), Some(3));
+        fs::remove_dir_all(directory).unwrap();
     }
 
     #[test]

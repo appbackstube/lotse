@@ -49,7 +49,7 @@ const mcpCheck = async (options: object) => {
   await invoke("set_frontend_storage", { key: "chaoticreview.native-mcp-request", value: request });
   const deadline = Date.now() + 20000;
   while (Date.now() < deadline) {
-    const storage = await invoke<Record<string, string>>("load_frontend_storage", { origin: location.origin, legacy: {} });
+    const { values: storage } = await invoke<{ values: Record<string, string> }>("load_frontend_storage", { origin: location.origin, legacy: {} });
     const result = storage["chaoticreview.native-mcp-result"] ? JSON.parse(storage["chaoticreview.native-mcp-result"]) : null;
     if (result?.request === request) { check(result.passed, result.error || "Native MCP credential checks passed"); return; }
     await new Promise((resolve) => setTimeout(resolve, 100));

@@ -118,32 +118,28 @@ fn replace_html(tasks: &mut Value, task_id: &str, html: &str, expected: Option<&
     Ok(())
 }
 
-fn save_html_at(path: &Path, repository_root: &str, task_id: &str, html: &str, expected: Option<&str>) -> Result<String, String> {
+fn save_html_at(path: &Path, repository_root: &str, task_id: &str, html: &str, expected: Option<&str>) -> Result<SavedRepositoryTasks, String> {
     let raw = read_repository_tasks(path, repository_root)?.ok_or("Task storage is unavailable")?;
     let mut tasks: Value = serde_json::from_str(&raw).map_err(|error| error.to_string())?;
     replace_html(&mut tasks, task_id, html, expected)?;
     let saved = serde_json::to_string(&tasks).map_err(|error| error.to_string())?;
-    write_repository_tasks(path, repository_root, &saved)?;
-    Ok(saved)
+    write_repository_tasks(path, repository_root, &saved)
 }
 
 #[tauri::command]
-pub(super) fn save_task_sandbox(app: AppHandle, window: WebviewWindow, repository_root: String, task_id: String, update: Value) -> Result<u64, String> {
+pub(super) fn save_task_sandbox(app: AppHandle, window: WebviewWindow, repository_root: String, task_id: String, update: Value) -> Result<Value, String> {
     supported()?;
     let (html, expected) = validate_update(update)?;
-    let guard = FRONTEND_STORAGE_LOCK.lock().map_err(|error| error.to_string())?;
+    let _guard = FRONTEND_STORAGE_LOCK.lock().map_err(|error| error.to_string())?;
     let root = repository_path(&app.state::<AppState>(), &window)?;
     if root != Path::new(&repository_root) { return Err("Repository changed. Read the task again.".into()); }
     let path = frontend_storage_file(&app)?;
     let saved = save_html_at(&path, &repository_root, &task_id, &html, expected.as_deref())?;
-    let tasks: Value = serde_json::from_str(&saved).map_err(|error| error.to_string())?;
+    let tasks: Value = serde_json::from_str(&saved.value).map_err(|error| error.to_string())?;
     let updated_at = tasks.as_array().and_then(|tasks| tasks.iter().find(|task| task["id"].as_str() == Some(&task_id)))
         .and_then(|task| task["updatedAt"].as_u64()).ok_or("Saved task timestamp is unavailable")?;
-    app.state::<SandboxState>().storage_changed(&repository_root, Some(&saved));
-    drop(guard);
-    app.emit("task-sandbox-saved", serde_json::json!({"repositoryRoot":repository_root,"taskId":task_id,"html":html,"updatedAt":updated_at}))
-        .map_err(|error| format!("Sandbox was saved, but its display update failed: {error}. Read get_task_sandbox before retrying."))?;
-    Ok(updated_at)
+    publish_repository_tasks(&app, &repository_root, &saved, window.label());
+    Ok(serde_json::json!({"value":saved.value,"revision":saved.revision,"updatedAt":updated_at}))
 }
 
 impl SandboxState {
@@ -317,7 +313,7 @@ mod tests {
         write_repository_tasks(&path, "/repo", original).unwrap();
         let unchanged = r#"[{"title":"Original","id":"one"}]"#;
         assert_eq!(preserve_saved_html(Some(original), unchanged).unwrap(), unchanged, "Unchanged writes must retain serialization order to avoid cross-window save loops");
-        let saved = save_html_at(&path, "/repo", "one", "<h1>New</h1>", None).unwrap();
+        let saved = save_html_at(&path, "/repo", "one", "<h1>New</h1>", None).unwrap().value;
         assert!(save_html_at(&path, "/repo", "one", "stale", None).is_err());
         assert_eq!(read_repository_tasks(&path, "/repo").unwrap().unwrap(), saved);
         let stale = r#"[{"id":"one","title":"Renamed","sandboxHtml":"stale"},{"id":"two"}]"#;

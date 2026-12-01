@@ -93,6 +93,8 @@ In Settings under Agent, **New branch start** chooses a repository-specific star
 
 Task data is stored per repository under `repository-tasks/<SHA-256 of root path>.json` in app data. Startup migrates the previous combined task entry only after all repository files have been saved; existing repository files take precedence. Task saves coalesce for 300 ms before serialization, and explicit flushes complete before native close and agent dispatch. MCP context updates coalesce for 150 ms and flush before a code-agent turn starts.
 
+Each task has a stable Lotse number such as `#123`, displayed beside its title. Numbers are assigned per repository, are not reused after deletion, and are independent of GitHub issue numbers. Existing task links continue to use UUIDs.
+
 Task-agent text updates are batched once per animation frame and flushed before tool, approval and completion events. Column deletion menus reuse subtree sets built in linear time. File snapshots stream through 64 KB buffers; each untracked file is read once per task refresh, sharing the comparison and pending-change hashes.
 
 The Changes panel runs full comparisons only while visible. Its dirty marker uses the Git toolbar's status refresh. Up to five task terminals can remain open; workspace tasks share one terminal per repository. Hiding a terminal preserves its commands, while **Close terminal session** ends them and frees the session.
@@ -114,6 +116,8 @@ Restart the desktop app after rebuilding the backend or changing window capabili
 Task chats and the Workspace review chat share the repository's task tools. There is no separate orchestrator, model or provider setup. Ask either chat to manage tasks or coordinate other task agents, for example: “Split this into two tasks, start them, wait for the results and summarize.”
 
 Agents can list/search tasks; read details, saved chat history, results and outstanding human questions/approvals; create and edit metadata, dates, hierarchy, ordering and custom fields; add comments to any task and revise agent comments; and request deletion through the normal human confirmation. Human comments and running task trees are protected. All targets stay within the open repository.
+
+Use `get_tasks(query: "#123")` for an exact Lotse number match, optionally with a status filter, or `get_task(taskId: "#123")` to read it directly. Both tools still return the UUID-based link, and `get_task` also accepts the UUID.
 
 `start_task_run` sends or queues a prompt using the target task's existing model, effort, mode and worktree. It preserves drafts/attachments and requires an explicit worktree start when none is configured. `run_task_playbook` validates supplied variables and renders the canonical saved playbook before queueing it. These tools follow the existing chat permission policy and do not introduce another start-confirmation UI. `stop_task_run` cancels the active turn and pauses its pending queue; `update_task_queue` resumes/pauses it or removes queued prompts. Already-running delegated agents continue if their coordinating chat stops.
 

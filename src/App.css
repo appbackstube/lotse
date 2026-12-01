@@ -1168,7 +1168,9 @@ select { color-scheme: light dark; }
 /* Keep the task itself prominent; secondary properties share one quiet surface. */
 .task-details-form { container-type: inline-size; padding: 16px; }
 .task-details-form > * + * { margin-top: 16px; }
-.task-details-title { display: block; }
+.task-number { margin-inline-end: .45em; color: var(--ios-secondary-label); font-size: .85em; font-weight: 500; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.task-details-title { display: flex; align-items: baseline; gap: 6px; }
+.task-details-title > label { min-width: 0; flex: 1; }
 .task-details-title-input {
   height: auto;
   min-height: 32px;
