@@ -285,7 +285,7 @@ struct Runtime {
     stdin: Option<ChildStdin>,
     child: Option<Child>,
     reader: Option<thread::JoinHandle<()>>,
-    pending: HashMap<u64, mpsc::Sender<Result<Value, String>>>,
+    pending: HashMap<u64, mpsc::Sender<Result<Value, AppServerRequestError>>>,
     approvals: HashMap<u64, PendingApproval>,
     user_inputs: HashMap<u64, PendingUserInput>,
     next_id: u64,
@@ -967,6 +967,54 @@ pub struct ChatAccepted {
     pub thread_id: String,
     pub turn_id: String,
 }
+
+#[derive(Debug, Serialize)]
+#[serde(tag = "kind", content = "message", rename_all = "camelCase")]
+pub enum ChatStartError {
+    NotStarted(String),
+    StartUncertain(String),
+}
+
+#[derive(Debug)]
+enum AppServerRequestError {
+    Response { code: Option<i64>, message: String },
+    Transport(String),
+}
+
+impl AppServerRequestError {
+    fn from_response(response: &Value) -> Result<Value, Self> {
+        response.get("result").cloned().ok_or_else(|| Self::Response {
+            code: response.pointer("/error/code").and_then(Value::as_i64),
+            message: response.pointer("/error/message").and_then(Value::as_str)
+                .unwrap_or("App Server request failed").to_owned(),
+        })
+    }
+
+    fn into_message(self) -> String {
+        match self {
+            Self::Response { message, .. } | Self::Transport(message) => message,
+        }
+    }
+
+    fn into_chat_start_error(self) -> ChatStartError {
+        match self {
+            Self::Response { code: Some(-32602 | -32601 | -32600), message } => ChatStartError::NotStarted(message),
+            error => ChatStartError::StartUncertain(error.into_message()),
+        }
+    }
+}
+
+impl From<String> for ChatStartError {
+    fn from(message: String) -> Self {
+        Self::NotStarted(message)
+    }
+}
+
+impl From<&str> for ChatStartError {
+    fn from(message: &str) -> Self {
+        Self::NotStarted(message.to_owned())
+    }
+}
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AgentApproval {
@@ -1331,7 +1379,7 @@ impl AgentRuntime {
             .ok_or("Configure a provider in Settings before using AI.")?;
         custom_provider_completion(app, provider, &model, &instructions, &format!("<working_copy_diff>\n{diff}\n</working_copy_diff>"), &[])
     }
-    pub fn start_chat(&self, app: &AppHandle, request: ChatStart<'_>) -> Result<ChatAccepted, String> {
+    pub fn start_chat(&self, app: &AppHandle, request: ChatStart<'_>) -> Result<ChatAccepted, ChatStartError> {
         let ChatStart { window_label, root, repository, mcp_url, prior_thread, model, effort, mode, goal, goal_objective, input, user_rules, agent_prompt, images, approval_mode, events } = request;
         let developer_instructions = developer_instructions(&user_rules, &agent_prompt);
         let provider = self.active_provider(app, Some(repository))?;
@@ -1393,7 +1441,7 @@ impl AgentRuntime {
                 },
             );
         }
-        let response = match self.request(
+        let response = match self.request_with_status(
             "turn/start",
             turn_config(&thread_id, input, &request_id, &model, &effort, mode, approval_mode),
             Duration::from_secs(30),
@@ -1401,7 +1449,7 @@ impl AgentRuntime {
             Ok(v) => v,
             Err(e) => {
                 let _ = self.clear_request(&request_id);
-                return Err(e);
+                return Err(e.into_chat_start_error());
             }
         };
         let Some(turn_id) = response
@@ -1411,7 +1459,7 @@ impl AgentRuntime {
             .map(str::to_owned)
         else {
             let _ = self.clear_request(&request_id);
-            return Err("App Server did not return a turn ID".into());
+            return Err(ChatStartError::StartUncertain("App Server did not return a turn ID".into()));
         };
         if let Ok(mut r) = self.0.lock() {
             if let Some(active) = r.active.values_mut().find(|a| a.request_id == request_id) {
@@ -1426,7 +1474,7 @@ impl AgentRuntime {
             if let Err(error) = activation {
                 let _ = self.cancel(&request_id);
                 let _ = self.clear_request(&request_id);
-                return Err(error);
+                return Err(ChatStartError::StartUncertain(error));
             }
         }
         self.start_watchdog(app.clone(), request_id.clone(), turn_id.clone());
@@ -1802,9 +1850,12 @@ impl AgentRuntime {
         Ok(())
     }
     fn request(&self, method: &str, params: Value, timeout: Duration) -> Result<Value, String> {
+        self.request_with_status(method, params, timeout).map_err(AppServerRequestError::into_message)
+    }
+    fn request_with_status(&self, method: &str, params: Value, timeout: Duration) -> Result<Value, AppServerRequestError> {
         let (sender, receiver) = mpsc::channel();
         let (id, write_result) = {
-            let mut r = self.0.lock().map_err(|_| "Cannot access App Server")?;
+            let mut r = self.0.lock().map_err(|_| AppServerRequestError::Transport("Cannot access App Server".into()))?;
             let id = r.next_id;
             r.next_id += 1;
             r.pending.insert(id, sender);
@@ -1826,12 +1877,12 @@ impl AgentRuntime {
             }
             (id, result)
         };
-        write_result?;
+        write_result.map_err(AppServerRequestError::Transport)?;
         match receiver.recv_timeout(timeout) {
             Ok(result) => result,
             Err(_) => {
                 self.0.lock().ok().and_then(|mut r| r.pending.remove(&id));
-                Err(format!("App Server timed out while handling {method}"))
+                Err(AppServerRequestError::Transport(format!("App Server timed out while handling {method}")))
             }
         }
     }
@@ -1867,12 +1918,7 @@ impl AgentRuntime {
             };
             if msg.get("id").is_some() && msg.get("method").is_none() {
                 if let Some(id) = msg.get("id").and_then(Value::as_u64) {
-                    let out = msg.get("result").cloned().ok_or_else(|| {
-                        msg.pointer("/error/message")
-                            .and_then(Value::as_str)
-                            .unwrap_or("App Server request failed")
-                            .to_owned()
-                    });
+                    let out = AppServerRequestError::from_response(&msg);
                     if let Ok(mut r) = self.0.lock() {
                         if let Some(tx) = r.pending.remove(&id) {
                             let _ = tx.send(out);
@@ -1948,7 +1994,7 @@ impl AgentRuntime {
                     }));
                 }
                 for (_, tx) in r.pending.drain() {
-                    let _ = tx.send(Err("Bundled Codex App Server stopped.".into()));
+                    let _ = tx.send(Err(AppServerRequestError::Transport("Bundled Codex App Server stopped.".into())));
                 }
                 let user_inputs = r.user_inputs.drain().collect::<Vec<_>>();
                 let approvals = r.approvals.drain().collect::<Vec<_>>();
@@ -3307,6 +3353,30 @@ fn nonce() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn chat_start_errors_distinguish_rejection_from_uncertainty() {
+        assert_eq!(serde_json::to_value(ChatStartError::from("Invalid request")).unwrap(), json!({"kind":"notStarted","message":"Invalid request"}));
+        assert_eq!(serde_json::to_value(ChatStartError::StartUncertain("Timeout".into())).unwrap(), json!({"kind":"startUncertain","message":"Timeout"}));
+    }
+
+    #[test]
+    fn turn_start_retries_only_protocol_rejections() {
+        for code in [-32602, -32601, -32600] {
+            let error = AppServerRequestError::from_response(&json!({"jsonrpc":"2.0","id":1,"error":{"code":code,"message":"Rejected"}})).unwrap_err();
+            assert!(matches!(error.into_chat_start_error(), ChatStartError::NotStarted(message) if message == "Rejected"));
+        }
+
+        for response in [json!({"jsonrpc":"2.0","id":1,"error":{"code":-32603,"message":"Internal error"}}), json!({"jsonrpc":"2.0","id":1})] {
+            let error = AppServerRequestError::from_response(&response).unwrap_err();
+            assert!(matches!(error.into_chat_start_error(), ChatStartError::StartUncertain(_)));
+        }
+
+        for detail in ["App Server timed out while handling turn/start", "Bundled Codex App Server stopped."] {
+            let error = AppServerRequestError::Transport(detail.into());
+            assert!(matches!(error.into_chat_start_error(), ChatStartError::StartUncertain(message) if message == detail));
+        }
+    }
+
     #[test]
     fn question_forms_are_enabled_for_new_and_resumed_chats_in_both_modes() {
         for mode in [ChatMode::Default, ChatMode::Plan] {
