@@ -648,7 +648,9 @@ textarea:focus-visible {
 .task-board-modal-tab[data-active] { background: var(--ios-fill); color: var(--ios-label); }
 .task-board-modal-tab:focus-visible { outline: 2px solid var(--ios-tint); outline-offset: 2px; }
 .task-modal-toolbar { display: flex; min-height: 64px; flex-shrink: 0; align-items: center; gap: 20px; border-bottom: 1px solid var(--ios-separator); padding: 12px 16px; }
-.task-modal-title { min-width: 0; max-width: 260px; overflow: hidden; color: var(--ios-label); font-size: 15px; font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }
+.task-modal-title { display: flex; align-items: baseline; min-width: 0; max-width: 260px; overflow: hidden; color: var(--ios-label); font-size: 15px; font-weight: 600; }
+.task-modal-title > .task-number { flex-shrink: 0; }
+.task-modal-title-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .task-modal-tabs { display: inline-flex; flex-shrink: 0; align-items: center; gap: 2px; border-radius: 9px; background: var(--ios-fill); padding: 3px; }
 .task-modal-tabs .task-board-modal-tab { min-height: 27px; padding: 0 11px; font-size: 12px; }
 .task-modal-tabs .task-board-modal-tab[data-active], .task-modal-tabs .task-board-modal-tab[aria-selected="true"] { background: var(--ios-elevated-background); color: var(--ios-label); box-shadow: 0 1px 3px rgb(0 0 0 / .08); }
@@ -1169,8 +1171,7 @@ select { color-scheme: light dark; }
 .task-details-form { container-type: inline-size; padding: 16px; }
 .task-details-form > * + * { margin-top: 16px; }
 .task-number { margin-inline-end: .45em; color: var(--ios-secondary-label); font-size: .85em; font-weight: 500; font-variant-numeric: tabular-nums; white-space: nowrap; }
-.task-details-title { display: flex; align-items: baseline; gap: 6px; }
-.task-details-title > label { min-width: 0; flex: 1; }
+.task-details-title { display: block; }
 .task-details-title-input {
   height: auto;
   min-height: 32px;

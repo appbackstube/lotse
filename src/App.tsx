@@ -1891,7 +1891,7 @@ function TaskDetailsPanel({ task, commentDrafts, branchPrefix, onBranchNameChang
   };
   return <section className="relative flex h-full min-h-0 min-w-0 flex-col border-l border-[#294536] bg-[var(--ios-grouped-background)]" aria-label="Task details">
     {!task ? <p className="p-5 text-sm text-[#7C9B88]">Select a task to see its details.</p> : <div data-search-task={task.id} className="task-details-form min-h-0 flex-1 overflow-y-auto">
-      <div className="task-details-title"><TaskNumber number={task.number} /><label><span className="sr-only">Task title</span><TaskDetailsTitleInput key={task.id} value={task.title} onChange={onTitleChange} /></label></div>
+      <label className="task-details-title"><span className="sr-only">Task title</span><TaskDetailsTitleInput key={task.id} value={task.title} onChange={onTitleChange} /></label>
       <GitHubTaskLink key={`github-${task.id}`} task={task} />
       <div className="task-details-description space-y-2"><div className="flex items-center justify-between gap-2"><span className="text-xs font-semibold text-[#7C9B88]">Description</span><div className="flex items-center gap-1"><button type="button" disabled={!task.description} onClick={() => { void navigator.clipboard.writeText(task.description).then(() => setCopyError(null)).catch((reason) => setCopyError(message(reason))); }} className="task-details-copy quiet-button h-7 px-2 text-xs disabled:opacity-40" aria-label="Copy issue description" title="Copy description"><Copy size={13} /></button></div></div><TaskDescriptionEditor key={task.id} github={task.github} value={task.description} onChange={onDescriptionChange} />{copyError && <p role="alert" className="text-xs text-[#FB7185]">Could not copy description: {copyError}</p>}</div>
       <section aria-label="Task properties">
@@ -6310,10 +6310,13 @@ function App() {
     if (taskId) setTasks((current) => moveTaskWithinStatus(current, sourceTask.id, taskId, position));
   };
 
+  const TaskHeading = inlineTaskMode ? "h2" : DialogTitle;
   const taskDetailContent = (
     <Tabs.Root value={boardTab} onValueChange={(value) => { const tab = value as BoardTab; setBoardTab(tab); if (repository && selectedTask) saveBoardTab(repository.rootPath, selectedTask.id, tab); }} className="flex min-h-0 flex-1 flex-col">
       <header className={`task-modal-toolbar ${inlineTaskMode ? "task-inline-toolbar" : ""}`}>
-        {inlineTaskMode ? <h2 className="task-modal-title" title={selectedTask?.title}>{selectedTask?.title ?? "Select a task"}</h2> : <DialogTitle className="task-modal-title" title={selectedTask?.title}>{selectedTask?.title ?? "Task"}</DialogTitle>}
+        <TaskHeading className="task-modal-title" title={selectedTask?.title}>
+          <TaskNumber number={selectedTask?.number} />{" "}<span className="task-modal-title-text">{selectedTask?.title ?? (inlineTaskMode ? "Select a task" : "Task")}</span>
+        </TaskHeading>
         <Tabs.List className="task-modal-tabs" aria-label="Task panels">
           <Tabs.Tab value="detail" className="task-board-modal-tab">Detail</Tabs.Tab>
           <Tabs.Tab value="draw" className="task-board-modal-tab">Draw</Tabs.Tab>
