@@ -1,6 +1,7 @@
 import { normalizeAgent, type ChatAgent } from "./agents.ts";
 import { fileStore } from "./fileStore.ts";
 import type { QueuedChatMessage } from "./chatQueue.ts";
+import type { PipelineRun } from "./pipelineRuns.ts";
 import type { ChatMessage, RepositoryTask } from "./types.ts";
 
 export type PipelineStep = { id: string; title: string; agentId: string | null; messages: string[] };
@@ -55,9 +56,25 @@ export function validPipelineMessage(value: unknown): value is PipelineMessage {
     && (p.handoffFrom === undefined || typeof p.handoffFrom === "string" && !!p.handoffFrom);
 }
 
-export function handoffReady(task: RepositoryTask, item: QueuedChatMessage): boolean {
-  const source = item.pipeline?.handoffFrom;
-  return !source || task.chatMessages.some((message) => message.id === source && message.runStatus === "completed");
+export function handoffDispatchError(task: RepositoryTask | undefined, item: QueuedChatMessage, run: PipelineRun | undefined): string | null {
+  const sourceId = item.pipeline?.handoffFrom;
+  if (!sourceId) return null;
+  if (!task?.chatMessages.some((message) => message.id === sourceId && message.runStatus === "completed")) {
+    return "The handoff is paused because its originating turn did not complete successfully.";
+  }
+  const targetStatus = run?.messages.find((message) => message.messageId === item.id)?.status;
+  const target = task.chatMessages.find((message) => message.id === item.id);
+  if ((targetStatus === "pending" && !target) || (targetStatus === "failed" && (!target || target.runStatus === "failed"))) return null;
+  return "The handoff is paused because its target turn already ran or its status is uncertain.";
+}
+
+export function taskHistoryWithPrompt(history: ChatMessage[], prompt: ChatMessage, item?: QueuedChatMessage): ChatMessage[] {
+  const retryingHandoff = item?.pipeline?.handoffFrom && history.some((message) => message.id === prompt.id);
+  const previous = history.filter((message) => !item?.pipeline || retryingHandoff || message.id !== prompt.id).map((message) => {
+    if (retryingHandoff && message.id === prompt.id) return { ...message, runStatus: prompt.runStatus, runError: undefined };
+    return message.plan ? { ...message, canImplementPlan: false } : message;
+  });
+  return retryingHandoff ? previous : [...previous, prompt];
 }
 
 export function pipelineError(pipeline: Pipeline, agents: ChatAgent[]): string | null {
@@ -85,6 +102,12 @@ export function pipelineQueue(pipeline: Pipeline, agents: ChatAgent[], task: Rep
       pipeline: { runId, title: pipeline.title, stepTitle: step.title, stepIndex, stepCount: pipeline.steps.length, position: position++, total, agent: agent ? structuredClone(agent) : null },
     }));
   });
+}
+
+export function handoffQueueItem(task: RepositoryTask, agent: ChatAgent, prompt: string, operationId: string, source: { messageId: string; mode: QueuedChatMessage["mode"]; coordinationPath?: string[] }): QueuedChatMessage {
+  const pipeline: Pipeline = { id: operationId, title: "Agent handoff", description: "", steps: [{ id: operationId, title: agent.title, agentId: agent.id, messages: [prompt] }] };
+  const [item] = pipelineQueue(pipeline, [agent], task);
+  return { ...item, id: operationId, mode: source.mode, pipeline: { ...item.pipeline!, runId: operationId, handoffFrom: source.messageId }, coordinationPath: source.coordinationPath ?? [task.id] };
 }
 
 // Only a role change needs a new thread. Keep the visible conversation intact.

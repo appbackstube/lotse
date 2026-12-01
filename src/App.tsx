@@ -35,7 +35,7 @@ import { recordUsage, type UsageItem } from "./usage";
 import { PipelineDesigner } from "./components/PipelineDesigner";
 import { getPipeline, pipelineMetadata, pipelineToolKeys } from "./pipelineControl";
 import { loadPipelineRuns, newPipelineRun, observePipelineRun, removePipelineRuns, savePipelineRun, updatePipelineMessage } from "./pipelineRuns";
-import { handoffReady, loadPipelines, pipelineChatConfig, pipelineError, pipelineQueue, pipelinesStorageKey, pipelineTurn, type Pipeline } from "./pipelines";
+import { handoffDispatchError, handoffQueueItem, loadPipelines, pipelineChatConfig, pipelineError, pipelineQueue, pipelinesStorageKey, pipelineTurn, taskHistoryWithPrompt, type Pipeline } from "./pipelines";
 import { SettingsLayout, type SettingsPage } from "./components/SettingsLayout";
 import { TaskBrowser, hideTaskBrowsers } from "./components/TaskBrowser";
 import { TaskDrawingPanel, TaskSandboxPanel } from "./components/TaskVisualPanel";
@@ -4773,6 +4773,7 @@ function App() {
     let runReady = false;
     let acceptedRequestId: string | null = null;
     let createdWorktree = false;
+    let startRequested = false;
     const runRepositoryRoot = repositoryRef.current?.rootPath;
     const onTaskEvent = (event: AgentTurnEvent) => {
       if (!runReady) earlyEvents.push(event);
@@ -4793,7 +4794,8 @@ function App() {
       if (repositoryRef.current?.rootPath !== runRepositoryRoot || !tasksRef.current.some((current) => current.id === task.id && (!schedule || !current.completed))) {
         throw new Error("Task or repository changed before the prompt could start.");
       }
-      if (queuedItem?.pipeline && !chatQueuesRef.current[taskQueueKey(root, task.id)]?.some((item) => item.id === queuedItem.id)) throw new Error("Pipeline stopped before the agent started.");
+      const pipelineQueued = () => !queuedItem?.pipeline || !!chatQueuesRef.current[taskQueueKey(root, task.id)]?.some((item) => item.id === queuedItem.id);
+      if (!pipelineQueued()) throw new Error("Pipeline stopped before the agent started.");
       const accepted = await startChatTurn({
         threadId: pipelineRequest ? pipelineRequest.threadId : task.agentThreadId,
         goalSettings: !schedule && !queuedItem?.pipeline ? normalizeChatGoal(task.chatGoal) : defaultChatGoal,
@@ -4810,6 +4812,10 @@ function App() {
         taskTitle: task.title,
         taskDescription: task.description,
         playbook: queuedItem?.playbook ?? playbook,
+        beforeStart: queuedItem?.pipeline?.handoffFrom ? () => {
+          startRequested = repositoryRef.current?.rootPath === root && pipelineQueued();
+          return startRequested;
+        } : undefined,
       }, onTaskEvent);
       createdWorktree = false;
       if (repositoryRef.current?.rootPath !== runRepositoryRoot) {
@@ -4834,7 +4840,7 @@ function App() {
         worktree,
         unreadAgentResult: false,
         attachments: queuedItem ? current.attachments : [],
-        chatMessages: [...current.chatMessages.filter((message) => !queuedItem?.pipeline || !!queuedItem.pipeline.handoffFrom || message.id !== userMessage.id).map((message) => message.plan ? { ...message, canImplementPlan: false } : message), userMessage],
+        chatMessages: taskHistoryWithPrompt(current.chatMessages, userMessage, queuedItem),
         planReady: false,
       }));
       if (!queuedItem) { setTaskDrafts((current) => ({ ...current, [task.id]: "" })); setTaskAssetSelections((current) => ({ ...current, [task.id]: [] })); }
@@ -4862,7 +4868,10 @@ function App() {
         catch (cleanupError) { errorMessage += ` The prepared worktree was kept: ${message(cleanupError)}`; }
       }
       setError(errorMessage);
-      if (queuedItem?.pipeline) updatePipelineMessage(taskQueueKey(root, task.id), queuedItem.pipeline.runId, queuedItem.id, "failed", errorMessage);
+      if (queuedItem?.pipeline) {
+        const uncertain = !!queuedItem.pipeline.handoffFrom && startRequested;
+        updatePipelineMessage(taskQueueKey(root, task.id), queuedItem.pipeline.runId, queuedItem.id, uncertain ? "running" : "failed", uncertain ? `The handoff start was not confirmed: ${errorMessage}` : errorMessage);
+      }
       if (schedule) await finishSchedule(schedule, "failed", errorMessage).catch((reason) => setError(message(reason)));
       return false;
     }
@@ -5113,7 +5122,8 @@ function App() {
     if (!modelsLoaded) return;
     const item = chatQueuesRef.current[key]?.[0];
     if (!item || !repositoryRef.current) return;
-    if (item.pipeline && loadPipelineRuns(key).some((run) => run.runId === item.pipeline!.runId && run.stopRequested)) {
+    const pipelineRun = item.pipeline && loadPipelineRuns(key).find((run) => run.runId === item.pipeline!.runId);
+    if (pipelineRun?.stopRequested) {
       // A failed queue write can leave stopped messages on disk. Never replay them.
       changeQueue(key, (items) => items.filter((entry) => entry.pipeline?.runId !== item.pipeline!.runId));
       queueMicrotask(() => queueDispatchRef.current(key));
@@ -5121,9 +5131,10 @@ function App() {
     }
     const task = tasksRef.current.find((entry) => taskQueueKey(repositoryRef.current!.rootPath, entry.id) === key);
     if (task ? !!taskRunsRef.current[task.id] || taskStartingRef.current.has(task.id) : aiChatRunningRef.current || workspaceChatFinishingRef.current || telegramSendingKeysRef.current.size > 0 || !reviewRef.current || reviewQueueKey(reviewRef.current) !== key) return;
-    if (item.pipeline?.handoffFrom && (!task || !handoffReady(task, item) || task.chatMessages.some((entry) => entry.id === item.id))) {
+    const handoffError = handoffDispatchError(task, item, pipelineRun);
+    if (handoffError) {
       setQueuePaused(key, true);
-      setError("The handoff is paused because its originating turn did not complete successfully.");
+      setError(handoffError);
       return;
     }
     if (item.telegram && (task || repositoryRef.current.rootPath !== item.telegram.repositoryRoot || !telegramRef.current.status?.enabled || telegramRef.current.status.connectionId !== item.telegram.connectionId)) return;
@@ -5158,7 +5169,7 @@ function App() {
       } else {
         if (item.pipeline) {
           const recorded = loadPipelineRuns(key).find((run) => run.runId === item.pipeline!.runId)?.messages.find((m) => m.messageId === item.id);
-          if (recorded?.status !== "failed") updatePipelineMessage(key, item.pipeline.runId, item.id, "failed", "The agent could not start. Check the task configuration and retry.");
+          if (recorded?.status !== "failed" && !(item.pipeline.handoffFrom && recorded?.status === "running")) updatePipelineMessage(key, item.pipeline.runId, item.id, "failed", "The agent could not start. Check the task configuration and retry.");
         }
         setQueuePaused(key, true);
       }
@@ -6172,15 +6183,11 @@ function App() {
         const agent = storedAgents().find((entry) => entry.id === agentId);
         if (!agent || agent.id === task.chatAgent?.id) throw new Error("Choose a different existing agent role.");
         const prompt = requiredText(args.prompt, "Prompt");
-        const pipeline: Pipeline = { id: request.operationId, title: "Agent handoff", description: "", steps: [{ id: request.operationId, title: agent.title, agentId, messages: [prompt] }] };
-        const item = pipelineQueue(pipeline, [agent], task)[0];
-        item.id = request.operationId;
-        item.pipeline = { ...item.pipeline!, runId: request.operationId, handoffFrom: activeRun.messageId };
-        item.coordinationPath = activeRun.coordinationPath ?? [task.id];
+        const item = handoffQueueItem(task, agent, prompt, request.operationId, activeRun);
         const configError = chatConfigurationError(item.model, item.effort, chatModels, modelsLoaded);
         if (configError) throw new Error(configError);
         setQueuePaused(key, true);
-        savePipelineRun(key, newPipelineRun(task.id, pipeline.id, [item]));
+        savePipelineRun(key, newPipelineRun(task.id, request.operationId, [item]));
         changeQueue(key, (items) => [...items, item]);
         try { await fileStore.flush(); } catch (error) { throw new Error(`Operation outcome uncertain: ${message(error)}`); }
         await ensureActive();
