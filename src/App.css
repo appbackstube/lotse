@@ -1069,7 +1069,6 @@ select { color-scheme: light dark; }
 }
 .ios-chat-copy-button:hover { background: var(--ios-fill); color: var(--ios-label); }
 .ios-chat-thinking { display: flex; flex-direction: column; gap: 24px; padding: 0 2px; }
-.applied-diff { margin: 0; padding: 8px 10px; background: var(--ios-elevated-background); color: var(--ios-label); font: 13px/22px var(--font-mono); white-space: pre; overflow-x: auto; tab-size: 4; }
 .applied-diff-added { background: var(--diff-added-fill); }
 .applied-diff-removed { background: var(--diff-removed-fill); }
 .codemirror-diff { background: var(--ios-grouped-background); color: var(--ios-label); }
@@ -1102,6 +1101,10 @@ select { color-scheme: light dark; }
 .codemirror-diff > .cm-editor .cm-scroller { overflow: auto; }
 .codemirror-task-diff, .codemirror-task-diff > .cm-editor { height: auto; overflow: visible; }
 .codemirror-task-diff > .cm-editor .cm-scroller { overflow: visible; }
+.applied-diff > .cm-editor { height: auto; overflow: visible; }
+.applied-diff > .cm-editor .cm-scroller { overflow-x: auto; overflow-y: hidden; }
+.applied-diff > .cm-editor .cm-scroller:focus-visible { outline: 2px solid var(--ios-tint); outline-offset: -2px; }
+.applied-diff .cm-line { min-height: 22px; line-height: 22px; }
 .codemirror-diff .cm-review-gap-line { min-height: 34px; margin: 0 4px; border-radius: 8px; background: var(--diff-gap-fill); padding-left: 12px; color: var(--ios-secondary-label); line-height: 34px; }
 .codemirror-diff .cm-review-selected-line { outline: 2px solid var(--ios-tint); outline-offset: -2px; }
 .codemirror-file-editor .cm-content { caret-color: var(--ios-label) !important; }

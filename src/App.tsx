@@ -894,8 +894,30 @@ function FileReferenceDialog({ reference, compareRef, onClose }: { reference: Fi
 }
 
 const AppliedPatch = memo(function AppliedPatch({ patch }: { patch: string }) {
-  const segments = appliedPatchSegments(patch);
-  return <pre aria-label="Applied diff" className="applied-diff">{segments.map((segment, index) => <span key={index} className={`applied-diff-${segment.kind}`}>{segment.text}</span>)}</pre>;
+  const host = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!host.current) return;
+    const decorations = new RangeSetBuilder<Decoration>();
+    let offset = 0;
+    for (const segment of appliedPatchSegments(patch)) {
+      if (segment.kind !== "context") {
+        for (const line of segment.text.match(/[^\n]*\n|[^\n]+$/g) ?? []) {
+          decorations.add(offset, offset, Decoration.line({ class: `applied-diff-${segment.kind}` }));
+          offset += line.length;
+        }
+      } else offset += segment.text.length;
+    }
+    const view = new EditorView({
+      doc: patch,
+      parent: host.current,
+      extensions: [EditorState.lineSeparator.of("\n"), EditorState.readOnly.of(true), EditorView.editable.of(false), appliedDiffTheme, EditorView.decorations.of(decorations.finish())],
+    });
+    view.scrollDOM.tabIndex = 0;
+    view.scrollDOM.setAttribute("role", "region");
+    view.scrollDOM.setAttribute("aria-label", "Applied diff");
+    return () => view.destroy();
+  }, [patch]);
+  return <div ref={host} className="applied-diff codemirror-diff" />;
 });
 
 
