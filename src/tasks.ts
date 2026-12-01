@@ -13,6 +13,17 @@ export const taskStorageKey = (rootPath: string) => `${taskStoragePrefix}${rootP
 export const customFieldsStorageKey = "chaoticreview.task-custom-fields";
 const collapsedStorageKey = "chaoticreview.collapsed-tasks";
 const locationStorageKey = "chaoticreview.task-location-default";
+export const taskCommentSortStorageKey = "chaoticreview.task-comment-sort-default";
+export type TaskCommentSort = "oldest" | "newest";
+export function loadTaskCommentSortDefault(): TaskCommentSort {
+  return fileStore.getItem(taskCommentSortStorageKey) === "newest" ? "newest" : "oldest";
+}
+export function saveTaskCommentSortDefault(order: TaskCommentSort) {
+  fileStore.setItem(taskCommentSortStorageKey, order);
+}
+export function sortTaskComments(comments: TaskComment[], order: TaskCommentSort): TaskComment[] {
+  return [...comments].sort((first, second) => order === "oldest" ? first.createdAt - second.createdAt : second.createdAt - first.createdAt);
+}
 const openNewTaskInDrawerStorageKey = "chaoticreview.open-new-task-in-drawer";
 const closeKanbanModalOnOutsideClickStorageKey = "chaoticreview.close-kanban-modal-on-outside-click";
 const taskViewStorageKey = "chaoticreview.task-view";
