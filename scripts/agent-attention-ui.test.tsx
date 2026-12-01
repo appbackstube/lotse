@@ -166,9 +166,35 @@ try {
     check(control.contains(document.elementFromPoint(bounds.left + bounds.width / 2, bounds.top + bounds.height / 2)), `${label} is not clickable at its visible position`);
   }
   check(questionScroll.scrollHeight > questionScroll.clientHeight, "Long questions must scroll independently");
-  questionScroll.scrollTop = questionScroll.scrollHeight;
-  check(questionScroll.getBoundingClientRect().bottom >= button("Continue").getBoundingClientRect().bottom, "Question actions are not reachable");
+  const revealQuestionControl = (control: HTMLElement, label: string) => {
+    check(control, `Missing ${label}`);
+    const viewport = questionScroll.getBoundingClientRect();
+    const before = control.getBoundingClientRect();
+    questionScroll.scrollTop += before.top + before.height / 2 - (viewport.top + questionScroll.clientHeight / 2);
+    const bounds = control.getBoundingClientRect();
+    check(bounds.top >= viewport.top && bounds.bottom <= viewport.top + questionScroll.clientHeight, `${label} is clipped`);
+    check(control.contains(document.elementFromPoint(bounds.left + bounds.width / 2, bounds.top + bounds.height / 2)), `${label} is not reachable`);
+  };
+  const option = questionForm.querySelector<HTMLInputElement>('input[type="radio"]')!;
+  revealQuestionControl(option, "Answer option");
+  await click(option);
+  check(option.checked, "The answer option was not selected");
+  const other = questionForm.querySelector<HTMLInputElement>('input[placeholder="Other"]')!;
+  revealQuestionControl(other, "Other answer");
+  const answer = "Release after the checks";
+  await act(async () => {
+    other.focus();
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(other, answer);
+    other.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  const continueButton = questionForm.querySelector<HTMLButtonElement>('button[type="submit"]')!;
+  revealQuestionControl(continueButton, "Continue");
+  check(!continueButton.disabled, "Continue is disabled after entering an answer");
   if (new URLSearchParams(location.search).has("review-evidence")) await new Promise(() => {});
+  const responseCount = responses.length;
+  await click(continueButton);
+  check(responses.length === responseCount + 1 && responses.at(-1)?.requestId === 101 && responses.at(-1)?.answers.choice[0] === answer, "The constrained question did not submit the typed answer");
+  check(!questionForm.isConnected, "The answered question is still open");
   for (let index = 0; index < 5; index++) await click(button("Delete queued message"));
   panel.style.maxHeight = '';
   await question(1, 101, "Can I release?");
@@ -201,7 +227,7 @@ try {
   failAnswer = true; await click(button("Continue")); await expand(); count(2);
   check(document.querySelector('[role="dialog"]')?.textContent?.includes("Can I release?"), "Failed answer removed the inline request");
   await click(button("Minimize agent requests")); failAnswer = false; await click(button("Continue"));
-  check(responses[0]?.requestId === 101 && responses[0]?.answers.choice[0] === "Yes", "Answer was routed to the wrong agent");
+  check(responses.at(-1)?.requestId === 101 && responses.at(-1)?.answers.choice[0] === "Yes", "Answer was routed to the wrong agent");
   await expand(); count(2);
   await approval(1, 105, "Connect release service"); count(2);
   check(document.querySelector('[role="dialog"]')?.textContent?.includes("Connect release service"), "The visible approval was not shown inline");
