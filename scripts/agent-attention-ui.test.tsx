@@ -156,6 +156,15 @@ try {
   checkQuestionLayout();
   const queue = panel.querySelector<HTMLElement>('[aria-label="Queued messages"]')!;
   check(queue && queue.children.length === 5, "Expected queued messages");
+  check(queue.clientHeight > 0 && queue.scrollHeight > queue.clientHeight, `Queue must remain visible and scroll independently: ${queue.clientHeight}/${queue.scrollHeight}`);
+  await edit(panel.querySelector<HTMLTextAreaElement>('[aria-label="Review Agent message"]')!, "Next message");
+  for (const label of ["Queue Review Agent message", "Stop Review Agent response"]) {
+    const control = button(label);
+    const bounds = control.getBoundingClientRect();
+    const composerBounds = control.closest('.ios-chat-composer-wrap')!.getBoundingClientRect();
+    check(bounds.top >= composerBounds.top && bounds.bottom <= composerBounds.bottom, `${label} is clipped`);
+    check(control.contains(document.elementFromPoint(bounds.left + bounds.width / 2, bounds.top + bounds.height / 2)), `${label} is not clickable at its visible position`);
+  }
   check(questionScroll.scrollHeight > questionScroll.clientHeight, "Long questions must scroll independently");
   questionScroll.scrollTop = questionScroll.scrollHeight;
   check(questionScroll.getBoundingClientRect().bottom >= button("Continue").getBoundingClientRect().bottom, "Question actions are not reachable");
