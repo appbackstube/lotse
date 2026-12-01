@@ -999,6 +999,16 @@ select { color-scheme: light dark; }
 .task-changes-file-toggle:hover { background: var(--ios-fill); }
 .task-changes-file-toggle[aria-expanded="true"] { background: var(--ios-fill); }
 .task-changes-status { flex-shrink: 0; color: var(--ios-secondary-label); font-size: 10px; }
+.task-change-groups { display: grid; gap: 20px; padding: 16px 16px 24px; }
+.task-change-comparison { color: var(--ios-secondary-label); font-size: 11px; line-height: 1.5; }
+.task-change-group { overflow: hidden; border: 1px solid var(--ios-separator); border-radius: 9px; }
+.task-change-group-header { padding: 14px 16px; border-bottom: 1px solid var(--ios-separator); background: var(--ios-fill); font-size: 12px; }
+.task-change-group-header > span { display: block; margin-top: 5px; }
+.task-change-group-header span { color: var(--ios-secondary-label); font-size: 11px; }
+.task-change-group-header > div { display: flex; flex-wrap: wrap; align-items: baseline; gap: 8px; }
+.task-change-push { margin-left: auto; }
+.task-change-group .task-changes-file:last-child { border-bottom: 0; }
+.task-changes-diff-basis { padding: 10px 16px; color: var(--ios-secondary-label); font-size: 11px; }
 
 .ios-chat-header { background: var(--ios-grouped-background); border-color: var(--ios-separator) !important; }
 .ios-chat-scroll { overflow-anchor: none; padding: 20px 16px 16px; }

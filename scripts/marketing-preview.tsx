@@ -69,7 +69,7 @@ mockIPC(async (command, args: any) => {
   if (command === "compare_working_copy") return comparison;
   if (command === "load_review") return { repoPath: repo.rootPath, ...comparison, approvedFiles: [], approvedFileSnapshots: {}, approvedSnapshotId: "sample", chatMessages: messages, agentThreadId: null, comments: [] };
   if (command === "list_branch_refs") return { refs: ["main", "feature/settings"], remoteRefs: ["origin/main"], defaultBase: "main", pullCount: 0, pushCount: 0 };
-  if (command === "load_task_changes") return { comparison: { ...comparison, baseRef: "main" }, pendingSnapshotId: "sample", pendingFiles: true, committedChanges: true, headOid: oid, squashMessage: "Add settings page" };
+  if (command === "load_task_changes") return { comparison: { ...comparison, baseRef: "main" }, stagedFiles: [], unstagedFiles: comparison.files, commits: [], upstream: null, pendingSnapshotId: "sample", pendingFiles: true, committedChanges: true, headOid: oid, squashMessage: "Add settings page" };
   if (command === "load_task_file_diff" || command === "load_working_file_diff") return diff(args.path);
   if (command === "task_git_status") return { repository: { ...repo, currentBranch: "feature/settings" }, upstream: null, pullCount: 0, pushCount: 0, dirty: true };
   if (command === "task_sandbox_supported" || command === "task_browser_supported") return true;
