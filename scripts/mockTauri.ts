@@ -11,6 +11,13 @@ export function mockIPC(callback: Parameters<typeof tauriMockIPC>[0], options?: 
   tauriMockIPC((command, payload) => {
     if (command === "telegram_connection" && !options?.telegram) return null;
     if (command === "append_usage_event") { usageEvents.push(payload?.event as UsageEvent); return; }
+    if (command === "load_workspace_task_changes") {
+      return Promise.resolve(callback("compare_working_copy", {})).then((comparison) => ({
+        comparison, stagedFiles: [], unstagedFiles: comparison.files, commits: [], upstream: null,
+        pendingSnapshotId: comparison.snapshotId, pendingFiles: comparison.files.length > 0,
+        committedChanges: false, headOid: comparison.baseOid, squashMessage: "",
+      }));
+    }
     if (!requestCommands.has(command)) return callback(command, payload);
     if (!payload || !("input" in payload) || !payload.input || typeof payload.input !== "object") {
       throw new Error(`${command} requires an input object`);

@@ -108,7 +108,7 @@ mockIPC(async (command, args: any) => {
   if (command === "start_terminal") { startedTerminals.push(args); return; }
   if (command === "stop_terminal") { stoppedTerminals.push(args.sessionId); return; }
   if (command === "resize_terminal" || command === "write_terminal") return;
-  if (command === "load_task_changes") { changeReads++; return { comparison, pendingSnapshotId: "snapshot", pendingFiles: true, committedChanges: true, headOid: comparison.baseOid, squashMessage: "Squash task" }; }
+  if (command === "load_task_changes") { changeReads++; return { comparison, stagedFiles: [], unstagedFiles: comparison.files, commits: [], upstream: null, pendingSnapshotId: "snapshot", pendingFiles: true, committedChanges: true, headOid: comparison.baseOid, squashMessage: "Squash task" }; }
   if (command === "list_merge_targets") return [["main", comparison.baseOid]];
   if (command === "merge_task_worktree") { merges.push(args); return "b".repeat(40); }
   if (command === "task_git_status") return { repository: { ...repo, currentBranch: "feature/monthly-report" }, upstream: "origin/feature/monthly-report", pullCount: 0, pushCount: 0, dirty: true };

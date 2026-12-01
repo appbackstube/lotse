@@ -40,7 +40,7 @@ mockIPC(async (command, args: any) => {
   if (command === "agent_models") return [{ model: "gpt-5.6-terra", displayName: "Default" }];
   if (["scheduler_list", "list_memory", "load_mcp_servers"].includes(command)) return [];
   if (command === "task_git_status") return { repository: { ...repo, currentBranch: "feature/manual-name" }, upstream: null, pullCount: 0, pushCount: 0, dirty: false };
-  if (command === "load_task_changes") return { comparison, pendingSnapshotId: "snapshot", pendingFiles: false, committedChanges: false, headOid: comparison.baseOid, squashMessage: "" };
+  if (command === "load_task_changes") return { comparison, stagedFiles: [], unstagedFiles: [], commits: [], upstream: null, pendingSnapshotId: "snapshot", pendingFiles: false, committedChanges: false, headOid: comparison.baseOid, squashMessage: "" };
   if (command === "prepare_task_worktree") { preparations.push(args); return { branch: args.startPoint.kind === "existing" ? args.startPoint.branch.replace(/^origin\//, "") : args.newBranchName, baseOid: comparison.baseOid, baseBranch: "main", created: true }; }
   if (command === "ai_chat_send") return { requestId: "branch-run", threadId: "branch-thread", turnId: "branch-turn" };
   if (["save_review", "set_mcp_context"].includes(command)) return;

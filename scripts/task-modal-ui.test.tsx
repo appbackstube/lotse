@@ -82,8 +82,8 @@ mockIPC(async (command, args: any) => {
   if (command === "scheduler_list" || command === "list_memory") return [];
   if (command === "agent_models") return [{ model: "gpt-5.6-terra", displayName: "Original" }, { model: "synthetic-default", displayName: "Default" }, { model: "synthetic-plan", displayName: "Plan" }];
   if (command === "ai_chat_send") { agentSend = args; return { requestId: "plan-check", threadId: "plan-thread", turnId: "plan-turn" }; }
-  if (command === "load_task_changes") { changeReads.push(args); return { comparison: { ...taskComparison, baseRef: effectiveBaseRef ?? args.baseRef ?? "main" }, pendingSnapshotId: "snapshot", pendingFiles: true, committedChanges: true, headOid: comparison.baseOid, squashMessage: "Squash task" }; }
-  if (command === "load_task_file_diff") { diffReads.push(args); return { path: args.path, oldPath: null, hunks: [{ header: "@@ -1 +1 @@", rows: [{ kind: "changed", old: { lineNumber: 1, text: "before" }, new: { lineNumber: 1, text: "after" } }] }] }; }
+  if (command === "load_task_changes") { changeReads.push(args); return { comparison: { ...taskComparison, baseRef: effectiveBaseRef ?? args.baseRef ?? "main" }, stagedFiles: [taskComparison.files[0]], unstagedFiles: taskComparison.files, commits: [{ oid: "b".repeat(40), parentOid: comparison.baseOid, subject: "Improve report", pushStatus: false, files: [taskComparison.files[0]] }], upstream: "origin/feature", pendingSnapshotId: "snapshot", pendingFiles: true, committedChanges: true, headOid: comparison.baseOid, squashMessage: "Squash task" }; }
+  if (command === "load_task_section_diff") { diffReads.push(args.input); return { path: args.input.path, oldPath: null, hunks: [{ header: "@@ -1 +1 @@", rows: [{ kind: "changed", old: { lineNumber: 1, text: "before" }, new: { lineNumber: 1, text: "after" } }] }] }; }
   if (command === "list_merge_targets") return mergeTargets;
   if (command === "merge_task_worktree") { merges.push(args); return "b".repeat(40); }
   if (command === "task_git_status") return { repository: { ...repo, currentBranch: fixtureBranch }, upstream: `origin/${fixtureBranch}`, pullCount: 0, pushCount: 0, dirty: false };
@@ -161,10 +161,17 @@ async function checkChanges() {
     await click(button("Cancel"));
   };
   check(changesPanel().querySelector('.task-changes-branches')?.textContent?.includes("main"), "The current comparison base must be visible");
-  check(changesPanel().querySelector('.task-changes-summary')?.textContent?.includes("2 changed files"), "Changed file count is missing");
-  check(changesPanel().querySelector('.task-changes-summary .ios-tree-additions')?.textContent === "+10", "Summary must total only numeric additions");
+  check(changesPanel().querySelectorAll('.task-change-group').length === 2, "Uncommitted and commit changes must be separated");
+  check(changesPanel().textContent?.includes("Not on upstream"), "Commit status must use the upstream reference");
   await click(fileToggle());
   check(fileToggle().getAttribute("aria-expanded") === "true" && changesPanel().querySelector('.codemirror-task-diff'), "Changed files must expand into their diff");
+  check(changesPanel().textContent?.includes("Index → Working tree"), "Unstaged diff must show its comparison basis");
+  const staged = [...changesPanel().querySelectorAll<HTMLButtonElement>('.task-changes-file-toggle')].find((item) => item.textContent?.includes("Staged"))!;
+  await click(staged);
+  check(changesPanel().textContent?.includes("HEAD → Index"), "Staged diff must show its comparison basis");
+  const committed = changesPanel().querySelectorAll('.task-change-group')[1].querySelector<HTMLButtonElement>('.task-changes-file-toggle')!;
+  await click(committed);
+  check(changesPanel().textContent?.includes("Parent → bbbbbbb"), "Commit diff must show its parent basis");
   mergeTargets = [["develop", comparison.baseOid], ["main", comparison.baseOid]];
   effectiveBaseRef = "central/main";
   await waitFor(() => changesPanel().querySelector('[aria-label="Comparison base branch"] [data-slot="select-value"]')?.textContent === "central/main", "Polling must show the effective tracking ref for the task's default base");
@@ -175,16 +182,15 @@ async function checkChanges() {
   await click(fileToggle());
   check(diffReads.at(-1)?.baseRef === "develop", "File diffs must use the selected live base");
   effectiveBaseRef = "origin/develop";
-  taskComparison = { ...taskComparison, baseOid: "b".repeat(40), snapshotId: "updated-base", files: [{ ...taskComparison.files[0], additions: 4 }] };
+  const previousDiffReads = diffReads.length;
+  taskComparison = { ...taskComparison, baseOid: "b".repeat(40), snapshotId: "updated-base", files: [{ ...taskComparison.files[0], additions: 4, snapshotId: "updated-file" }] };
   await act(async () => { await new Promise((resolve) => setTimeout(resolve, 2700)); });
-  check(changesPanel().querySelector('.task-changes-summary')?.textContent?.includes("1 changed file") && fileToggle().getAttribute("aria-expanded") === "false", "Polling must refresh changed files and invalidate diffs after the base moves");
-  check(changesPanel().querySelector('.task-changes-summary .ios-tree-additions')?.textContent === "+4", "Polling must refresh line totals");
+  check(fileToggle().getAttribute("aria-expanded") === "true", "Polling must preserve open files and refresh changed diffs");
+  check(fileToggle().textContent?.includes("+4"), "Polling must refresh line totals");
   check(changesPanel().querySelector('[aria-label="Comparison base branch"] [data-slot="select-value"]')?.textContent === "origin/develop", "The header must show the effective fetched base after an external merge");
   check(changesPanel().querySelector('[aria-label="Comparison base branch"]')?.getAttribute("title") === "develop is behind; comparing with origin/develop." && !changesPanel().querySelector('.task-changes-hint'), "Explain the fetched base in the branch tooltip without adding a header row");
   check(changeReads.at(-1)?.baseRef === "develop", "Polling must keep the user's selected base so local refs are reevaluated");
-  const previousDiffReads = diffReads.length;
-  await click(fileToggle());
-  check(diffReads.length === previousDiffReads + 1 && diffReads.at(-1)?.snapshotId === "updated-base" && diffReads.at(-1)?.baseRef === "develop", "Reopening a file must load a fresh diff with the new snapshot and selected base");
+  check(diffReads.length === previousDiffReads + 1 && diffReads.at(-1)?.snapshotId === taskComparison.files[0].snapshotId && diffReads.at(-1)?.baseRef === "develop", "An open file must load a fresh diff with the new snapshot and selected base");
 
   effectiveBaseRef = "central/main";
   await chooseBase("main");
@@ -455,6 +461,23 @@ try {
       check(chatScroll.scrollHeight === chatHeight && Math.abs(chatScroll.scrollTop - chatTop) < 1, "Background App updates must preserve chat height and scroll position");
     }
     document.getElementById("result")!.textContent = "PASS: Task chat preserves code editors, content height and manual scroll position across background App updates.";
+  } else if (new URLSearchParams(location.search).has("changes-evidence")) {
+    await click(button("Tasks"));
+    await click(document.querySelector<HTMLElement>(`[aria-label="Drag ${task.title}"]`)!);
+    await click(tab("Changes"));
+    const groups = changesPanel().querySelectorAll('.task-change-group');
+    check(groups.length === 2 && changesPanel().textContent?.includes("Not on upstream"), "Sections and upstream status must be visible");
+    const toggles = groups[0].querySelectorAll<HTMLButtonElement>('.task-changes-file-toggle');
+    await click(toggles[0]);
+    await click([...toggles].find((item) => item.textContent?.includes("Staged"))!);
+    await click(groups[1].querySelector<HTMLButtonElement>('.task-changes-file-toggle')!);
+    check(["Index → Working tree", "HEAD → Index", "Parent → bbbbbbb"].every((basis) => changesPanel().textContent?.includes(basis)), "Each diff must show its comparison basis");
+    check(diffReads.map((entry) => entry.kind).join(",") === "unstaged,staged,commit", "Each section must request its own diff");
+    taskComparison = { ...taskComparison, files: [{ ...taskComparison.files[0], additions: 12, snapshotId: "report-refreshed" }, ...taskComparison.files.slice(1)] };
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 2700)); });
+    check(toggles[0].getAttribute("aria-expanded") === "true" && toggles[0].textContent?.includes("+12"), "Polling must keep the updated file open");
+    check(diffReads.some((entry) => entry.kind === "unstaged" && entry.snapshotId === "report-refreshed"), "Polling must reload the updated open diff");
+    document.getElementById("result")!.textContent = "PASS: Diff bases and upstream status are visible; an updated diff stays open.";
   } else if (new URLSearchParams(location.search).has("changes")) {
     await click(button("Tasks"));
     await click(document.querySelector<HTMLElement>(`[aria-label="Drag ${task.title}"]`)!);

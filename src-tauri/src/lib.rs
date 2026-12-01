@@ -1595,7 +1595,9 @@ fn read_untracked_file(root: &Path, path: &str) -> Result<Option<Vec<u8>>, Strin
     Ok(Some(bytes))
 }
 
-fn open_untracked_snapshot(root: &Path, path: &str) -> Result<Option<(Box<dyn Read>, bool)>, String> {
+type UntrackedSnapshot = (Box<dyn Read>, bool);
+
+fn open_untracked_snapshot(root: &Path, path: &str) -> Result<Option<UntrackedSnapshot>, String> {
     let target = root.join(path);
     let metadata = match fs::symlink_metadata(&target) {
         Ok(metadata) => metadata,
@@ -2241,7 +2243,10 @@ fn read_snapshot_chunks(reader: &mut impl Read, mut consume: impl FnMut(&[u8])) 
     }
 }
 fn git_diff_snapshot_hash(root: &Path, base_oid: &str) -> Result<u64, String> {
-    let mut child = Command::new("git").arg("-C").arg(root).args(["diff", "--binary", base_oid])
+    git_diff_args_snapshot_hash(root, &["diff", "--binary", base_oid])
+}
+fn git_diff_args_snapshot_hash(root: &Path, arguments: &[&str]) -> Result<u64, String> {
+    let mut child = Command::new("git").arg("-C").arg(root).args(arguments)
         .env("LC_ALL", "C").stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()
         .map_err(|error| format!("Could not start Git: {error}"))?;
     let mut stdout = child.stdout.take().unwrap();
@@ -2418,11 +2423,104 @@ fn task_start_point(repository: &Path, start_point: &TaskStartPoint, auto_sync: 
 #[serde(rename_all = "camelCase")]
 struct TaskChanges {
     comparison: Comparison,
+    staged_files: Vec<ChangedFile>,
+    unstaged_files: Vec<ChangedFile>,
+    commits: Vec<TaskChangeCommit>,
+    upstream: Option<String>,
     pending_snapshot_id: String,
     pending_files: bool,
     committed_changes: bool,
     head_oid: String,
     squash_message: String,
+}
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct TaskChangeCommit {
+    oid: String,
+    parent_oid: String,
+    subject: String,
+    push_status: Option<bool>,
+    files: Vec<ChangedFile>,
+}
+
+fn task_change_commits(root: &Path, base: &str, head: &str) -> Result<(Vec<TaskChangeCommit>, Option<String>), String> {
+    let upstream_ref = git_text(root, &["rev-parse", "--symbolic-full-name", "@{upstream}"]).ok()
+        .filter(|reference| reference.starts_with("refs/remotes/"));
+    let upstream_ref = upstream_ref.and_then(|reference| resolve_ref(root, &reference).ok().map(|oid| (reference, oid)));
+    type CommitCache = HashMap<(PathBuf, String, String, Option<(String, String)>), Vec<TaskChangeCommit>>;
+    static CACHE: OnceLock<Mutex<CommitCache>> = OnceLock::new();
+    let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    let key = (root.to_owned(), base.to_owned(), head.to_owned(), upstream_ref.clone());
+    if let Some(commits) = cache.lock().ok().and_then(|cache| cache.get(&key).cloned()) {
+        return Ok((commits, upstream_ref.map(|(reference, _)| reference.trim_start_matches("refs/remotes/").to_owned())));
+    }
+    let unpushed = upstream_ref.as_ref().and_then(|(_, upstream)| {
+        git_text(root, &["rev-list", head, "--not", upstream]).ok()
+            .map(|output| output.lines().map(str::to_owned).collect::<HashSet<_>>())
+    });
+    let excluded = format!("^{base}");
+    let history = git_text(root, &["rev-list", "--topo-order", "--parents", head, &excluded])?;
+    let mut commits = Vec::new();
+    for line in history.lines() {
+        let mut ids = line.split_whitespace();
+        let Some(oid) = ids.next() else { continue; };
+        let Some(parent) = ids.next() else { continue; };
+        let names = run_git(root, &["diff", "--name-status", "-z", "--find-renames", parent, oid, "--"])?;
+        let numbers = run_git(root, &["diff", "--numstat", "-z", "--find-renames", parent, oid, "--"])?;
+        let mut files = parse_name_status(&names);
+        for (file, (additions, deletions)) in files.iter_mut().zip(parse_numstat(&numbers)) {
+            file.binary = additions.is_none() || deletions.is_none();
+            file.additions = additions;
+            file.deletions = deletions;
+        }
+        commits.push(TaskChangeCommit {
+            oid: oid.to_owned(),
+            parent_oid: parent.to_owned(),
+            subject: git_text(root, &["log", "-1", "--format=%s", oid])?,
+            push_status: unpushed.as_ref().map(|commits| !commits.contains(oid)),
+            files,
+        });
+    }
+    if unpushed.is_some() || upstream_ref.is_none() {
+        if let Ok(mut cache) = cache.lock() {
+            if cache.len() >= 16 { cache.clear(); }
+            cache.insert(key, commits.clone());
+        }
+    }
+    Ok((commits, upstream_ref.filter(|_| unpushed.is_some()).map(|(reference, _)| reference.trim_start_matches("refs/remotes/").to_owned())))
+}
+
+fn task_pending_files(root: &Path, comparison: &Comparison) -> Result<(Vec<ChangedFile>, Vec<ChangedFile>), String> {
+    let read_diff = |staged: bool| -> Result<Vec<ChangedFile>, String> {
+        let mut names = vec!["diff", "--name-status", "-z", "--find-renames"];
+        let mut numbers = vec!["diff", "--numstat", "-z", "--find-renames"];
+        if staged { names.push("--cached"); numbers.push("--cached"); }
+        names.push("--");
+        numbers.push("--");
+        let mut files = parse_name_status(&run_git(root, &names)?);
+        for (file, (additions, deletions)) in files.iter_mut().zip(parse_numstat(&run_git(root, &numbers)?)) {
+            file.binary = additions.is_none() || deletions.is_none();
+            file.additions = additions;
+            file.deletions = deletions;
+        }
+        Ok(files)
+    };
+    let mut staged = read_diff(true)?;
+    let mut unstaged = read_diff(false)?;
+    let staged_hash = git_diff_args_snapshot_hash(root, &["diff", "--binary", "--cached", "--"])?;
+    let unstaged_hash = git_diff_args_snapshot_hash(root, &["diff", "--binary", "--"])?;
+    for file in &mut staged { file.snapshot_id = format!("{staged_hash:016x}"); }
+    for file in &mut unstaged { file.snapshot_id = format!("{unstaged_hash:016x}"); }
+    let untracked = run_git(root, &["ls-files", "--others", "--exclude-standard", "-z"])?;
+    for path in untracked.split(|byte| *byte == 0).filter(|path| !path.is_empty()) {
+        let path = String::from_utf8_lossy(path);
+        if let Some(file) = comparison.files.iter().rev().find(|file| file.path == path && file.status == FileStatus::Added) {
+            unstaged.push(file.clone());
+        }
+    }
+    unstaged.sort_by(|left, right| left.path.cmp(&right.path));
+    Ok((staged, unstaged))
 }
 
 #[tauri::command]
@@ -2599,13 +2697,37 @@ fn task_changes_at(root: &Path, base_oid: &str, base_branch: Option<&str>) -> Re
     let head_oid = git_text(root, &["rev-parse", "HEAD^{commit}"])?;
     let (mut comparison, pending) = compare_working_repository_snapshots(root, &comparison_base, Some(&head_oid))?;
     comparison.base_ref = comparison_ref;
+    let (staged_files, unstaged_files) = task_pending_files(root, &comparison)?;
+    let (commits, upstream) = task_change_commits(root, &comparison_base, &head_oid)?;
     Ok(TaskChanges {
         comparison,
+        staged_files,
+        unstaged_files,
+        commits,
+        upstream,
         pending_snapshot_id: pending.unwrap(),
         pending_files: !run_git(root, &["status", "--porcelain=v1", "-z"])?.is_empty(),
         committed_changes: !run_git(root, &["diff", "--name-only", "-z", &comparison_base, "HEAD"])?.is_empty(),
         head_oid: git_text(root, &["rev-parse", "HEAD^{commit}"])?,
         squash_message: format!("Squash task: {}", git_text(root, &["log", "-1", "--format=%s", "HEAD"])?),
+    })
+}
+
+#[tauri::command]
+async fn load_workspace_task_changes(window: WebviewWindow, state: State<'_, AppState>) -> Result<TaskChanges, String> {
+    let root = repository_path(&state, &window)?;
+    run_blocking(move || workspace_task_changes(&root)).await
+}
+
+fn workspace_task_changes(root: &Path) -> Result<TaskChanges, String> {
+    let comparison = compare_working_repository(root)?;
+    let (staged_files, unstaged_files) = task_pending_files(root, &comparison)?;
+    Ok(TaskChanges {
+        head_oid: comparison.base_oid.clone(),
+        pending_snapshot_id: comparison.snapshot_id.clone(),
+        pending_files: !staged_files.is_empty() || !unstaged_files.is_empty(),
+        comparison, staged_files, unstaged_files, commits: Vec::new(), upstream: None,
+        committed_changes: false, squash_message: String::new(),
     })
 }
 
@@ -2631,6 +2753,80 @@ struct TaskFileDiffRequest {
     snapshot_id: String,
     path: String,
     old_path: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct TaskSectionDiffRequest {
+    task_id: String,
+    base_oid: Option<String>,
+    base_ref: Option<String>,
+    kind: String,
+    commit_oid: Option<String>,
+    snapshot_id: String,
+    path: String,
+    old_path: Option<String>,
+}
+
+fn task_section_diff(root: &Path, changes: &TaskChanges, input: &TaskSectionDiffRequest) -> Result<FileDiff, String> {
+    if input.kind == "commit" {
+        let commit = changes.commits.iter().find(|commit| Some(&commit.oid) == input.commit_oid.as_ref())
+            .ok_or("Commit is no longer in this comparison.")?;
+        if !commit.files.iter().any(|file| file.path == input.path && file.old_path == input.old_path) {
+            return Err("File is no longer in this commit.".to_owned());
+        }
+        return commit_file_diff(root, &commit.parent_oid, &commit.oid, input.old_path.clone(), input.path.clone(), false);
+    }
+    let files = match input.kind.as_str() {
+        "staged" => &changes.staged_files,
+        "unstaged" => &changes.unstaged_files,
+        _ => return Err("Invalid change section.".to_owned()),
+    };
+    if !files.iter().any(|file| file.path == input.path && file.old_path == input.old_path && file.snapshot_id == input.snapshot_id) {
+        return Err("Task changes changed. Refresh before opening this file.".to_owned());
+    }
+    if input.kind == "unstaged" && git_text(root, &["--literal-pathspecs", "ls-files", "--error-unmatch", "--", &input.path]).is_err() {
+        return untracked_file_diff(root, &input.path);
+    }
+    let mut arguments = vec!["--literal-pathspecs", "diff", "--no-color", "--no-ext-diff", "--find-renames", "--unified=1"];
+    if input.kind == "staged" { arguments.push("--cached"); }
+    arguments.push("--");
+    if let Some(previous) = input.old_path.as_deref() { arguments.push(previous); }
+    arguments.push(&input.path);
+    let output = run_git(root, &arguments)?;
+    Ok(FileDiff { old_path: input.old_path.clone(), path: input.path.clone(), hunks: parse_diff(&String::from_utf8_lossy(&output)) })
+}
+
+#[tauri::command]
+async fn load_task_section_diff(
+    input: TaskSectionDiffRequest, app: AppHandle, window: WebviewWindow, state: State<'_, AppState>,
+) -> Result<FileDiff, String> {
+    let repository = repository_path(&state, &window)?;
+    run_blocking(move || {
+        let worktree = input.base_oid.as_ref().map(|base_oid| {
+            let (root, info) = task_worktree_info(&app, &repository, &input.task_id)?;
+            if &info.base_oid != base_oid { return Err("Task base commit changed. Reload this task.".to_owned()); }
+            Ok((root, info))
+        }).transpose()?;
+        let root = worktree.as_ref().map_or(repository.as_path(), |(root, _)| root.as_path());
+        let read_changes = || match &worktree {
+            Some((_, info)) => {
+                let branch = input.base_ref.as_deref().or_else(|| info.base_branch.as_deref().filter(|branch| *branch != info.branch));
+                task_changes_at(root, &info.base_oid, branch)
+            }
+            None => workspace_task_changes(root),
+        };
+        let changes = read_changes()?;
+        let diff = task_section_diff(root, &changes, &input)?;
+        if input.kind != "commit" {
+            let current = read_changes()?;
+            let files = if input.kind == "staged" { &current.staged_files } else { &current.unstaged_files };
+            if !files.iter().any(|file| file.path == input.path && file.old_path == input.old_path && file.snapshot_id == input.snapshot_id) {
+                return Err("Task changes changed. Refresh before opening this file.".to_owned());
+            }
+        }
+        Ok(diff)
+    }).await
 }
 
 #[tauri::command]
@@ -6822,7 +7018,9 @@ pub fn run() {
             delete_task_worktree,
             list_orphaned_task_worktrees,
             load_task_changes,
+            load_workspace_task_changes,
             load_task_file_diff,
+            load_task_section_diff,
             commit_task_changes,
             merge_task_worktree,
             push_merged_task_branch,
@@ -8711,6 +8909,117 @@ mod tests {
         assert!(markdown.contains("Please test this."));
         assert!(markdown.contains("#### Reply"));
         assert!(markdown.contains("I added a test."));
+    }
+
+    #[test]
+    fn task_change_commits_only_classify_against_remote_tracking_refs() {
+        let root = std::env::temp_dir().join(format!("lotse-commit-status-{}", SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos()));
+        fs::create_dir_all(&root).unwrap();
+        run_git(&root, &["init", "-q", "-b", "feature"]).unwrap();
+        run_git(&root, &["config", "user.email", "test@example.com"]).unwrap();
+        run_git(&root, &["config", "user.name", "Test"]).unwrap();
+        fs::write(root.join("file.txt"), "base\n").unwrap();
+        run_git(&root, &["add", "."]).unwrap();
+        run_git(&root, &["commit", "-qm", "base"]).unwrap();
+        let base = git_text(&root, &["rev-parse", "HEAD"]).unwrap();
+        fs::write(root.join("file.txt"), "feature\n").unwrap();
+        run_git(&root, &["commit", "-qam", "change file"]).unwrap();
+        let head = git_text(&root, &["rev-parse", "HEAD"]).unwrap();
+        let (commits, upstream) = task_change_commits(&root, &base, &head).unwrap();
+        assert!(upstream.is_none());
+        assert_eq!(commits[0].push_status, None);
+        assert_eq!(commits[0].files[0].path, "file.txt");
+        run_git(&root, &["remote", "add", "origin", "https://example.invalid/repository.git"]).unwrap();
+        run_git(&root, &["config", "branch.feature.remote", "origin"]).unwrap();
+        run_git(&root, &["config", "branch.feature.merge", "refs/heads/feature"]).unwrap();
+        run_git(&root, &["update-ref", "refs/remotes/origin/feature", &base]).unwrap();
+        let (commits, upstream) = task_change_commits(&root, &base, &head).unwrap();
+        assert_eq!(upstream.as_deref(), Some("origin/feature"));
+        assert_eq!(commits[0].push_status, Some(false));
+        run_git(&root, &["update-ref", "refs/remotes/origin/feature", &head]).unwrap();
+        assert_eq!(task_change_commits(&root, &base, &head).unwrap().0[0].push_status, Some(true));
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn task_pending_files_distinguish_index_and_working_tree() {
+        let root = std::env::temp_dir().join(format!("lotse-pending-states-{}", SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos()));
+        fs::create_dir_all(&root).unwrap();
+        run_git(&root, &["init", "-q"]).unwrap();
+        run_git(&root, &["config", "user.email", "test@example.com"]).unwrap();
+        run_git(&root, &["config", "user.name", "Test"]).unwrap();
+        fs::write(root.join("shared.txt"), "base\n").unwrap();
+        run_git(&root, &["add", "."]).unwrap();
+        run_git(&root, &["commit", "-qm", "base"]).unwrap();
+        let base = git_text(&root, &["rev-parse", "HEAD"]).unwrap();
+        fs::write(root.join("shared.txt"), "staged\n").unwrap();
+        run_git(&root, &["add", "shared.txt"]).unwrap();
+        fs::write(root.join("shared.txt"), "unstaged\n").unwrap();
+        fs::write(root.join("new.txt"), "new\n").unwrap();
+
+        let changes = task_changes_at(&root, &base, None).unwrap();
+        assert_eq!(changes.staged_files.iter().map(|file| file.path.as_str()).collect::<Vec<_>>(), ["shared.txt"]);
+        assert_eq!(changes.unstaged_files.iter().map(|file| file.path.as_str()).collect::<Vec<_>>(), ["new.txt", "shared.txt"]);
+        assert_eq!(changes.unstaged_files[0].status, FileStatus::Added);
+        assert_eq!(changes.unstaged_files[0].additions, Some(1));
+        let request = |kind: &str, file: &ChangedFile| TaskSectionDiffRequest {
+            task_id: "task".to_owned(), base_oid: Some(base.clone()), base_ref: None,
+            kind: kind.to_owned(), commit_oid: None, snapshot_id: file.snapshot_id.clone(),
+            path: file.path.clone(), old_path: file.old_path.clone(),
+        };
+        let staged = task_section_diff(&root, &changes, &request("staged", &changes.staged_files[0])).unwrap();
+        let unstaged = task_section_diff(&root, &changes, &request("unstaged", &changes.unstaged_files[1])).unwrap();
+        let staged_json = serde_json::to_string(&staged).unwrap();
+        let unstaged_json = serde_json::to_string(&unstaged).unwrap();
+        assert!(staged_json.contains("base") && staged_json.contains("staged"));
+        assert!(!staged_json.contains("unstaged"));
+        assert!(unstaged_json.contains("staged") && unstaged_json.contains("unstaged"));
+        let untracked = task_section_diff(&root, &changes, &request("unstaged", &changes.unstaged_files[0])).unwrap();
+        assert!(serde_json::to_string(&untracked).unwrap().contains("new"));
+        let mut stale = request("staged", &changes.staged_files[0]);
+        stale.snapshot_id = "stale".to_owned();
+        assert!(task_section_diff(&root, &changes, &stale).is_err());
+        let workspace = workspace_task_changes(&root).unwrap();
+        assert!(workspace.pending_files && workspace.commits.is_empty() && workspace.upstream.is_none());
+        assert_eq!(workspace.pending_snapshot_id, working_snapshot(&root).unwrap());
+        assert_eq!(workspace.staged_files[0].snapshot_id, changes.staged_files[0].snapshot_id);
+        assert_eq!(workspace.unstaged_files[1].snapshot_id, changes.unstaged_files[1].snapshot_id);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn task_merge_commit_diff_uses_first_parent_for_renames() {
+        let root = std::env::temp_dir().join(format!("lotse-section-merge-{}", SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos()));
+        fs::create_dir_all(&root).unwrap();
+        run_git(&root, &["init", "-qb", "main"]).unwrap();
+        run_git(&root, &["config", "user.email", "test@example.com"]).unwrap();
+        run_git(&root, &["config", "user.name", "Test"]).unwrap();
+        fs::write(root.join("old.txt"), "first\nsecond\nthird\nfourth\nfifth\n").unwrap();
+        run_git(&root, &["add", "."]).unwrap();
+        run_git(&root, &["commit", "-qm", "base"]).unwrap();
+        let base = git_text(&root, &["rev-parse", "HEAD"]).unwrap();
+        run_git(&root, &["checkout", "-qb", "side"]).unwrap();
+        run_git(&root, &["mv", "old.txt", "new.txt"]).unwrap();
+        fs::write(root.join("new.txt"), "first\nsecond\nthird\nfourth\nfifth\nlast\n").unwrap();
+        run_git(&root, &["commit", "-qam", "rename"]).unwrap();
+        run_git(&root, &["checkout", "-q", "main"]).unwrap();
+        run_git(&root, &["commit", "--allow-empty", "-qm", "first parent"]).unwrap();
+        let parent = git_text(&root, &["rev-parse", "HEAD"]).unwrap();
+        run_git(&root, &["merge", "--no-ff", "-qm", "merge side", "side"]).unwrap();
+        let changes = task_changes_at(&root, &base, None).unwrap();
+        let merge = &changes.commits[0];
+        assert_eq!(merge.parent_oid, parent);
+        let renamed = &merge.files[0];
+        assert_eq!(renamed.old_path.as_deref(), Some("old.txt"));
+        let input = TaskSectionDiffRequest {
+            task_id: "task".to_owned(), base_oid: Some(base.clone()), base_ref: None,
+            kind: "commit".to_owned(), commit_oid: Some(merge.oid.clone()), snapshot_id: renamed.snapshot_id.clone(),
+            path: renamed.path.clone(), old_path: renamed.old_path.clone(),
+        };
+        assert!(serde_json::to_string(&task_section_diff(&root, &changes, &input).unwrap()).unwrap().contains("last"));
+        let moved_base = task_changes_at(&root, &base, Some("main")).unwrap();
+        assert!(task_section_diff(&root, &moved_base, &input).is_err());
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
