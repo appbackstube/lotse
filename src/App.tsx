@@ -7437,7 +7437,11 @@ function App() {
         </div>}
       </div>
       </div>
-      <Dialog open={boardTaskDialogOpen} onOpenChange={(open) => {
+      <Dialog open={boardTaskDialogOpen} onOpenChange={(open, details) => {
+        if (!open && details.reason === "escape-key" && details.event.defaultPrevented) {
+          details.cancel();
+          return;
+        }
         const finish = () => {
           if (!open) {
             if (document.activeElement instanceof HTMLElement) document.activeElement.blur();

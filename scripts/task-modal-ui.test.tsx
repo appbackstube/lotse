@@ -660,12 +660,12 @@ try {
   check(document.activeElement === descriptionCheckbox, "A description update must preserve focus on the same checklist item");
   await click(descriptionCheckbox);
   check(storedDescription() === updatedChecklist.replace("- [ ]", "- [x]"), "Toggling a focused checklist item must save against the latest agent description");
-  const looseChecklist = "- [ ] Check the totals\n\n- [ ] Check the labels";
+  const looseChecklist = "- [ ] Check the totals\n\n-\n  [\t] Check the labels";
   await publishDescription(looseChecklist);
   const looseCheckboxes = scrollForm.querySelectorAll<HTMLInputElement>('.task-description-content li p input[type="checkbox"]');
   check(looseCheckboxes.length === 2 && !looseCheckboxes[1].disabled, "Checklist items separated by blank lines must remain interactive");
   await click(looseCheckboxes[1]);
-  check(storedDescription() === "- [ ] Check the totals\n\n- [x] Check the labels", "Toggling a loose checklist item must preserve the other item and spacing");
+  check(storedDescription() === "- [ ] Check the totals\n\n-\n  [x] Check the labels", "Toggling a multiline checklist item must preserve the other item and spacing");
   const image = "data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7";
   await publishDescription(`| Before | After |\n| --- | --- |\n| <img src="${image}" alt="Before preview" width="80" onerror="alert(1)"> | ![After preview](${image}) |\n\n<img src="javascript:void(0)" alt="Unsafe preview">`);
   const beforePreview = scrollForm.querySelector<HTMLImageElement>('.task-description-content table img[alt="Before preview"]');
@@ -682,7 +682,9 @@ try {
   await act(async () => imageSource.focus());
   await act(async () => imageAltText.focus());
   check(document.activeElement === imageAltText && imageDialog.isConnected && descriptionEditor.isConnected, "Moving focus into and within the image dialog must keep the description editor open");
-  await click(imageDialog.querySelector<HTMLButtonElement>('button[aria-label="Cancel"]')!);
+  await act(async () => imageAltText.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true })));
+  await settle();
+  check(!imageDialog.isConnected && visible(dialog()) && descriptionEditor.isConnected, "Escape must close only the image dialog and leave the task description editor open");
   await typeDescription(" Saved after editing an image");
   await act(async () => scrollForm.querySelector<HTMLInputElement>('.task-details-title-input')!.focus());
   check(storedDescription().endsWith("Saved after editing an image") && !descriptionEditor.isConnected, "Leaving the editor after closing the image dialog must save the draft and return to reading");
