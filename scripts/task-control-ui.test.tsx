@@ -44,7 +44,7 @@ const storage: Record<string, string> = {
     { id: "changelog-other", title: "Changelog", description: "Other release notes", prompt: "Other changelog", variables: [] }
   ]),
 
-  [taskStorageKey(repo.rootPath)]: JSON.stringify([first, second, third]),
+  [taskStorageKey(repo.rootPath)]: JSON.stringify([{ ...first, chatMessages: Array.from({ length: 101 }, (_, index) => ({ id: `history-${index}`, role: "user", body: `History ${index}`, createdAt: "2026-01-01T00:00:00.000Z" })) }, second, third]),
   "chaoticreview.task-view": JSON.stringify({ [repo.rootPath]: "kanban" }),
   "chaoticreview.task-board-tabs": JSON.stringify({ [repo.rootPath]: {} }),
 };
@@ -376,6 +376,7 @@ try {
   await event(5, { kind: "completed", finalText: "Review finished" });
   const handoffTask = await request(null, "get_task", { taskId: first.id });
   check(handoffTask.result.chatMessages.some((entry: any) => entry.body === "Coordinate the other tasks") && handoffTask.result.chatMessages.some((entry: any) => entry.body === "Review the result"), "Handoff lost visible chat history");
+  check(handoffTask.result.chatMessages.some((entry: any) => entry.id === "history-0"), "Handoff lost older chat history");
   const handoffRun = await request(null, "get_task_pipeline_run", { taskId: first.id, runId: handoff.result.runId });
   check(handoffRun.result.status === "completed", "Handoff status did not reach completed");
   const completedRoleChange = await request(null, "update_task", { taskId: first.id, agentId: null });
@@ -403,6 +404,7 @@ try {
   await click(button("Close task modal"));
   check(document.querySelector<HTMLTextAreaElement>('[aria-label="Review Agent message"]')?.value === "Keep my workspace draft", "Sending in the task modal must preserve the workspace draft");
   await event(sends.length - 1, { kind: "completed" });
+  check(storedTasks().find((task: any) => task.id === first.id).chatMessages.some((entry: any) => entry.id === "history-0"), "A later task prompt discarded older handoff history");
   const customWorkflow = { ...defaultTaskStatuses, statuses: [...defaultTaskStatuses.statuses, { id: "custom-qa", label: "Quality assurance" }], defaultStatus: "custom-qa" };
   await act(async () => {
     fileStore.setItem(taskStatusStorageKey(repo.rootPath), JSON.stringify(customWorkflow));

@@ -3039,7 +3039,7 @@ function App() {
       const updateTasks = (current: RepositoryTask[]) => current.map((task) => {
         if (task.id !== taskId) return task;
         const history = [...task.chatMessages.map((entry) => entry.id === run.messageId ? { ...entry, runStatus, runError: update.kind === "failed" ? update.message : undefined } : entry.id === plan?.savedPlan?.id ? plan.savedPlan : entry), ...messages];
-        return { ...task, chatMessages: handoffPending ? history : history.slice(-100), planReady: plan?.isPlan ?? false, unreadAgentResult: update.kind !== "cancelled" };
+        return { ...task, chatMessages: history, planReady: plan?.isPlan ?? false, unreadAgentResult: update.kind !== "cancelled" };
       });
       if (run.pipeline || handoffPending) {
         const next = updateTasks(tasksRef.current);
@@ -4834,7 +4834,7 @@ function App() {
         worktree,
         unreadAgentResult: false,
         attachments: queuedItem ? current.attachments : [],
-        chatMessages: queuedItem?.pipeline?.handoffFrom ? [...current.chatMessages.map((message) => message.plan ? { ...message, canImplementPlan: false } : message), userMessage] : [...current.chatMessages.filter((message) => !queuedItem?.pipeline || message.id !== userMessage.id).map((message) => message.plan ? { ...message, canImplementPlan: false } : message), userMessage].slice(-100),
+        chatMessages: [...current.chatMessages.filter((message) => !queuedItem?.pipeline || !!queuedItem.pipeline.handoffFrom || message.id !== userMessage.id).map((message) => message.plan ? { ...message, canImplementPlan: false } : message), userMessage],
         planReady: false,
       }));
       if (!queuedItem) { setTaskDrafts((current) => ({ ...current, [task.id]: "" })); setTaskAssetSelections((current) => ({ ...current, [task.id]: [] })); }
@@ -5304,7 +5304,7 @@ function App() {
         const run = taskRunsRef.current[task.id];
         if (run) {
           const entries = persistedChatEntries(run.timeline);
-          updateTaskAtRoot(root, task.id, (current) => ({ ...current, chatMessages: [...current.chatMessages, ...entries, userMessage].slice(-100) }));
+          updateTaskAtRoot(root, task.id, (current) => ({ ...current, chatMessages: [...current.chatMessages, ...entries, userMessage] }));
           assistantSteerBoundariesRef.current.get(accepted)?.markSteered(entries);
           const savedResultIds = run.pipeline ? [...(run.savedResultIds ?? []), ...entries.map((entry) => entry.id)] : undefined;
           taskRunsRef.current = { ...taskRunsRef.current, [task.id]: { ...run, savedResultIds, timeline: [] } }; setTaskRuns(taskRunsRef.current);
