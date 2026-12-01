@@ -1719,11 +1719,21 @@ function TerminalPanel({ rootPath, taskId, visible, onClose }: { rootPath: strin
   return <section className={`ios-terminal-panel flex h-[clamp(180px,32vh,300px)] shrink-0 flex-col border-t border-[#294536] bg-[#0B110E] p-2 ${visible ? "" : "hidden"}`} aria-label={taskId ? "Task worktree terminal" : "Repository terminal"}><div className="flex shrink-0 items-center justify-between pb-1 text-xs text-[#7C9B88]"><span>Terminal</span><button type="button" onClick={onClose} aria-label="Close terminal session" title="End this terminal session and its running commands" className="quiet-button grid size-6 place-items-center"><X size={14} /></button></div><div ref={hostRef} className="min-h-0 flex-1" /></section>;
 }
 
+function TaskDescriptionImage({ src, alt, preview }: { src?: string; alt?: string; preview?: (source: string) => Promise<string> }) {
+  const [resolved, setResolved] = useState(src);
+  useEffect(() => {
+    let active = true;
+    void (src && preview ? preview(src) : Promise.resolve(src)).then((result) => { if (active) setResolved(result); });
+    return () => { active = false; };
+  }, [src, preview]);
+  return <img src={resolved} alt={alt ?? ""} />;
+}
+
 function TaskDescriptionEditor({ value, onChange, github }: { value: string; onChange: (value: string) => void; github?: GitHubLink }) {
   const [imageError, setImageError] = useState("");
   const containerRef = useRef<HTMLDivElement>(null);
   const [draft, setDraft] = useState(value);
-  const [dirty, setDirty] = useState(false);
+  const [editing, setEditing] = useState(false);
   const draftRef = useRef(value);
   const dirtyRef = useRef(false);
   const editingRef = useRef(false);
@@ -1733,14 +1743,12 @@ function TaskDescriptionEditor({ value, onChange, github }: { value: string; onC
     draftRef.current = next;
     dirtyRef.current = next !== latestRef.current.value;
     setDraft(next);
-    setDirty(dirtyRef.current);
   }, []);
   const flush = useCallback(() => {
     if (!dirtyRef.current) return;
     // The local draft wins over external edits received during this editing session.
     latestRef.current.onChange(draftRef.current);
     dirtyRef.current = false;
-    setDirty(false);
   }, []);
   const acceptExternal = useCallback(() => {
     if (editingRef.current || dirtyRef.current || draftRef.current === latestRef.current.value) return;
@@ -1771,13 +1779,36 @@ function TaskDescriptionEditor({ value, onChange, github }: { value: string; onC
       return previews.get(source)!;
     };
   }, [github]);
+  const startEditing = () => {
+    editingRef.current = true;
+    setEditing(true);
+    requestAnimationFrame(() => containerRef.current?.querySelector<HTMLElement>('[contenteditable="true"], textarea')?.focus());
+  };
+  const finishEditing = () => {
+    if (dirtyRef.current) flush(); else { editingRef.current = false; acceptExternal(); }
+    editingRef.current = false;
+    setEditing(false);
+  };
   return <div ref={containerRef} className="task-details-control task-description-editor min-w-0" role="group" aria-label="Issue description" onFocusCapture={() => { editingRef.current = true; }} onBlurCapture={(event) => {
     if (event.currentTarget.contains(event.relatedTarget)) return;
-    editingRef.current = false;
-    if (dirtyRef.current) flush(); else acceptExternal();
+    if (editing) finishEditing(); else { editingRef.current = false; acceptExternal(); }
   }}>
-    <MarkdownEditor value={draft} onChange={change} imagePreviewHandler={imagePreviewHandler} placeholder="What needs to be done?" contentClassName="chat-markdown task-description-content" maxLength={20_000} />
-    <div className="flex justify-end"><button type="button" aria-label="Save description" disabled={!dirty} onClick={flush} className="quiet-button px-3 py-1 text-xs disabled:opacity-40">Save</button></div>
+    {editing ? <>
+      <MarkdownEditor value={draft} onChange={change} imagePreviewHandler={imagePreviewHandler} placeholder="What needs to be done?" contentClassName="chat-markdown task-description-content" maxLength={20_000} />
+      <div className="flex justify-end"><button type="button" aria-label="Save description" onClick={finishEditing} className="quiet-button px-3 py-1 text-xs">Save</button></div>
+    </> : <div className="chat-markdown task-description-content" tabIndex={0} aria-label="Description; press Enter to edit" title="Double-click or press Enter to edit" onDoubleClick={(event) => { if (!(event.target as HTMLElement).closest('a, button, input')) startEditing(); }} onKeyDown={(event) => { if (event.target === event.currentTarget && (event.key === "Enter" || event.key === " ")) { event.preventDefault(); startEditing(); } }}>
+      {draft ? <ReactMarkdown remarkPlugins={[remarkGfm]} components={{
+        a: ({ href, children }) => <ExternalLink href={href}>{children}</ExternalLink>,
+        img: ({ src, alt }) => <TaskDescriptionImage src={src} alt={alt} preview={imagePreviewHandler} />,
+        li: ({ node, children, ...props }) => {
+          const items = Children.toArray(children);
+          const checkbox = items[0];
+          const offset = node?.position?.start.offset;
+          if (typeof offset !== "number" || !isValidElement<{ checked?: boolean }>(checkbox) || checkbox.type !== "input") return <li {...props}>{children}</li>;
+          return <li {...props}><input type="checkbox" checked={Boolean(checkbox.props.checked)} aria-label="Toggle description checklist item" onChange={() => { const next = toggleTaskCommentCheckbox(draft, offset); draftRef.current = next; setDraft(next); latestRef.current.onChange(next); }} />{items.slice(1)}</li>;
+        },
+      }}>{draft}</ReactMarkdown> : <span className="text-[#7C9B88]">What needs to be done?</span>}
+    </div>}
     {imageError && <p role="alert" className="mt-2 text-xs text-[#FB7185]">Could not load a GitHub image: {imageError}</p>}
   </div>;
 }
