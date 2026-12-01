@@ -2425,6 +2425,7 @@ struct TaskChanges {
     comparison: Comparison,
     staged_files: Vec<ChangedFile>,
     unstaged_files: Vec<ChangedFile>,
+    conflicted_paths: Vec<String>,
     commits: Vec<TaskChangeCommit>,
     upstream: Option<String>,
     pending_snapshot_id: String,
@@ -2491,7 +2492,17 @@ fn task_change_commits(root: &Path, base: &str, head: &str) -> Result<(Vec<TaskC
     Ok((commits, upstream_ref.filter(|_| unpushed.is_some()).map(|(reference, _)| reference.trim_start_matches("refs/remotes/").to_owned())))
 }
 
-fn task_pending_files(root: &Path, comparison: &Comparison) -> Result<(Vec<ChangedFile>, Vec<ChangedFile>), String> {
+struct TaskPendingFiles {
+    staged: Vec<ChangedFile>,
+    unstaged: Vec<ChangedFile>,
+    conflicted_paths: Vec<String>,
+}
+
+fn task_pending_files(root: &Path, comparison: &Comparison) -> Result<TaskPendingFiles, String> {
+    let conflicts = run_git(root, &["diff", "--cached", "--name-only", "--diff-filter=U", "-z", "--"])?;
+    let conflicted_paths = conflicts.split(|byte| *byte == 0).filter(|path| !path.is_empty())
+        .map(|path| String::from_utf8_lossy(path).into_owned()).collect::<Vec<_>>();
+    let conflicted = conflicted_paths.iter().map(String::as_str).collect::<HashSet<_>>();
     let read_diff = |staged: bool| -> Result<Vec<ChangedFile>, String> {
         let mut names = vec!["diff", "--name-status", "-z", "--find-renames"];
         let mut numbers = vec!["diff", "--numstat", "-z", "--find-renames"];
@@ -2504,6 +2515,7 @@ fn task_pending_files(root: &Path, comparison: &Comparison) -> Result<(Vec<Chang
             file.additions = additions;
             file.deletions = deletions;
         }
+        files.retain(|file| !conflicted.contains(file.path.as_str()));
         Ok(files)
     };
     let mut staged = read_diff(true)?;
@@ -2515,12 +2527,13 @@ fn task_pending_files(root: &Path, comparison: &Comparison) -> Result<(Vec<Chang
     let untracked = run_git(root, &["ls-files", "--others", "--exclude-standard", "-z"])?;
     for path in untracked.split(|byte| *byte == 0).filter(|path| !path.is_empty()) {
         let path = String::from_utf8_lossy(path);
+        if conflicted.contains(path.as_ref()) { continue; }
         if let Some(file) = comparison.files.iter().rev().find(|file| file.path == path && file.status == FileStatus::Added) {
             unstaged.push(file.clone());
         }
     }
     unstaged.sort_by(|left, right| left.path.cmp(&right.path));
-    Ok((staged, unstaged))
+    Ok(TaskPendingFiles { staged, unstaged, conflicted_paths })
 }
 
 #[tauri::command]
@@ -2697,12 +2710,13 @@ fn task_changes_at(root: &Path, base_oid: &str, base_branch: Option<&str>) -> Re
     let head_oid = git_text(root, &["rev-parse", "HEAD^{commit}"])?;
     let (mut comparison, pending) = compare_working_repository_snapshots(root, &comparison_base, Some(&head_oid))?;
     comparison.base_ref = comparison_ref;
-    let (staged_files, unstaged_files) = task_pending_files(root, &comparison)?;
+    let TaskPendingFiles { staged: staged_files, unstaged: unstaged_files, conflicted_paths } = task_pending_files(root, &comparison)?;
     let (commits, upstream) = task_change_commits(root, &comparison_base, &head_oid)?;
     Ok(TaskChanges {
         comparison,
         staged_files,
         unstaged_files,
+        conflicted_paths,
         commits,
         upstream,
         pending_snapshot_id: pending.unwrap(),
@@ -2721,12 +2735,12 @@ async fn load_workspace_task_changes(window: WebviewWindow, state: State<'_, App
 
 fn workspace_task_changes(root: &Path) -> Result<TaskChanges, String> {
     let comparison = compare_working_repository(root)?;
-    let (staged_files, unstaged_files) = task_pending_files(root, &comparison)?;
+    let TaskPendingFiles { staged: staged_files, unstaged: unstaged_files, conflicted_paths } = task_pending_files(root, &comparison)?;
     Ok(TaskChanges {
         head_oid: comparison.base_oid.clone(),
         pending_snapshot_id: comparison.snapshot_id.clone(),
-        pending_files: !staged_files.is_empty() || !unstaged_files.is_empty(),
-        comparison, staged_files, unstaged_files, commits: Vec::new(), upstream: None,
+        pending_files: !staged_files.is_empty() || !unstaged_files.is_empty() || !conflicted_paths.is_empty(),
+        comparison, staged_files, unstaged_files, conflicted_paths, commits: Vec::new(), upstream: None,
         committed_changes: false, squash_message: String::new(),
     })
 }
@@ -8984,6 +8998,37 @@ mod tests {
         assert_eq!(workspace.pending_snapshot_id, working_snapshot(&root).unwrap());
         assert_eq!(workspace.staged_files[0].snapshot_id, changes.staged_files[0].snapshot_id);
         assert_eq!(workspace.unstaged_files[1].snapshot_id, changes.unstaged_files[1].snapshot_id);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn task_pending_files_list_each_unresolved_conflict_once() {
+        let root = std::env::temp_dir().join(format!("lotse-pending-conflicts-{}", SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos()));
+        fs::create_dir_all(&root).unwrap();
+        run_git(&root, &["init", "-qb", "main"]).unwrap();
+        run_git(&root, &["config", "user.email", "test@example.com"]).unwrap();
+        run_git(&root, &["config", "user.name", "Test"]).unwrap();
+        fs::write(root.join("conflict.txt"), "base\n").unwrap();
+        run_git(&root, &["add", "."]).unwrap();
+        run_git(&root, &["commit", "-qm", "base"]).unwrap();
+        run_git(&root, &["branch", "side"]).unwrap();
+        fs::write(root.join("conflict.txt"), "main\n").unwrap();
+        run_git(&root, &["commit", "-qam", "main edit"]).unwrap();
+        run_git(&root, &["switch", "side"]).unwrap();
+        fs::write(root.join("conflict.txt"), "side\n").unwrap();
+        run_git(&root, &["commit", "-qam", "side edit"]).unwrap();
+        assert!(run_git(&root, &["merge", "--no-edit", "main"]).is_err());
+
+        let conflicted = workspace_task_changes(&root).unwrap();
+        assert!(conflicted.pending_files);
+        assert_eq!(conflicted.conflicted_paths, ["conflict.txt"]);
+        assert!(conflicted.staged_files.is_empty() && conflicted.unstaged_files.is_empty());
+
+        fs::write(root.join("conflict.txt"), "resolved\n").unwrap();
+        run_git(&root, &["add", "conflict.txt"]).unwrap();
+        let resolved = workspace_task_changes(&root).unwrap();
+        assert!(resolved.conflicted_paths.is_empty());
+        assert_eq!(resolved.staged_files[0].path, "conflict.txt");
         fs::remove_dir_all(root).unwrap();
     }
 

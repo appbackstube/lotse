@@ -2011,6 +2011,7 @@ function CodeMirrorTaskDiff({ diff }: { diff: FileDiff }) {
 
 const taskChangesCache = new Map<string, TaskChanges>();
 type TaskChangeKind = "staged" | "unstaged" | "commit";
+type TaskDiffResult = { snapshot: string } & ({ diff: FileDiff } | { error: string });
 
 function TaskChangesPanel({ task, repository, model, revision, active, taskRunning, runningBranches, onMerged, onWorkspaceCommit, onPendingChange }: {
   task: RepositoryTask | null;
@@ -2026,10 +2027,9 @@ function TaskChangesPanel({ task, repository, model, revision, active, taskRunni
 }) {
   const [loaded, setLoaded] = useState<{ scope: string; changes: TaskChanges } | null>(null);
   const reportPendingChange = useEffectEvent(onPendingChange);
-  const [diffs, setDiffs] = useState<Record<string, FileDiff>>({});
+  const [diffs, setDiffs] = useState<Record<string, TaskDiffResult>>({});
   const [expandedFiles, setExpandedFiles] = useState<Set<string>>(() => new Set());
-  const [diffErrors, setDiffErrors] = useState<Record<string, string>>({});
-  const diffRequests = useRef(new Set<string>());
+  const diffRequests = useRef(new Map<string, { snapshot: string }>());
   const [commitMessage, setCommitMessage] = useState("");
   const [busy, setBusy] = useState(false);
   const [generating, setGenerating] = useState(false);
@@ -2051,8 +2051,9 @@ function TaskChangesPanel({ task, repository, model, revision, active, taskRunni
   const baseOid = task?.worktree?.baseOid;
   const scope = JSON.stringify([repository.rootPath, taskId, location, task?.worktree?.branch, baseOid, comparisonBranch, location === "workspace" ? repository.currentBranch : null]);
   const changes = loaded?.scope === scope ? loaded.changes : taskChangesCache.get(scope) ?? null;
+  const conflictedPaths = changes?.conflictedPaths ?? [];
 
-  useEffect(() => { setComparisonBranches(null); setDiffs({}); setExpandedFiles(new Set()); setDiffErrors({}); setCommitMessage(""); setError(""); }, [scope]);
+  useEffect(() => { diffRequests.current.clear(); setComparisonBranches(null); setDiffs({}); setExpandedFiles(new Set()); setCommitMessage(""); setError(""); }, [scope]);
 
   useEffect(() => {
     if (!active) return;
@@ -2082,22 +2083,29 @@ function TaskChangesPanel({ task, repository, model, revision, active, taskRunni
     return () => { disposed = true; window.clearInterval(timer); document.removeEventListener("visibilitychange", load); };
   }, [active, taskId, location, baseOid, scope, revision, localRevision, comparisonBranch]);
 
-  const diffKey = (file: ChangedFile, key: string) => JSON.stringify([scope, key, file.oldPath, file.snapshotId]);
+  const diffSnapshot = (file: ChangedFile) => JSON.stringify([file.oldPath, file.snapshotId]);
   const loadFile = useEffectEvent(async (file: ChangedFile, key: string, kind: TaskChangeKind, commitOid?: string) => {
-    if (!task || file.binary || diffs[key] || diffErrors[key] || diffRequests.current.has(key)) return;
-    diffRequests.current.add(key);
+    const snapshot = diffSnapshot(file);
+    const pending = diffRequests.current.get(key);
+    if (pending && pending.snapshot !== snapshot) diffRequests.current.delete(key);
+    if (!task || file.binary || diffs[key]?.snapshot === snapshot || pending?.snapshot === snapshot) return;
+    const request = { snapshot };
+    diffRequests.current.set(key, request);
+    const saveResult = (result: TaskDiffResult) => {
+      if (diffRequests.current.get(key) === request) setDiffs((current) => ({ ...current, [key]: result }));
+    };
     try {
       const diff = await invoke<FileDiff>("load_task_section_diff", { input: { taskId: task.id, baseOid, baseRef: comparisonBranch, kind, commitOid, snapshotId: file.snapshotId, path: file.path, oldPath: file.oldPath } });
-      setDiffs((current) => ({ ...current, [key]: diff }));
-    } catch (reason) { setDiffErrors((current) => ({ ...current, [key]: message(reason) })); }
-    finally { diffRequests.current.delete(key); }
+      saveResult({ snapshot, diff });
+    } catch (reason) { saveResult({ snapshot, error: message(reason) }); }
+    finally { if (diffRequests.current.get(key) === request) diffRequests.current.delete(key); }
   });
 
   useEffect(() => {
     if (!active || !changes || !expandedFiles.size) return;
     const read = (file: ChangedFile, kind: TaskChangeKind, commitOid?: string) => {
       const key = `${kind}:${commitOid ? `${commitOid}:` : ""}${file.path}`;
-      if (expandedFiles.has(key)) void loadFile(file, JSON.stringify([scope, key, file.oldPath, file.snapshotId]), kind, commitOid);
+      if (expandedFiles.has(key)) void loadFile(file, key, kind, commitOid);
     };
     changes.stagedFiles.forEach((file) => read(file, "staged"));
     changes.unstagedFiles.forEach((file) => read(file, "unstaged"));
@@ -2108,11 +2116,12 @@ function TaskChangesPanel({ task, repository, model, revision, active, taskRunni
     if (!active) return;
     const expanded = expandedFiles.has(key);
     setExpandedFiles((current) => { const next = new Set(current); if (expanded) next.delete(key); else next.add(key); return next; });
-    if (!expanded && diffErrors[diffKey(file, key)]) setDiffErrors((current) => { const next = { ...current }; delete next[diffKey(file, key)]; return next; });
+    const result = diffs[key];
+    if (!expanded && result?.snapshot === diffSnapshot(file) && "error" in result) setDiffs((current) => { const next = { ...current }; delete next[key]; return next; });
   };
 
   const commit = async () => {
-    if (!task || !changes || !commitMessage.trim() || busy || taskRunning) return;
+    if (!task || !changes || conflictedPaths.length || !commitMessage.trim() || busy || taskRunning) return;
     setBusy(true); setError("");
     try {
       if (task.location === "worktree") await invoke("commit_task_changes", { taskId: task.id, message: commitMessage, snapshotId: changes.pendingSnapshotId });
@@ -2175,9 +2184,10 @@ function TaskChangesPanel({ task, repository, model, revision, active, taskRunni
     ? `${selectedComparisonBase} is behind; comparing with ${changes.comparison.baseRef}.`
     : `Compare with ${comparisonBase}`;
   const renderChangeFile = (file: ChangedFile, key: string, kind: TaskChangeKind, commitBase?: string) => {
-    const snapshotKey = diffKey(file, key);
+    const cached = diffs[key];
+    const result = cached?.snapshot === diffSnapshot(file) ? cached : undefined;
     return <div key={key} className="task-changes-file"><button type="button" aria-expanded={expandedFiles.has(key)} onClick={() => toggleFile(file, key)} className="task-changes-file-toggle"><ChevronRight size={14} className={`shrink-0 transition-transform ${expandedFiles.has(key) ? "rotate-90" : ""}`} /><FileCode2 size={14} className="shrink-0 text-[#7C9B88]" /><span className="min-w-0 flex-1 truncate font-medium" title={file.oldPath ? `${file.oldPath} → ${file.path}` : file.path}>{file.path}</span><span className="task-changes-status">{kind === "staged" ? "Staged" : kind === "unstaged" ? "Unstaged" : { added: "Added", modified: "Modified", deleted: "Deleted", renamed: "Renamed" }[file.status]}</span><span className="shrink-0 font-mono">{file.binary ? <span className="text-[#7C9B88]">Binary</span> : <><span className="ios-tree-additions">+{file.additions ?? 0}</span> <span className="ios-tree-deletions">−{file.deletions ?? 0}</span></>}</span></button>
-      {expandedFiles.has(key) && <div className="diff-content border-t border-[#294536] bg-[#0B110E]"><p className="task-changes-diff-basis">{kind === "staged" ? "HEAD → Index" : kind === "unstaged" ? "Index → Working tree" : commitBase}</p>{file.binary ? <p className="p-3 text-[#7C9B88]">Binary change</p> : diffErrors[snapshotKey] ? <p role="alert" className="p-3 text-[#FB7185]">{diffErrors[snapshotKey]}</p> : diffs[snapshotKey] ? <CodeMirrorTaskDiff diff={diffs[snapshotKey]} /> : <p className="p-3 text-[#7C9B88]">Loading diff…</p>}</div>}
+      {expandedFiles.has(key) && <div className="diff-content border-t border-[#294536] bg-[#0B110E]"><p className="task-changes-diff-basis">{kind === "staged" ? "HEAD → Index" : kind === "unstaged" ? "Index → Working tree" : commitBase}</p>{file.binary ? <p className="p-3 text-[#7C9B88]">Binary change</p> : !result ? <p className="p-3 text-[#7C9B88]">Loading diff…</p> : "error" in result ? <p role="alert" className="p-3 text-[#FB7185]">{result.error}</p> : <CodeMirrorTaskDiff diff={result.diff} />}</div>}
     </div>;
   };
   return <aside className="task-changes-panel flex h-full min-h-0 min-w-0 flex-col overflow-hidden border-l border-[#294536] bg-[#0B110E]" aria-label="Task changes">
@@ -2207,8 +2217,9 @@ function TaskChangesPanel({ task, repository, model, revision, active, taskRunni
       {!task ? <p className="p-4 text-sm text-[#7C9B88]">Select a task to review its changes.</p> : !changes ? <p className="p-4 text-sm text-[#7C9B88]">{task.location === "worktree" && !task.worktree ? "Send a message to start this task’s worktree." : error ? "Changes unavailable; retrying…" : "Loading changes…"}</p> : <div className="task-change-groups">
         {task.location === "worktree" && <p className="task-change-comparison">Commits since the common ancestor with {comparisonBase}, plus uncommitted changes. {changes.upstream ? `Push status uses the last fetched ${changes.upstream} state.` : "Push status unknown: no available remote tracking branch."}</p>}
         {(changes.stagedFiles.length > 0 || changes.unstagedFiles.length > 0) && <section className="task-change-group"><header className="task-change-group-header"><strong>Uncommitted</strong><span>Staged and unstaged changes are shown separately.</span></header>{changes.unstagedFiles.map((file) => renderChangeFile(file, `unstaged:${file.path}`, "unstaged"))}{changes.stagedFiles.map((file) => renderChangeFile(file, `staged:${file.path}`, "staged"))}</section>}
+        {conflictedPaths.length > 0 && <section className="task-change-group"><header className="task-change-group-header"><strong>Unresolved conflicts</strong><span>Resolve and stage these files in Git before committing.</span></header><ul className="space-y-1 px-3 py-2 text-sm">{conflictedPaths.map((path) => <li key={path} className="truncate" title={path}>{path}</li>)}</ul></section>}
         {changes.commits.map((commit) => <section key={commit.oid} className="task-change-group"><header className="task-change-group-header"><div><strong>{commit.subject}</strong> <span className="font-mono">{commit.oid.slice(0, 7)}</span><span className="task-change-push">{commit.pushStatus === null ? "Push status unknown" : commit.pushStatus ? "On upstream" : "Not on upstream"}</span></div></header>{commit.files.map((file) => renderChangeFile(file, `commit:${commit.oid}:${file.path}`, "commit", `Parent → ${commit.oid.slice(0, 7)}`))}</section>)}
-        {!changes.stagedFiles.length && !changes.unstagedFiles.length && !changes.commits.length && <p className="p-4 text-sm text-[#7C9B88]">{task.location === "worktree" ? "No changes in this task yet." : "Your workspace has no uncommitted changes."}</p>}
+        {!conflictedPaths.length && !changes.stagedFiles.length && !changes.unstagedFiles.length && !changes.commits.length && <p className="p-4 text-sm text-[#7C9B88]">{task.location === "worktree" ? "No changes in this task yet." : "Your workspace has no uncommitted changes."}</p>}
       </div>}
     </div>
     {task && changes && hasPending && <section className="ios-commit-section" aria-label="Commit task changes">
@@ -2217,7 +2228,7 @@ function TaskChangesPanel({ task, repository, model, revision, active, taskRunni
         <textarea className="ios-chat-textarea ios-commit-message" rows={2} maxLength={4000} value={commitMessage} onChange={(event) => setCommitMessage(event.currentTarget.value)} onKeyDown={(event) => { if ((event.metaKey || event.ctrlKey) && event.key === "Enter") { event.preventDefault(); void commit(); } }} placeholder={task.location === "worktree" ? "Describe this task’s changes…" : "Describe your workspace changes…"} aria-label="Task commit message" />
         <div className="ios-commit-actions">
           <button type="button" className="ios-commit-generate" disabled={busy || generating || taskRunning} onClick={() => void generate()}><Sparkles size={13} /> {generating ? "Writing…" : "Suggest message"}</button>
-          <button type="button" className="accent-button ios-commit-button" disabled={!commitMessage.trim() || busy || generating || taskRunning} onClick={() => void commit()}>{busy ? "Committing…" : task.location === "worktree" ? "Commit" : repository.hasOrigin ? "Commit & Push" : "Commit"}</button>
+          <button type="button" className="accent-button ios-commit-button" disabled={conflictedPaths.length > 0 || !commitMessage.trim() || busy || generating || taskRunning} onClick={() => void commit()}>{busy ? "Committing…" : task.location === "worktree" ? "Commit" : repository.hasOrigin ? "Commit & Push" : "Commit"}</button>
         </div>
       </div>
     </section>}
