@@ -199,6 +199,8 @@ const PlaybooksSettings = lazy(() => import("./components/PlaybooksSettings").th
 const message = (reason: unknown) =>
   reason instanceof Error ? reason.message : String(reason);
 
+class ChatNotStartedError extends Error {}
+
 function nativeDropHits(elementId: string, position: { x: number; y: number }) {
   const element = document.getElementById(elementId);
   if (!element || element.closest("[inert]") || getComputedStyle(element).visibility !== "visible") return false;
@@ -4422,13 +4424,21 @@ function App() {
     taskLocation?: RepositoryTask["location"];
     taskTitle?: string;
     taskDescription?: string;
+    prepareStart?: () => Promise<void>;
     beforeStart?: () => boolean;
     telegramConnectionId?: string;
     playbook?: UsageItem;
     }, onEvent: (event: AgentTurnEvent) => void) => {
     await syncMcpContextRef.current();
+    if (request.prepareStart) await request.prepareStart();
     if (request.beforeStart && !request.beforeStart()) throw new Error("The request was not started because the conversation or workspace changed.");
-    const accepted = await invoke<AiChatAccepted>("ai_chat_send", { input: { baseOid: comparison!.baseOid, mode: comparison!.mode, baseRef: comparison!.baseRef, compareRef: comparison!.compareRef, snapshotId: comparison!.snapshotId, agentThreadId: request.threadId, model: request.model, effort: request.effort, collaborationMode: request.mode, goal: request.mode === "default" ? request.goalSettings ?? defaultChatGoal : defaultChatGoal, prompt: request.prompt, userRules, agentPrompt: request.chatAgent?.prompt ?? "", chatContext: request.context, comments: review!.comments, allowLongPrompt: request.allowLongPrompt, taskId: request.taskId, taskLocation: request.taskLocation, taskTitle: request.taskTitle, taskDescription: request.taskDescription, approvalMode: approvalForAgent(request.chatAgent, approvalReviewerOverrides[request.taskId ?? "review"], approvalReviewerDefault, request.pipeline), telegramConnectionId: request.telegramConnectionId }, events: new Channel<AgentTurnEvent>(onEvent) });
+    const accepted = await invoke<AiChatAccepted>("ai_chat_send", { input: { baseOid: comparison!.baseOid, mode: comparison!.mode, baseRef: comparison!.baseRef, compareRef: comparison!.compareRef, snapshotId: comparison!.snapshotId, agentThreadId: request.threadId, model: request.model, effort: request.effort, collaborationMode: request.mode, goal: request.mode === "default" ? request.goalSettings ?? defaultChatGoal : defaultChatGoal, prompt: request.prompt, userRules, agentPrompt: request.chatAgent?.prompt ?? "", chatContext: request.context, comments: review!.comments, allowLongPrompt: request.allowLongPrompt, taskId: request.taskId, taskLocation: request.taskLocation, taskTitle: request.taskTitle, taskDescription: request.taskDescription, approvalMode: approvalForAgent(request.chatAgent, approvalReviewerOverrides[request.taskId ?? "review"], approvalReviewerDefault, request.pipeline), telegramConnectionId: request.telegramConnectionId }, events: new Channel<AgentTurnEvent>(onEvent) }).catch((reason: unknown) => {
+      if (typeof reason === "object" && reason !== null && "message" in reason && typeof reason.message === "string" && "kind" in reason) {
+        if (reason.kind === "notStarted") throw new ChatNotStartedError(reason.message);
+        if (reason.kind === "startUncertain") throw new Error(reason.message);
+      }
+      throw reason;
+    });
     void recordUsage({ id: accepted.requestId, kind: "run", at: Date.now(), agent: request.chatAgent ? { id: request.chatAgent.id, title: request.chatAgent.title } : { id: "unassigned", title: "No agent" }, model: request.model, playbook: request.playbook }).catch((reason) => setError(`Usage could not be saved: ${message(reason)}`));
     return accepted;
   };
@@ -4762,7 +4772,7 @@ function App() {
     if (queuedItem?.pipeline) {
       startingPipelineRef.current.set(task.id, queuedItem.pipeline.runId);
       // Persist the start attempt before IPC; a reload must not confirm an unknown cancellation.
-      updatePipelineMessage(taskQueueKey(root, task.id), queuedItem.pipeline.runId, queuedItem.id, "running");
+      if (!queuedItem.pipeline.handoffFrom) updatePipelineMessage(taskQueueKey(root, task.id), queuedItem.pipeline.runId, queuedItem.id, "running");
     }
     setTaskStartingIds((current) => new Set(current).add(task.id));
     const configuredTask = taskWithChatMode(task, mode);
@@ -4812,6 +4822,10 @@ function App() {
         taskTitle: task.title,
         taskDescription: task.description,
         playbook: queuedItem?.playbook ?? playbook,
+        prepareStart: queuedItem?.pipeline?.handoffFrom ? async () => {
+          updatePipelineMessage(taskQueueKey(root, task.id), queuedItem.pipeline!.runId, queuedItem.id, "running");
+          await fileStore.flush();
+        } : undefined,
         beforeStart: queuedItem?.pipeline?.handoffFrom ? () => {
           startRequested = repositoryRef.current?.rootPath === root && pipelineQueued();
           return startRequested;
@@ -4869,7 +4883,7 @@ function App() {
       }
       setError(errorMessage);
       if (queuedItem?.pipeline) {
-        const uncertain = !!queuedItem.pipeline.handoffFrom && startRequested;
+        const uncertain = !!queuedItem.pipeline.handoffFrom && startRequested && !(reason instanceof ChatNotStartedError);
         updatePipelineMessage(taskQueueKey(root, task.id), queuedItem.pipeline.runId, queuedItem.id, uncertain ? "running" : "failed", uncertain ? `The handoff start was not confirmed: ${errorMessage}` : errorMessage);
       }
       if (schedule) await finishSchedule(schedule, "failed", errorMessage).catch((reason) => setError(message(reason)));

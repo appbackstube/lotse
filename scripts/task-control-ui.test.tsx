@@ -29,6 +29,10 @@ const acknowledgements: any[] = [];
 const pending = new Set<string>();
 let failWrite = false;
 let failLibraryWrite = false;
+let rejectHandoffStart = false;
+let releaseHandoffWrite: (() => void) | undefined;
+let holdHandoffWrite = false;
+let handoffStartAttempts = 0;
 const retiredLaneKey = `chaoticreview.lane-automation:${repo.rootPath}`;
 const brokenLaneKey = "chaoticreview.lane-automation:/inactive-repository";
 const legacyLaneKey = "chaoticreview.lane-automation:/legacy-repository";
@@ -72,6 +76,9 @@ mockIPC(async (command, args: any) => {
   if (command === "set_frontend_storage") {
     if (failLibraryWrite && args.key === "chaoticreview.agents") throw new Error("Synthetic library write failure");
     if (failWrite && args.key === taskStorageKey(repo.rootPath)) throw new Error("Synthetic disk write failure");
+    if (holdHandoffWrite && args.key.startsWith("chaoticreview.pipeline-runs:") && args.value?.includes('"status":"running"')) {
+      await new Promise<void>((resolve) => { releaseHandoffWrite = resolve; });
+    }
     if (args.value === null) delete storage[args.key]; else storage[args.key] = args.value; return;
   }
   if (command === "current_repository" || command === "refresh_repository") return repo;
@@ -92,7 +99,14 @@ mockIPC(async (command, args: any) => {
   if (command === "scheduler_list") return [];
   if (command === "cleanup_unstarted_task_worktree") return;
   if (command === "prepare_task_worktree") { preparations.push(args); return { branch: `task/${args.taskId}`, baseOid: comparison.baseOid, baseBranch: "main", created: true }; }
-  if (command === "ai_chat_send") { sends.push(args); return { requestId: `run-${sends.length}`, threadId: `thread-${sends.length}`, turnId: `turn-${sends.length}` }; }
+  if (command === "ai_chat_send") {
+    if (args.prompt.startsWith("Review the result")) {
+      handoffStartAttempts++;
+      if (rejectHandoffStart) throw { kind: "notStarted", message: "Native validation rejected the handoff" };
+    }
+    sends.push(args);
+    return { requestId: `run-${sends.length}`, threadId: `thread-${sends.length}`, turnId: `turn-${sends.length}` };
+  }
   failures.push(command); throw new Error(`Unexpected IPC command: ${command}`);
 }, { shouldMockEvents: true });
 
@@ -370,7 +384,16 @@ try {
   const duplicateHandoff = await request(first.id, "handoff_task_agent", { agentId: createdRole.result.id, prompt: "Review again" });
   check(duplicateHandoff.error && sends.length === 5, "A second handoff must not replace or duplicate the queue");
   await event(1, { kind: "assistantMessageCompleted", finalText: "Coordinator finished" });
+  holdHandoffWrite = true;
+  rejectHandoffStart = true;
   await event(1, { kind: "completed" });
+  check(releaseHandoffWrite && handoffStartAttempts === 0, "Handoff must not start before the start marker is saved");
+  holdHandoffWrite = false;
+  await act(async () => { releaseHandoffWrite!(); });
+  const rejectedHandoff = await request(null, "get_task_pipeline_run", { taskId: first.id, runId: handoff.result.runId });
+  check(rejectedHandoff.result.status === "failed" && rejectedHandoff.result.queuePaused && rejectedHandoff.result.error === "Native validation rejected the handoff", "A confirmed native rejection must remain retryable");
+  rejectHandoffStart = false;
+  await request(null, "update_task_queue", { taskId: first.id, paused: false });
   check(sends.length === 6 && sends[5].taskId === first.id && sends[5].agentPrompt === "Review changes", "Handoff did not start the selected role in the same task");
   check(sends[5].collaborationMode === "plan", "Handoff left the originating turn's Plan mode");
   check(sends[5].prompt.includes("Review the result") && sends[5].prompt.includes("Coordinator finished"), "Handoff lost its prompt or prior conversation");

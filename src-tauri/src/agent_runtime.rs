@@ -967,6 +967,25 @@ pub struct ChatAccepted {
     pub thread_id: String,
     pub turn_id: String,
 }
+
+#[derive(Debug, Serialize)]
+#[serde(tag = "kind", content = "message", rename_all = "camelCase")]
+pub enum ChatStartError {
+    NotStarted(String),
+    StartUncertain(String),
+}
+
+impl From<String> for ChatStartError {
+    fn from(message: String) -> Self {
+        Self::NotStarted(message)
+    }
+}
+
+impl From<&str> for ChatStartError {
+    fn from(message: &str) -> Self {
+        Self::NotStarted(message.to_owned())
+    }
+}
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AgentApproval {
@@ -1331,7 +1350,7 @@ impl AgentRuntime {
             .ok_or("Configure a provider in Settings before using AI.")?;
         custom_provider_completion(app, provider, &model, &instructions, &format!("<working_copy_diff>\n{diff}\n</working_copy_diff>"), &[])
     }
-    pub fn start_chat(&self, app: &AppHandle, request: ChatStart<'_>) -> Result<ChatAccepted, String> {
+    pub fn start_chat(&self, app: &AppHandle, request: ChatStart<'_>) -> Result<ChatAccepted, ChatStartError> {
         let ChatStart { window_label, root, repository, mcp_url, prior_thread, model, effort, mode, goal, goal_objective, input, user_rules, agent_prompt, images, approval_mode, events } = request;
         let developer_instructions = developer_instructions(&user_rules, &agent_prompt);
         let provider = self.active_provider(app, Some(repository))?;
@@ -1401,7 +1420,7 @@ impl AgentRuntime {
             Ok(v) => v,
             Err(e) => {
                 let _ = self.clear_request(&request_id);
-                return Err(e);
+                return Err(ChatStartError::StartUncertain(e));
             }
         };
         let Some(turn_id) = response
@@ -1411,7 +1430,7 @@ impl AgentRuntime {
             .map(str::to_owned)
         else {
             let _ = self.clear_request(&request_id);
-            return Err("App Server did not return a turn ID".into());
+            return Err(ChatStartError::StartUncertain("App Server did not return a turn ID".into()));
         };
         if let Ok(mut r) = self.0.lock() {
             if let Some(active) = r.active.values_mut().find(|a| a.request_id == request_id) {
@@ -1426,7 +1445,7 @@ impl AgentRuntime {
             if let Err(error) = activation {
                 let _ = self.cancel(&request_id);
                 let _ = self.clear_request(&request_id);
-                return Err(error);
+                return Err(ChatStartError::StartUncertain(error));
             }
         }
         self.start_watchdog(app.clone(), request_id.clone(), turn_id.clone());
@@ -3307,6 +3326,12 @@ fn nonce() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn chat_start_errors_distinguish_rejection_from_uncertainty() {
+        assert_eq!(serde_json::to_value(ChatStartError::from("Invalid request")).unwrap(), json!({"kind":"notStarted","message":"Invalid request"}));
+        assert_eq!(serde_json::to_value(ChatStartError::StartUncertain("Timeout".into())).unwrap(), json!({"kind":"startUncertain","message":"Timeout"}));
+    }
+
     #[test]
     fn question_forms_are_enabled_for_new_and_resumed_chats_in_both_modes() {
         for mode in [ChatMode::Default, ChatMode::Plan] {
