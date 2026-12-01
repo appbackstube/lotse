@@ -3,8 +3,19 @@ import assert from "node:assert/strict";
 const values = new Map<string, string>();
 Object.assign(globalThis, { localStorage: { getItem: (name: string) => values.get(name) ?? null, setItem: (name: string, value: string) => values.set(name, value) } });
 const { fileStore } = await import("../src/fileStore.ts");
+const { loadTaskCommentSortDefault, saveTaskCommentSortDefault, sortTaskComments, taskCommentSortStorageKey } = await import("../src/tasks.ts");
 Object.assign(fileStore, { keys: () => [...values.keys()], setJSON: (key: string, value: unknown) => values.set(key, JSON.stringify(value)) });
 Object.assign(fileStore, globalThis.localStorage);
+
+assert.equal(loadTaskCommentSortDefault(), "oldest");
+saveTaskCommentSortDefault("newest");
+assert.equal(loadTaskCommentSortDefault(), "newest");
+values.set(taskCommentSortStorageKey, "invalid");
+assert.equal(loadTaskCommentSortDefault(), "oldest");
+const comments = [{ id: "later", author: "user" as const, body: "Later", createdAt: 20 }, { id: "earlier", author: "agent" as const, body: "Earlier", createdAt: 10 }, { id: "same", author: "user" as const, body: "Same", createdAt: 20 }];
+assert.deepEqual(sortTaskComments(comments, "oldest").map((comment) => comment.id), ["earlier", "later", "same"]);
+assert.deepEqual(sortTaskComments(comments, "newest").map((comment) => comment.id), ["later", "same", "earlier"]);
+assert.equal(comments[0].id, "later");
 
 const { filterVisibleTasks, hasTaskCustomFieldLineBreaks, loadCollapsedTaskIds, loadOpenNewTaskInDrawer, loadTaskCustomFields, loadTaskLocationDefault, loadTaskView, loadTasks, mergeMcpTaskUpdates, moveTask, moveTaskCustomField, moveTaskProjected, moveTaskToBoardIndex, moveTaskWithinStatus, normalizeTask, removeTaskCustomFieldValues, reparentTask, saveCollapsedTaskIds, saveOpenNewTaskInDrawer, saveTaskCustomFields, saveTaskLocationDefault, saveTaskView, saveTasks, timestampTaskUpdates, taskAssetAttachments, taskBoardStatus, taskDepth, taskLocationFields, taskStartEditable, taskStartSelected, taskSubtreeIds, taskCustomFieldUrl, toggleTaskCommentCheckbox } = await import("../src/tasks.ts");
 const checklist = "- [ ] First\n  - [x] Nested\n- Plain";
