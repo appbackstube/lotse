@@ -2293,7 +2293,6 @@ function TaskChangesPanel({ task, repository, model, revision, active, taskRunni
     </div>
     {task && changes && hasPending && <section className="ios-commit-section" aria-label="Commit task changes">
       <div className="ios-chat-composer">
-        <p className="task-changes-diff-basis">Commit includes all staged and unstaged changes.</p>
         <textarea className="ios-chat-textarea ios-commit-message" rows={2} maxLength={4000} value={commitMessage} onChange={(event) => setCommitMessage(event.currentTarget.value)} onKeyDown={(event) => { if ((event.metaKey || event.ctrlKey) && event.key === "Enter") { event.preventDefault(); void commit(); } }} placeholder={task.location === "worktree" ? "Describe this task’s changes…" : "Describe your workspace changes…"} aria-label="Task commit message" />
         <div className="ios-commit-actions">
           <button type="button" className="ios-commit-generate" disabled={busy || generating || taskRunning} onClick={() => void generate()}><Sparkles size={13} /> {generating ? "Writing…" : "Suggest message"}</button>
