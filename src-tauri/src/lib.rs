@@ -171,6 +171,24 @@ fn write_repository_tasks(storage_path: &Path, root: &str, value: &str) -> Resul
 
 fn stored_task_id(task: &Value) -> Option<&str> { task["id"].as_str() }
 
+fn merge_task_comments(saved: Option<&Value>, base: Option<&Value>, incoming: &Value) -> Value {
+    let Some(incoming) = incoming.as_array() else { return incoming.clone(); };
+    let base_by_id: HashMap<_, _> = base.and_then(Value::as_array).into_iter().flatten()
+        .filter_map(|comment| Some((stored_task_id(comment)?, comment))).collect();
+    let incoming_by_id: HashMap<_, _> = incoming.iter()
+        .filter_map(|comment| Some((stored_task_id(comment)?, comment))).collect();
+    let mut comments: Vec<_> = saved.and_then(Value::as_array).into_iter().flatten().filter_map(|comment| {
+        let Some(id) = stored_task_id(comment) else { return Some(comment.clone()); };
+        let Some(previous) = base_by_id.get(id) else { return Some(comment.clone()); };
+        let next = incoming_by_id.get(id)?;
+        Some(if previous == next { comment.clone() } else { (*next).clone() })
+    }).collect();
+    let mut ids: HashSet<_> = comments.iter().filter_map(stored_task_id).map(str::to_owned).collect();
+    comments.extend(incoming.iter().filter(|comment| stored_task_id(comment)
+        .is_some_and(|id| !base_by_id.contains_key(id) && ids.insert(id.to_owned()))).cloned());
+    Value::Array(comments)
+}
+
 fn merge_task_changes(mut saved: Vec<Value>, base: &[Value], incoming: &[Value]) -> Vec<Value> {
     let base_by_id: HashMap<_, _> = base.iter().filter_map(|task| Some((stored_task_id(task)?, task.as_object()?))).collect();
     let incoming_by_id: HashMap<_, _> = incoming.iter().filter_map(|task| Some((stored_task_id(task)?, task.as_object()?))).collect();
@@ -182,6 +200,10 @@ fn merge_task_changes(mut saved: Vec<Value>, base: &[Value], incoming: &[Value])
         for key in previous.keys().chain(next.keys().filter(|key| !previous.contains_key(*key))) {
             if matches!(key.as_str(), "id" | "number" | "sandboxHtml") || previous.get(key) == next.get(key) { continue; }
             match next.get(key) {
+                Some(value) if key == "comments" => {
+                    let comments = merge_task_comments(object.get(key), previous.get(key), value);
+                    object.insert(key.clone(), comments);
+                },
                 Some(value) if key == "updatedAt" && object.get(key).and_then(Value::as_u64) > value.as_u64() => {},
                 Some(value) => { object.insert(key.clone(), value.clone()); },
                 None => { object.remove(key); },
@@ -898,8 +920,18 @@ struct McpContext {
     comments: Vec<ReviewComment>,
     custom_fields: Vec<McpCustomField>,
     tasks: Vec<McpTask>,
+    #[serde(skip)]
+    task_creation_defaults: Option<TaskCreationDefaults>,
     #[serde(default, skip_serializing)]
     github_notifications: Option<Value>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct TaskCreationDefaults {
+    chat_agent: Option<ChatAgent>,
+    location: String,
+    worktree_start: Option<Value>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -3507,6 +3539,7 @@ fn selected_context(input: McpContextInput) -> Result<McpContext, String> {
         comments,
         custom_fields,
         tasks,
+        task_creation_defaults: None,
         github_notifications,
     })
 }
@@ -3530,13 +3563,15 @@ struct McpContextInput {
 #[tauri::command]
 fn set_mcp_context(
     input: McpContextInput,
+    task_creation_defaults: Option<TaskCreationDefaults>,
     app: AppHandle,
     window: WebviewWindow,
     state: State<'_, McpContextState>,
 ) -> Result<(), String> {
     let McpContextInput { repository_root, context, base_oid, mode, base_ref, compare_ref, comments, custom_fields, tasks, github_notifications } = input;
     app.state::<sandbox::SandboxState>().retain_repository(window.label(), repository_root.as_deref());
-    let context = selected_context(McpContextInput { repository_root, context, base_oid, mode, base_ref, compare_ref, comments, custom_fields, tasks, github_notifications })?;
+    let mut context = selected_context(McpContextInput { repository_root, context, base_oid, mode, base_ref, compare_ref, comments, custom_fields, tasks, github_notifications })?;
+    context.task_creation_defaults = task_creation_defaults;
     *state.0.lock().map_err(|error| error.to_string())? = Some(context.clone());
     state
         .1
@@ -4615,7 +4650,20 @@ fn mcp_add_task(state: &McpServerState, arguments: Value) -> Result<Value, Strin
         return Err("The open review changed. Read tasks again.".to_owned());
     }
     let mut task = task_from_input(&context.tasks, input, &context.custom_fields)?;
-    let draft = serde_json::json!({
+    let draft = legacy_task_draft(&task, context.task_creation_defaults.as_ref())?;
+    let repository_root = root.to_string_lossy();
+    let path = frontend_storage_file(&state.app)?;
+    let _guard = FRONTEND_STORAGE_LOCK.lock().map_err(|error| error.to_string())?;
+    let (saved, task_value) = append_legacy_repository_task(&path, &repository_root, draft)?;
+    task.number = task_number(&task_value);
+    context.tasks.push(task);
+    publish_repository_tasks(&state.app, &repository_root, &saved, "legacy-mcp");
+    let payload = serde_json::json!({ "repositoryRoot": root, "task": task_value });
+    Ok(payload)
+}
+
+fn legacy_task_draft(task: &McpTask, defaults: Option<&TaskCreationDefaults>) -> Result<Value, String> {
+    let mut draft = serde_json::json!({
         "id": task.id,
         "createdAt": task.created_at,
         "updatedAt": task.updated_at,
@@ -4630,15 +4678,16 @@ fn mcp_add_task(state: &McpServerState, arguments: Value) -> Result<Value, Strin
         "planReady": task.plan_ready,
         "customFields": task.custom_fields
     });
-    let repository_root = root.to_string_lossy();
-    let path = frontend_storage_file(&state.app)?;
-    let _guard = FRONTEND_STORAGE_LOCK.lock().map_err(|error| error.to_string())?;
-    let (saved, task_value) = append_legacy_repository_task(&path, &repository_root, draft)?;
-    task.number = task_number(&task_value);
-    context.tasks.push(task);
-    publish_repository_tasks(&state.app, &repository_root, &saved, "legacy-mcp");
-    let payload = serde_json::json!({ "repositoryRoot": root, "task": task_value });
-    Ok(payload)
+    if let Some(defaults) = defaults {
+        draft["chatAgent"] = serde_json::to_value(&defaults.chat_agent).map_err(|error| error.to_string())?;
+        draft["location"] = serde_json::json!(defaults.location);
+        draft["worktreeStart"] = serde_json::json!(defaults.worktree_start);
+        if let Some(config) = defaults.chat_agent.as_ref().and_then(|agent| agent.model_config.as_ref()) {
+            draft["chatModel"] = serde_json::json!(config.model);
+            draft["chatEffort"] = serde_json::json!(config.effort);
+        }
+    }
+    Ok(draft)
 }
 
 fn mcp_update_task(state: &McpServerState, arguments: Value) -> Result<Value, String> {
@@ -7241,6 +7290,45 @@ mod tests {
         let expected = vec![serde_json::json!({"id":"child","parentId":null})];
         assert_eq!(merge_task_changes(tree.to_vec(), std::slice::from_ref(&parent), &[]), expected);
         assert_eq!(merge_task_changes(vec![], &[parent], &tree), expected);
+    }
+
+    #[test]
+    fn repository_task_comment_writers_keep_independent_changes() {
+        let directory = std::env::temp_dir().join(format!("lotse-task-comments-{}", agent_id().unwrap()));
+        let path = directory.join("storage.json");
+        let repo = "/repo";
+        let base = save_repository_task_changes(&path, repo, None,
+            r#"[{"id":"task","comments":[{"id":"edited","body":"old"},{"id":"deleted"}]}]"#).unwrap().value;
+        save_repository_task_changes(&path, repo, Some(&base),
+            r#"[{"id":"task","comments":[{"id":"edited","body":"new"},{"id":"first"}]}]"#).unwrap();
+        let saved = save_repository_task_changes(&path, repo, Some(&base),
+            r#"[{"id":"task","comments":[{"id":"edited","body":"old"},{"id":"deleted"},{"id":"second"}]}]"#).unwrap();
+        assert_eq!(parse_task_list(&saved.value).unwrap()[0]["comments"], serde_json::json!([
+            {"id":"edited","body":"new"}, {"id":"first"}, {"id":"second"}
+        ]));
+        fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn legacy_task_creation_keeps_defaults_when_numbered() {
+        let directory = std::env::temp_dir().join(format!("lotse-task-defaults-{}", agent_id().unwrap()));
+        let path = directory.join("storage.json");
+        let defaults = serde_json::json!({
+            "chatAgent": { "id":"role", "title":"Reviewer", "prompt":"Review", "modelConfig":{"model":"openai/gpt-6.2-sol","effort":"medium"} },
+            "location":"worktree", "worktreeStart":{"kind":"remote","branch":"origin/main"}
+        });
+        let settings = serde_json::from_value(defaults.clone()).unwrap();
+        let input = serde_json::from_value(serde_json::json!({"title":"Legacy task"})).unwrap();
+        let task = task_from_input(&[], input, &[]).unwrap();
+        let draft = legacy_task_draft(&task, Some(&settings)).unwrap();
+        let (_, saved) = append_legacy_repository_task(&path, "/repo", draft).unwrap();
+        assert_eq!(saved["number"], 1);
+        for key in ["chatAgent", "location", "worktreeStart"] {
+            assert_eq!(saved[key], defaults[key]);
+        }
+        assert_eq!(saved["chatModel"], defaults["chatAgent"]["modelConfig"]["model"]);
+        assert_eq!(saved["chatEffort"], "medium");
+        fs::remove_dir_all(directory).unwrap();
     }
 
     #[test]

@@ -2960,7 +2960,10 @@ function App() {
     let published: Promise<void> | undefined;
     const publish = () => {
       clearTimeout(timer);
-      return published ??= invoke<void>("set_mcp_context", { input: { repositoryRoot: root, context: activeChatContext, baseOid: review?.baseOid ?? null, mode: comparison?.mode ?? null, baseRef: comparison?.baseRef ?? null, compareRef: comparison?.compareRef ?? null, comments: review?.comments ?? [], customFields, tasks: tasks.map(taskMcpContext), githubNotifications: githubInbox.notificationsContext } }).catch((reason) => { published = undefined; throw reason; });
+      return published ??= invoke<void>("set_mcp_context", {
+        input: { repositoryRoot: root, context: activeChatContext, baseOid: review?.baseOid ?? null, mode: comparison?.mode ?? null, baseRef: comparison?.baseRef ?? null, compareRef: comparison?.compareRef ?? null, comments: review?.comments ?? [], customFields, tasks: tasks.map(taskMcpContext), githubNotifications: githubInbox.notificationsContext },
+        taskCreationDefaults: { chatAgent: defaultAgent, ...taskLocationFields(taskLocationDefault, defaultBranchStart) },
+      }).catch((reason) => { published = undefined; throw reason; });
     };
     syncMcpContextRef.current = publish;
     if (mcpContextRootRef.current !== root) {
@@ -2968,7 +2971,7 @@ function App() {
       void publish().catch((reason) => setError(message(reason)));
     } else timer = setTimeout(() => { void publish().catch((reason) => setError(message(reason))); }, 150);
     return () => clearTimeout(timer);
-  }, [repository?.rootPath, taskStorageRoot, activeChatContext, review?.baseOid, review?.comments, comparison?.mode, comparison?.baseRef, comparison?.compareRef, tasks, customFields, githubInbox.notificationsContext]);
+  }, [repository?.rootPath, taskStorageRoot, activeChatContext, review?.baseOid, review?.comments, comparison?.mode, comparison?.baseRef, comparison?.compareRef, tasks, customFields, githubInbox.notificationsContext, defaultAgent, taskLocationDefault, defaultBranchStart]);
 
   useEffect(() => {
     const clear = (event: KeyboardEvent) => {
