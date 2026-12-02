@@ -157,6 +157,7 @@ export type TaskCustomField = { id: string; name: string; type: "text" | "select
 export type RepositoryTask = {
   github?: import("./github").GitHubLink;
   id: string;
+  number?: number;
   // UTC Unix milliseconds; null when a legacy timestamp is unknown.
   createdAt: number | null;
   updatedAt: number | null;

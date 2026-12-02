@@ -79,6 +79,7 @@ import "./components/SpotlightSearch.css";
 import { revealSearchSource, taskSearchDocuments, workspaceSearchContext, workspaceSearchDocuments, type SearchDocument } from "./spotlight";
 import { MemoryWorkspace } from "@/components/MemoryWorkspace";
 import { TaskGantt, TaskScheduleFields } from "@/components/TaskGantt";
+import { TaskNumber } from "@/components/TaskNumber";
 import { TaskAssetThumbnail } from "@/components/TaskAssetThumbnail";
 import { TaskGitToolbar } from "@/components/TaskGitToolbar";
 import { WindowRepositoryTitle } from "@/components/WindowRepositoryTitle";
@@ -149,7 +150,7 @@ import { PomodoroProvider, PomodoroSettings, PomodoroTimer } from "./components/
 import { normalizePomodoroSettings, pomodoroSettingsKey } from "./pomodoro";
 import { usePromptScheduler } from "./usePromptScheduler";
 import { useTaskControl } from "./useTaskControl";
-import { agentMetadata, argumentsFor, getTask, metadataKeys, playbookMetadata, requiredText, taskMetadata, taskObservation, taskStartPoint, taskSummary } from "./taskControl";
+import { agentMetadata, argumentsFor, getTask, getTaskByReference, metadataKeys, playbookMetadata, requiredText, searchTasks, taskMetadata, taskObservation, taskStartPoint, taskSummary } from "./taskControl";
 import { loadTaskStatuses, reconcileTaskStatuses, resolveTaskStatus, saveTaskStatuses, taskStatusFields, taskStatusStorageKey, type TaskStatusSettings as StatusSettings, type TaskStatus } from "./taskStatuses";
 import { TaskStatusSettings } from "./components/TaskStatusSettings";
 import { finishSchedule, type PromptSchedule } from "./promptSchedules";
@@ -2530,25 +2531,27 @@ function App() {
   const [taskChangesRevision, setTaskChangesRevision] = useState(0);
   const [taskGitAction, setTaskGitAction] = useState<"fetch" | "pull" | "push" | null>(null);
   const [tasks, replaceTasks] = useState<RepositoryTask[]>([]);
+  const tasksRef = useRef(tasks);
+  const repositoryRef = useRef(repository);
+  repositoryRef.current = repository;
+  const [taskStorageRoot, setTaskStorageRoot] = useState<string | null>(null);
   const [taskStatuses, setTaskStatusSettings] = useState(() => loadTaskStatuses(repositoryRoot));
   const boardStatusColumns = taskStatuses.statuses;
   const setTasks = useCallback((update: RepositoryTask[] | ((current: RepositoryTask[]) => RepositoryTask[])) => {
-    const now = Date.now();
-    replaceTasks((current) => {
-      const next = typeof update === "function" ? update(current) : update;
-      return timestampTaskUpdates(current, reconcileTaskStatuses(next, loadTaskStatuses(repositoryRoot)), now);
-    });
-  }, [repositoryRoot]);
+    if (!repositoryRoot || taskStorageRoot !== repositoryRoot || repositoryRef.current?.rootPath !== repositoryRoot) return;
+    const current = tasksRef.current;
+    const next = typeof update === "function" ? update(current) : update;
+    const updated = timestampTaskUpdates(current, reconcileTaskStatuses(next, loadTaskStatuses(repositoryRoot)));
+    tasksRef.current = updated;
+    replaceTasks(updated);
+    saveTasks(repositoryRoot, updated);
+  }, [repositoryRoot, taskStorageRoot]);
   const [boardDropTarget, setBoardDropTarget] = useState<{ status: TaskBoardStatus; taskId: string | null; position: "before" | "after" } | null>(null);
   const [customFields, setCustomFields] = useState(loadTaskCustomFields);
   const [customFieldError, setCustomFieldError] = useState("");
-  const tasksRef = useRef(tasks);
   const syncMcpContextRef = useRef<() => Promise<void>>(async () => {});
   const mcpContextRootRef = useRef<string | null | undefined>(undefined);
-  const repositoryRef = useRef(repository);
-  repositoryRef.current = repository;
   const taskDeletionBusyRef = useRef(false);
-  const [taskStorageRoot, setTaskStorageRoot] = useState<string | null>(null);
   const githubInbox = useGitHubInbox({
     rootPath: repository?.rootPath, ready: !!repository && taskStorageRoot === repository.rootPath, tasks, setTasks,
     makeTask: (item) => normalizeTask({ id: crypto.randomUUID(), title: item.title, ...taskLocationFields(taskLocationDefault, repository ? loadDefaultBranchStart(repository.rootPath) : null),
@@ -2959,7 +2962,8 @@ function App() {
     setTaskFilter("");
     setBoardDrawerOpen(false);
     setBoardAddingSubtaskId(null);
-    replaceTasks(root ? loadTasks(root, chatDefaults) : []);
+    tasksRef.current = root ? loadTasks(root, chatDefaults) : [];
+    replaceTasks(tasksRef.current);
     setTaskStorageRoot(root);
     setSelectedTaskId(null);
     setTaskAssetSelections({});
@@ -2975,14 +2979,8 @@ function App() {
   useEffect(() => { resetRepositoryTasks(repositoryRoot); }, [repositoryRoot]);
 
   useEffect(() => {
-    if (repositoryRoot && taskStorageRoot === repositoryRoot) saveTasks(repositoryRoot, tasks);
-  }, [repositoryRoot, taskStorageRoot, tasks]);
-
-  useEffect(() => {
     if (repositoryRoot && taskStorageRoot === repositoryRoot) saveTaskView(repositoryRoot, taskView);
   }, [repositoryRoot, taskStorageRoot, taskView]);
-
-  useEffect(() => { tasksRef.current = tasks; }, [tasks]);
 
   useEffect(() => {
     if (repositoryRoot && taskStorageRoot === repositoryRoot) saveCollapsedTaskIds(repositoryRoot, collapsedTaskIds);
@@ -3030,10 +3028,14 @@ function App() {
       if (event.key === "chaoticreview.close-kanban-modal-on-outside-click") setCloseKanbanModalOnOutsideClick(loadCloseKanbanModalOnOutsideClick());
       if (event.key === customFieldsStorageKey) setCustomFields(loadTaskCustomFields());
       if (event.key === authOnboardingStorageKey && event.newValue !== null) setAuthOnboardingOpen(false);
-      if (repositoryRoot && event.key === taskStorageKey(repositoryRoot)) replaceTasks(loadTasks(repositoryRoot, chatDefaults));
+      if (repositoryRoot && event.key === taskStorageKey(repositoryRoot)) {
+        tasksRef.current = loadTasks(repositoryRoot, chatDefaults);
+        replaceTasks(tasksRef.current);
+      }
       if (repositoryRoot && event.key === taskStatusStorageKey(repositoryRoot)) {
         setTaskStatusSettings(loadTaskStatuses(repositoryRoot));
-        replaceTasks(loadTasks(repositoryRoot, chatDefaults));
+        tasksRef.current = loadTasks(repositoryRoot, chatDefaults);
+        replaceTasks(tasksRef.current);
       }
       if (repositoryRoot && event.key === "chaoticreview.task-view") {
         const view = loadTaskView(repositoryRoot);
@@ -3073,7 +3075,10 @@ function App() {
     let published: Promise<void> | undefined;
     const publish = () => {
       clearTimeout(timer);
-      return published ??= invoke<void>("set_mcp_context", { input: { repositoryRoot: root, context: activeChatContext, baseOid: review?.baseOid ?? null, mode: comparison?.mode ?? null, baseRef: comparison?.baseRef ?? null, compareRef: comparison?.compareRef ?? null, comments: review?.comments ?? [], customFields, tasks: tasks.map(taskMcpContext), githubNotifications: githubInbox.notificationsContext } }).catch((reason) => { published = undefined; throw reason; });
+      return published ??= invoke<void>("set_mcp_context", {
+        input: { repositoryRoot: root, context: activeChatContext, baseOid: review?.baseOid ?? null, mode: comparison?.mode ?? null, baseRef: comparison?.baseRef ?? null, compareRef: comparison?.compareRef ?? null, comments: review?.comments ?? [], customFields, tasks: tasks.map(taskMcpContext), githubNotifications: githubInbox.notificationsContext },
+        taskCreationDefaults: { chatAgent: defaultAgent, ...taskLocationFields(taskLocationDefault, defaultBranchStart) },
+      }).catch((reason) => { published = undefined; throw reason; });
     };
     syncMcpContextRef.current = publish;
     if (mcpContextRootRef.current !== root) {
@@ -3081,7 +3086,7 @@ function App() {
       void publish().catch((reason) => setError(message(reason)));
     } else timer = setTimeout(() => { void publish().catch((reason) => setError(message(reason))); }, 150);
     return () => clearTimeout(timer);
-  }, [repository?.rootPath, taskStorageRoot, activeChatContext, review?.baseOid, review?.comments, comparison?.mode, comparison?.baseRef, comparison?.compareRef, tasks, customFields, githubInbox.notificationsContext]);
+  }, [repository?.rootPath, taskStorageRoot, activeChatContext, review?.baseOid, review?.comments, comparison?.mode, comparison?.baseRef, comparison?.compareRef, tasks, customFields, githubInbox.notificationsContext, defaultAgent, taskLocationDefault, defaultBranchStart]);
 
   useEffect(() => {
     const clear = (event: KeyboardEvent) => {
@@ -3158,17 +3163,11 @@ function App() {
         : null;
       timeline = plan?.timeline ?? timeline;
       const messages = update.kind === "failed" ? [] : persistedChatEntries(timeline);
-      const handoffPending = !!run.pipeline?.handoffFrom || !!(repositoryRef.current && (chatQueuesRef.current[taskQueueKey(repositoryRef.current.rootPath, taskId)] ?? []).some((item) => item.pipeline?.handoffFrom === run.messageId));
-      const updateTasks = (current: RepositoryTask[]) => current.map((task) => {
+      setTasks((current) => current.map((task) => {
         if (task.id !== taskId) return task;
         const history = [...task.chatMessages.map((entry) => entry.id === run.messageId ? { ...entry, runStatus, runError: update.kind === "failed" ? update.message : undefined } : entry.id === plan?.savedPlan?.id ? plan.savedPlan : entry), ...messages];
         return { ...task, chatMessages: history, planReady: plan?.isPlan ?? false, unreadAgentResult: update.kind !== "cancelled" };
-      });
-      if (run.pipeline || handoffPending) {
-        const next = updateTasks(tasksRef.current);
-        tasksRef.current = next; setTasks(next);
-        if (repositoryRef.current) saveTasks(repositoryRef.current.rootPath, next);
-      } else setTasks(updateTasks);
+      }));
       if (run.schedule) void finishSchedule(run.schedule, update.kind, update.kind === "failed" ? update.message ?? "Agent failed" : null).catch((reason) => setError(message(reason)));
       const nextRuns = { ...taskRunsRef.current }; delete nextRuns[taskId]; taskRunsRef.current = nextRuns; setTaskRuns(nextRuns);
       const key = repositoryRef.current ? taskQueueKey(repositoryRef.current.rootPath, taskId) : null;
@@ -3580,8 +3579,6 @@ function App() {
           if (!task) throw new Error("The task no longer exists.");
           const drawing = applyTaskDrawingUpdate(task.drawing, update);
           const next = timestampTaskUpdates(tasksRef.current, tasksRef.current.map((current) => current.id === taskId ? { ...current, drawing } : current));
-          tasksRef.current = next;
-          saveTasks(repositoryRoot, next);
           flushSync(() => setTasks(next));
           await fileStore.flush();
           await emit(`task-drawing-result-${requestId}`, { drawing });
@@ -3595,19 +3592,6 @@ function App() {
 
   useEffect(() => {
     let queue = Promise.resolve();
-    const acceptSaved = ({ repositoryRoot, taskId, html, updatedAt = Date.now() }: { repositoryRoot: string; taskId: string; html: string; updatedAt?: number }) => {
-      fileStore.acceptTaskSandbox(taskStorageKey(repositoryRoot), taskId, html, updatedAt);
-      if (repositoryRef.current?.rootPath !== repositoryRoot) return;
-      flushSync(() => replaceTasks((current) => {
-        if (!current.some((task) => task.id === taskId && (task.sandboxHtml !== html || (task.updatedAt ?? 0) < updatedAt))) return current;
-        const next = current.map((task) => task.id === taskId ? { ...task, sandboxHtml: html, updatedAt: Math.max(updatedAt, task.updatedAt ?? 0) } : task);
-        tasksRef.current = next;
-        return next;
-      }));
-    };
-    const saved = listen<{ repositoryRoot: string; taskId: string; html: string; updatedAt: number }>("task-sandbox-saved", (event) => {
-      try { acceptSaved(event.payload); } catch (reason) { setError(message(reason)); }
-    });
     const updated = getCurrentWindow().listen<{ repositoryRoot: string; taskId: string; requestId: string; update: unknown }>("mcp-task-sandbox-update", (event) => {
       const { repositoryRoot, taskId, requestId, update } = event.payload;
       queue = queue.then(async () => {
@@ -3615,10 +3599,11 @@ function App() {
           if (repositoryRef.current?.rootPath !== repositoryRoot) throw new Error("Repository changed. Read the task again.");
           const task = tasksRef.current.find((task) => task.id === taskId);
           if (!task) throw new Error("The task no longer exists.");
-          const html = await applyTaskSandboxUpdate(task.sandboxHtml, update);
+          await applyTaskSandboxUpdate(task.sandboxHtml, update);
           await fileStore.flush();
-          const updatedAt = await invoke<number>("save_task_sandbox", { repositoryRoot, taskId, update });
-          acceptSaved({ repositoryRoot, taskId, html, updatedAt });
+          const saved = await invoke<{ value: string; revision: number; updatedAt: number }>("save_task_sandbox", { repositoryRoot, taskId, update });
+          fileStore.acceptRepositoryTasks(taskStorageKey(repositoryRoot), saved);
+          const { updatedAt } = saved;
           await emit(`task-sandbox-result-${requestId}`, { saved: true, updatedAt });
         } catch (reason) {
           setError(message(reason));
@@ -3626,17 +3611,10 @@ function App() {
         }
       }).catch((reason) => setError(message(reason)));
     });
-    return () => { void updated.then((unlisten) => unlisten()); void saved.then((unlisten) => unlisten()); };
+    return () => { void updated.then((unlisten) => unlisten()); };
   }, []);
 
   useEffect(() => {
-    const added = listen<{ repositoryRoot: string; task: unknown }>("mcp-task-added", (event) => {
-      if (event.payload.repositoryRoot !== repository?.rootPath) return;
-      const task = normalizeTask(event.payload.task, chatDefaults);
-      if (task) {
-        setTasks((current) => current.some((currentTask) => currentTask.id === task.id) ? current : [...current, { ...task, chatAgent: task.chatAgent ?? defaultAgent, ...(!task.chatAgent ? agentChatConfig(defaultAgent) : {}), ...taskLocationFields(taskLocationDefault, loadDefaultBranchStart(event.payload.repositoryRoot)) }]);
-      }
-    });
     const updated = listen<{ repositoryRoot: string; tasks: Pick<RepositoryTask, "id" | "createdAt" | "updatedAt" | "title" | "parentId" | "color" | "manualStatus" | "completed" | "planReady">[]; fieldChanges?: { taskId: string; values: Record<string, string | null> }; descriptionChange?: { taskId: string; description: string } }>("mcp-tasks-updated", (event) => {
       if (event.payload.repositoryRoot !== repository?.rootPath) return;
       setTasks((current) => mergeMcpTaskUpdates(current, event.payload.tasks, event.payload.fieldChanges, event.payload.descriptionChange));
@@ -3656,8 +3634,8 @@ function App() {
       setTasks((current) => current.map((task) => task.id === event.payload.taskId
         ? { ...task, updatedAt: event.payload.updatedAt, comments: task.comments.map((comment) => comment.id === event.payload.comment.id && comment.author === "agent" ? event.payload.comment : comment) } : task));
     });
-    return () => { void added.then((unlisten) => unlisten()); void updated.then((unlisten) => unlisten()); void assetsAdded.then((unlisten) => unlisten()); void commentAdded.then((unlisten) => unlisten()); void commentUpdated.then((unlisten) => unlisten()); };
-  }, [repository?.rootPath, chatDefaults, defaultAgent, taskLocationDefault, setTasks]);
+    return () => { void updated.then((unlisten) => unlisten()); void assetsAdded.then((unlisten) => unlisten()); void commentAdded.then((unlisten) => unlisten()); void commentUpdated.then((unlisten) => unlisten()); };
+  }, [repository?.rootPath, setTasks]);
 
   const visibleFiles = useMemo(() => {
     const query = filter.trim().toLowerCase();
@@ -4666,8 +4644,8 @@ function App() {
     // Persist before a repository switch can replace React's task state.
     const previous = active ? tasksRef.current : loadTasks(rootPath, chatDefaults);
     const next = timestampTaskUpdates(previous, previous.map(update));
-    saveTasks(rootPath, next);
-    if (active) { tasksRef.current = next; setTasks((current) => current.map(update)); }
+    if (active) setTasks(next);
+    else saveTasks(rootPath, next);
     void fileStore.flush().catch((reason) => setError(message(reason)));
   };
 
@@ -4717,8 +4695,7 @@ function App() {
     removed.forEach((task) => { void invoke("delete_task_assets", { taskId: task.id }).catch((reason) => setError(message(reason))); });
     setTaskTerminals((current) => current.filter((terminal) => !terminal.taskId || !ids.has(terminal.taskId)));
     const remaining = tasksRef.current.filter((task) => !ids.has(task.id));
-    tasksRef.current = remaining; setTasks(remaining);
-    if (repository) saveTasks(repository.rootPath, remaining);
+    setTasks(remaining);
     setTaskDrafts((current) => Object.fromEntries(Object.entries(current).filter(([id]) => !ids.has(id))));
     setTaskAssetSelections((current) => Object.fromEntries(Object.entries(current).filter(([id]) => !ids.has(id))));
     setNewTaskDrafts((current) => Object.fromEntries(Object.entries(current).filter(([id]) => id === "root" || !ids.has(id))));
@@ -5460,7 +5437,7 @@ function App() {
         const source = visibleReview ?? reviewRunSessionRef.current;
         if (!source) throw new Error("The review conversation is unavailable.");
         const entries = persistedChatEntries(aiChatTimelineRef.current);
-        const next = { ...source, chatMessages: [...source.chatMessages, ...entries, userMessage].slice(-100) };
+        const next = { ...source, chatMessages: [...source.chatMessages, ...entries, userMessage] };
         reviewRunSessionRef.current = next;
         assistantSteerBoundariesRef.current.get(accepted)?.markSteered(entries);
         aiChatTimelineRef.current = []; setAiChatTimeline([]);
@@ -6159,9 +6136,9 @@ function App() {
       const commit = async (update: (current: RepositoryTask[]) => RepositoryTask[]) => {
         await ensureActive();
         const next = timestampTaskUpdates(tasksRef.current, update(tasksRef.current));
-        tasksRef.current = next; setTasks(next); saveTasks(request.repositoryRoot, next);
+        setTasks(next);
         try { await fileStore.flush(); } catch (error) { throw new Error(`Operation outcome uncertain: ${message(error)}`); }
-        return next;
+        return loadTasks(request.repositoryRoot, chatDefaults);
       };
       const snapshot = (task: RepositoryTask) => taskObservation(task, { starting: taskStartingRef.current.has(task.id), running: !!taskRunsRef.current[task.id], approvalId: taskRunsRef.current[task.id]?.approval?.requestId, inputId: taskRunsRef.current[task.id]?.input?.requestId,
         queuePaused: pausedQueueKeysRef.current.has(taskQueueKey(request.repositoryRoot, task.id)), queueIds: (chatQueuesRef.current[taskQueueKey(request.repositoryRoot, task.id)] ?? []).map((item) => item.id) });
@@ -6261,11 +6238,10 @@ function App() {
       if (request.name === "get_tasks") {
         if (args.query !== undefined && typeof args.query !== "string") throw new Error("Query must be text.");
         if (args.status !== undefined && !boardStatusColumns.some((status) => status.id === args.status)) throw new Error("Invalid task status.");
-        const query = String(args.query ?? "").toLowerCase();
-        return { repositoryRoot: request.repositoryRoot, customFields, statuses: boardStatusColumns, defaultStatus: taskStatuses.defaultStatus, tasks: tasksRef.current.filter((task) => (!args.status || taskBoardStatus(task) === args.status) && `${task.title}\n${task.description}`.toLowerCase().includes(query)).map(taskSummary) };
+        return { repositoryRoot: request.repositoryRoot, customFields, statuses: boardStatusColumns, defaultStatus: taskStatuses.defaultStatus, tasks: searchTasks(tasksRef.current, String(args.query ?? ""), args.status).map(taskSummary) };
       }
       if (request.name === "get_task_execution") { const task = getTask(tasksRef.current, args.taskId); return { id: task.id, execution: snapshot(task) }; }
-      if (request.name === "get_task") { const task = getTask(tasksRef.current, args.taskId); return { ...taskSummary(task), agent: task.chatAgent ?? null, drawing: readTaskDrawing(task.drawing), comments: task.comments, assets: task.assets, chatMessages: task.chatMessages, model: task.chatModel, effort: task.chatEffort, mode: task.chatMode, worktree: task.worktree, queue: (chatQueuesRef.current[taskQueueKey(request.repositoryRoot, task.id)] ?? []).map(({ id, body, mode, model, effort, pipeline }) => ({ id, body, mode, model, effort, pipeline: pipeline ?? null })), execution: { ...snapshot(task), progress: taskRunsRef.current[task.id]?.status ?? null, liveMessages: taskRunsRef.current[task.id]?.timeline ?? [], question: taskRunsRef.current[task.id]?.input ?? null, approval: taskRunsRef.current[task.id]?.approval ?? null } }; }
+      if (request.name === "get_task") { const task = getTaskByReference(tasksRef.current, args.taskId); return { ...taskSummary(task), agent: task.chatAgent ?? null, drawing: readTaskDrawing(task.drawing), comments: task.comments, assets: task.assets, chatMessages: task.chatMessages, model: task.chatModel, effort: task.chatEffort, mode: task.chatMode, worktree: task.worktree, queue: (chatQueuesRef.current[taskQueueKey(request.repositoryRoot, task.id)] ?? []).map(({ id, body, mode, model, effort, pipeline }) => ({ id, body, mode, model, effort, pipeline: pipeline ?? null })), execution: { ...snapshot(task), progress: taskRunsRef.current[task.id]?.status ?? null, liveMessages: taskRunsRef.current[task.id]?.timeline ?? [], question: taskRunsRef.current[task.id]?.input ?? null, approval: taskRunsRef.current[task.id]?.approval ?? null } }; }
       if (request.name === "get_task_start_context") { const branches = await invoke<BranchRefs>("list_branch_refs"); return { branches: branches.refs, remoteBranches: branches.remoteRefs, customFields, statuses: boardStatusColumns, defaultStatus: taskStatuses.defaultStatus, defaultLocation: taskLocationDefault, defaultBranchStart: loadDefaultBranchStart(request.repositoryRoot), newBranchPrefix: loadBranchPrefix(repositoryRef.current!.rootPath), defaultPlanMode: false, locations: ["workspace", "worktree", "existing"], startKinds: ["workspace", "branch", "remote", "existing"] }; }
       if (request.name === "create_task" || request.name === "add_task") {
         const title = requiredText(args.title, "Title", 500);
@@ -6504,10 +6480,13 @@ function App() {
     if (taskId) setTasks((current) => moveTaskWithinStatus(current, sourceTask.id, taskId, position));
   };
 
+  const TaskHeading = inlineTaskMode ? "h2" : DialogTitle;
   const taskDetailContent = (
     <Tabs.Root value={boardTab} onValueChange={(value) => { const tab = value as BoardTab; setBoardTab(tab); if (repository && selectedTask) saveBoardTab(repository.rootPath, selectedTask.id, tab); }} className="flex min-h-0 flex-1 flex-col">
       <header className={`task-modal-toolbar ${inlineTaskMode ? "task-inline-toolbar" : ""}`}>
-        {inlineTaskMode ? <h2 className="task-modal-title" title={selectedTask?.title}>{selectedTask?.title ?? "Select a task"}</h2> : <DialogTitle className="task-modal-title" title={selectedTask?.title}>{selectedTask?.title ?? "Task"}</DialogTitle>}
+        <TaskHeading className="task-modal-title" title={selectedTask?.title}>
+          <span className="task-modal-title-text">{selectedTask?.title ?? (inlineTaskMode ? "Select a task" : "Task")}</span><TaskNumber number={selectedTask?.number} />
+        </TaskHeading>
         <Tabs.List className="task-modal-tabs" aria-label="Task panels">
           <Tabs.Tab value="detail" className="task-board-modal-tab">Detail</Tabs.Tab>
           <Tabs.Tab value="draw" className="task-board-modal-tab">Draw</Tabs.Tab>
@@ -7134,7 +7113,7 @@ function App() {
                       const color = taskColors.find((item) => item.value === task.color)!;
                       const visibleCustomFields = customFields.filter((field) => field.showOnCards && taskCustomFieldLabel(task, field));
                       return <SortableBoardTask key={task.id} id={task.id} index={index} group={group.key}>{({ ref, isDragging }) => <div ref={taskFilter.trim() ? undefined : ref} tabIndex={0} role="group" data-drop-position={boardDropTarget?.taskId === task.id ? boardDropTarget.position : undefined} aria-label={taskFilter.trim() ? task.title : `Drag ${task.title}`} onClick={(event) => { if (event.currentTarget.contains(event.target as Node) && !event.defaultPrevented && !(event.target as HTMLElement).closest("button, input, textarea")) openBoardTask(task); }} className={`task-board-card rounded-lg border bg-[#0B110E] p-3 ${isDragging ? "task-row-dragging" : ""}`} style={{ borderLeftColor: task.color === "clear" ? undefined : color.color, borderLeftWidth: task.color === "clear" ? undefined : 3, cursor: taskFilter.trim() ? "default" : undefined }}>
-                        <div className="flex items-start gap-2"><button type="button" onClick={() => openBoardTask(task)} className="pointer-events-none min-w-0 flex-1 break-words text-left text-sm font-medium text-[#E8FFF0] hover:underline">{task.title}</button>{renderTaskOptions(task)}</div>
+                        <div className="flex items-start gap-2"><button type="button" onClick={() => openBoardTask(task)} className="pointer-events-none min-w-0 flex-1 break-words text-left text-sm font-medium text-[#E8FFF0] hover:underline">{task.title}<TaskNumber number={task.number} /></button>{renderTaskOptions(task)}</div>
                         {parent && <p className="mt-1 truncate text-[11px] text-[#7C9B88]" title={parent.title}>↳ {parent.title}</p>}
                         {(visibleCustomFields.length > 0 || attention || run && !run.input && !run.approval) && <div className="mt-2 flex flex-wrap items-start gap-x-3 gap-y-1">{visibleCustomFields.map((field, fieldIndex) => <span key={field.id} className={`min-w-0 max-w-full text-xs text-[#7C9B88] ${fieldIndex > 0 ? "border-l border-[#7C9B88]/35 pl-3" : ""} ${field.multiline ? "whitespace-pre-wrap [overflow-wrap:anywhere]" : "truncate"}`} title={`${field.name}: ${taskCustomFieldLabel(task, field)}`}>{field.name}: <TaskCustomFieldValue task={task} field={field} /></span>)}{attention && <span role="status" className={`task-attention ${run?.input || run?.approval ? "task-attention-waiting" : ""}`}><CircleAlert size={12} />{attention}</span>}{run && !run.input && !run.approval && <LoaderCircle size={13} className="shrink-0 animate-spin" aria-label="Task running" />}</div>}
                         {boardAddingSubtaskId === task.id && <form onSubmit={(event) => { event.preventDefault(); createTask(task.id, group.status); }} className="mt-2 flex gap-1"><Input autoFocus value={newTaskDrafts[task.id] ?? ""} onChange={(event) => { const value = event.currentTarget.value; setNewTaskDrafts((current) => ({ ...current, [task.id]: value })); }} onKeyDown={(event) => { if (event.key === "Escape") setBoardAddingSubtaskId(null); }} placeholder="Subtask title" aria-label={`New subtask for ${task.title}`} className="h-8 min-w-0 flex-1 px-2 text-xs" /><button type="submit" className="quiet-button h-8 px-2 text-xs">Add</button></form>}
@@ -7172,7 +7151,7 @@ function App() {
                   <div className="task-row-content min-w-0">
                     <div className="task-row-heading flex min-w-0 items-start gap-1">
                       {hasChildren && <button type="button" aria-expanded={!collapsed} aria-label={`${collapsed ? "Expand" : "Collapse"} ${task.title}`} onClick={(event) => { event.stopPropagation(); setCollapsedTaskIds((current) => { const next = new Set(current); if (next.has(task.id)) next.delete(task.id); else next.add(task.id); return next; }); }} className="mt-[3px] grid size-6 shrink-0 place-items-center text-[#7C9B88] hover:text-[#E8FFF0]">{collapsed ? <ChevronRight size={15} /> : <ChevronDown size={15} />}</button>}
-                      <button type="button" onClick={() => openBoardTask(task)} className={`min-w-0 flex-1 break-words text-left text-sm font-medium ${task.completed ? "line-through opacity-60" : ""}`}>{task.title}</button>
+                      <button type="button" onClick={() => openBoardTask(task)} className={`min-w-0 flex-1 break-words text-left text-sm font-medium ${task.completed ? "line-through opacity-60" : ""}`}>{task.title}<TaskNumber number={task.number} /></button>
                     </div>
                     {(run || status || attention) && <div className="task-row-meta flex flex-wrap items-center gap-1.5 text-xs text-[#7C9B88]">{run && !run.input && !run.approval && <LoaderCircle size={14} className="animate-spin" aria-label="Planning" />}{status}{attention && <span role="status" className={`task-attention ${run?.input || run?.approval ? "task-attention-waiting" : ""}`}><CircleAlert size={12} />{attention}</span>}</div>}
                     {customFields.filter((field) => field.showOnCards && taskCustomFieldLabel(task, field)).map((field) => <div key={field.id} className={`text-xs text-[var(--ios-secondary-label)] ${field.multiline ? "whitespace-pre-wrap [overflow-wrap:anywhere]" : "truncate"}`} title={`${field.name}: ${taskCustomFieldLabel(task, field)}`}>{field.name}: <TaskCustomFieldValue task={task} field={field} /></div>)}
@@ -7349,8 +7328,8 @@ function App() {
               const active = repositoryRef.current?.rootPath === rootPath;
               const previous = active ? tasksRef.current : loadTasks(rootPath, chatDefaults);
               const next = timestampTaskUpdates(previous, previous.map(update));
-              saveTasks(rootPath, next);
-              if (active) { tasksRef.current = next; setTasks((current) => current.map(update)); }
+              if (active) setTasks(next);
+              else saveTasks(rootPath, next);
             }} />}</TaskSurface>
           </div>
           {sandboxSupported && <div id="task-sandbox-panel" role="tabpanel" aria-labelledby="task-sandbox-tab" data-active={taskDetailsTab === "sandbox"} className="task-tab-panel min-h-0 flex-1" style={{ display: taskDetailsTab === "sandbox" ? undefined : "none" }}>

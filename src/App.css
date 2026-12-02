@@ -611,7 +611,7 @@ textarea:focus-visible {
 .task-gantt-task-content { display: flex; min-width: 0; flex: 1; flex-direction: column; gap: 2px; }
 .task-gantt-label > span, .task-gantt-dates { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11px; color: var(--ios-secondary-label); }
 .task-gantt-heading { display: flex; height: 18px; min-height: 18px; align-items: center; color: var(--ios-label); }
-.task-gantt-heading strong { min-width: 0; flex: 1; line-height: 18px; }
+.task-gantt-heading strong { min-width: 0; line-height: 18px; }
 .task-gantt-agent-status { display: flex; width: 16px; height: 16px; flex: 0 0 16px; align-items: center; justify-content: center; }
 .task-gantt-agent-status:empty { display: none; }
 .task-gantt-agent-status .task-attention { width: 16px; justify-content: center; gap: 0; padding: 0; font-size: 0; }
@@ -648,7 +648,9 @@ textarea:focus-visible {
 .task-board-modal-tab[data-active] { background: var(--ios-fill); color: var(--ios-label); }
 .task-board-modal-tab:focus-visible { outline: 2px solid var(--ios-tint); outline-offset: 2px; }
 .task-modal-toolbar { display: flex; min-height: 64px; flex-shrink: 0; align-items: center; gap: 20px; border-bottom: 1px solid var(--ios-separator); padding: 12px 16px; }
-.task-modal-title { min-width: 0; max-width: 260px; overflow: hidden; color: var(--ios-label); font-size: 15px; font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }
+.task-modal-title { display: flex; align-items: baseline; min-width: 0; max-width: 260px; overflow: hidden; color: var(--ios-label); font-size: 15px; font-weight: 600; }
+.task-modal-title > .task-number, .task-gantt-heading > .task-number { flex-shrink: 0; margin-inline-start: .45em; }
+.task-modal-title-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .task-modal-tabs { display: inline-flex; flex-shrink: 0; align-items: center; gap: 2px; border-radius: 9px; background: var(--ios-fill); padding: 3px; }
 .task-modal-tabs .task-board-modal-tab { min-height: 27px; padding: 0 11px; font-size: 12px; }
 .task-modal-tabs .task-board-modal-tab[data-active], .task-modal-tabs .task-board-modal-tab[aria-selected="true"] { background: var(--ios-elevated-background); color: var(--ios-label); box-shadow: 0 1px 3px rgb(0 0 0 / .08); }
@@ -1181,6 +1183,7 @@ select { color-scheme: light dark; }
 /* Keep the task itself prominent; secondary properties share one quiet surface. */
 .task-details-form { container-type: inline-size; padding: 16px; }
 .task-details-form > * + * { margin-top: 16px; }
+.task-number { color: var(--ios-secondary-label); font-size: .85em; font-weight: 500; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .task-details-title { display: block; }
 .task-details-title-input {
   height: auto;

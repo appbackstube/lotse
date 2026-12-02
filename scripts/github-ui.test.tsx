@@ -1,12 +1,12 @@
 // Open /scripts/github-ui.html through the Vite dev server. Uses synthetic IPC only.
-import React, { act, useEffect, useState } from "react";
+import React, { act, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { mockWindows } from "@tauri-apps/api/mocks";
 import { mockIPC } from "./mockTauri";
 import { emit } from "@tauri-apps/api/event";
 import { GitHubInbox, GitHubSettings } from "../src/components/GitHubInbox";
 import { useGitHubInbox, type GitHubInboxController } from "../src/useGitHubInbox";
-import { initializeFileStore } from "../src/fileStore";
+import { fileStore, initializeFileStore } from "../src/fileStore";
 import { taskStorageKey, loadTasks, normalizeTask, saveTasks } from "../src/tasks";
 import type { RepositoryTask } from "../src/types";
 import "../src/App.css";
@@ -34,11 +34,20 @@ let repositoryResponse: Promise<{ id: number; fullName: string }> | undefined;
 const writes: Record<string, unknown>[] = [];
 const itemReads: number[] = [];
 const storage: Record<string, string> = {};
+let taskRevision = 0;
 let remote = { number: 3, kind: "issue", title: "Fix keyboard navigation", description: "Preserve focus when opening the inbox.", state: "open", url: "https://github.com/owner/repo/issues/3" };
 mockWindows("main");
 mockIPC(async (command, args: any) => {
   if (command === "load_frontend_storage") return storage;
-  if (command === "set_frontend_storage") { if (failStorage) throw new Error("Synthetic storage failure"); storage[args.key] = args.value; return; }
+  if (command === "set_frontend_storage") {
+    if (failStorage) throw new Error("Synthetic storage failure");
+    storage[args.key] = args.value;
+    if (args.key === taskStorageKey("/synthetic-repo")) {
+      storage[args.key] = JSON.stringify(JSON.parse(args.value).map((task: RepositoryTask) => ({ ...task, number: 1 })));
+      return { value: storage[args.key], revision: ++taskRevision };
+    }
+    return;
+  }
   if (command === "github_connection") return connected ? { id: accountId, login: accountId === 1 ? "alice" : "bob" } : null;
   if (command === "github_repository") return repositoryResponse ?? { id: 2, fullName: "owner/repo" };
   if (command === "github_disconnect") { connected = false; await emit("github-connection-changed"); return; }
@@ -52,16 +61,24 @@ mockIPC(async (command, args: any) => {
 
 let controller: GitHubInboxController;
 let tasks: RepositoryTask[] = [];
-let changeTasks: React.Dispatch<React.SetStateAction<RepositoryTask[]>>;
+let changeTasks: (update: (tasks: RepositoryTask[]) => RepositoryTask[]) => void;
 let remount: () => void;
 let changeRoot: React.Dispatch<React.SetStateAction<string>>;
 function Fixture() {
   const [rootPath, setRootPath] = useState("/synthetic-repo");
   changeRoot = setRootPath;
   const [value, setValue] = useState(() => loadTasks("/synthetic-repo"));
-  tasks = value; changeTasks = setValue;
-  useEffect(() => saveTasks("/synthetic-repo", value), [value]);
-  controller = useGitHubInbox({ rootPath, ready: true, tasks: value, setTasks: setValue,
+  const current = useRef(value);
+  tasks = value;
+  const persist = (update: (tasks: RepositoryTask[]) => RepositoryTask[]) => {
+    const next = update(current.current);
+    current.current = next;
+    setValue(next);
+    saveTasks("/synthetic-repo", next);
+    void fileStore.flush().then(() => { current.current = loadTasks("/synthetic-repo"); setValue(current.current); }).catch(() => {});
+  };
+  changeTasks = persist;
+  controller = useGitHubInbox({ rootPath, ready: true, tasks: value, setTasks: persist,
     makeTask: (item) => normalizeTask({ id: crypto.randomUUID(), title: item.title, location: "worktree", chatMode: "plan" })! });
   return <main className="p-8"><div className="flex items-center gap-4"><h1>Tasks</h1><GitHubInbox github={controller} onSettings={() => {}} /></div><GitHubSettings github={controller} /><p className="mt-4">Imported tasks: {value.length}</p></main>;
 }
@@ -105,7 +122,7 @@ try {
   failStorage = false;
   await act(async () => { await controller.importItem(controller.inbox.pending[0]); });
   await settle();
-  check(tasks.length === 1 && tasks[0].github?.number === 3, "Import did not create a linked task");
+  check(tasks.length === 1 && tasks[0].number === 1 && tasks[0].github?.number === 3, "Import did not keep separate Lotse and GitHub numbers");
   check(JSON.parse(storage[taskStorageKey("/synthetic-repo")]).length === 1, "Import retry did not persist the task");
   await refresh();
   check(controller!.inbox.pending.length === 0 && tasks.length === 1, "Import duplicated after refresh");

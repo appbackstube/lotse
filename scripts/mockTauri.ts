@@ -11,6 +11,7 @@ export function mockIPC(callback: Parameters<typeof tauriMockIPC>[0], options?: 
   tauriMockIPC((command, payload) => {
     if (command === "telegram_connection" && !options?.telegram) return null;
     if (command === "append_usage_event") { usageEvents.push(payload?.event as UsageEvent); return; }
+    if (command === "load_frontend_storage") return Promise.resolve(callback(command, payload)).then((values) => ({ values, taskRevisions: {} }));
     if (command === "load_workspace_task_changes") {
       return Promise.resolve(callback("compare_working_copy", {})).then((comparison) => ({
         comparison, stagedFiles: [], unstagedFiles: comparison.files, commits: [], upstream: null,

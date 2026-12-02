@@ -49,6 +49,24 @@ export function getTask(tasks: RepositoryTask[], id: unknown): RepositoryTask {
   if (!task) throw new Error("Task not found. Read tasks again.");
   return task;
 }
+const isTaskNumber = (value: string) => /^#\d+$/.test(value);
+const matchesTaskNumber = (task: RepositoryTask, value: string) => task.number !== undefined && `#${task.number}` === value;
+
+export function getTaskByReference(tasks: RepositoryTask[], reference: unknown): RepositoryTask {
+  if (typeof reference === "string" && isTaskNumber(reference)) {
+    const task = tasks.find((task) => matchesTaskNumber(task, reference));
+    if (!task) throw new Error("Task not found. Read tasks again.");
+    return task;
+  }
+  return getTask(tasks, reference);
+}
+
+export function searchTasks(tasks: RepositoryTask[], query: string, status: unknown) {
+  const numberQuery = query.trim();
+  const text = query.toLowerCase();
+  return tasks.filter((task) => (!status || taskBoardStatus(task) === status) && (isTaskNumber(numberQuery)
+    ? matchesTaskNumber(task, numberQuery) : `${task.title}\n${task.description}`.toLowerCase().includes(text)));
+}
 export function taskMetadata(tasks: RepositoryTask[], original: RepositoryTask, args: Record<string, unknown>, fields: TaskCustomField[], agents: ChatAgent[] = [], statuses: TaskStatusSettings = defaultTaskStatuses): RepositoryTask[] {
   let task = { ...original, customFields: { ...original.customFields } };
   if ("agentId" in args) {
@@ -100,7 +118,7 @@ export function taskMetadata(tasks: RepositoryTask[], original: RepositoryTask, 
   return next;
 }
 export function taskSummary(task: RepositoryTask) {
-  return { id: task.id, url: `#task=${task.id}`, createdAt: task.createdAt, updatedAt: task.updatedAt, title: task.title, description: task.description, status: taskBoardStatus(task), parentId: task.parentId, color: task.color,
+  return { id: task.id, number: task.number ?? null, url: `#task=${task.id}`, createdAt: task.createdAt, updatedAt: task.updatedAt, title: task.title, description: task.description, status: taskBoardStatus(task), parentId: task.parentId, color: task.color,
     startDate: task.startDate, deadline: task.deadline, customFields: task.customFields, agent: task.chatAgent ? { id: task.chatAgent.id, title: task.chatAgent.title } : null, location: task.location, newBranchName: task.newBranchName ?? null, worktreeStart: task.worktreeStart, started: task.started };
 }
 export function taskObservation(task: RepositoryTask, state: { starting?: boolean; running?: boolean; approvalId?: number; inputId?: number; queueIds: string[]; queuePaused?: boolean }) {
