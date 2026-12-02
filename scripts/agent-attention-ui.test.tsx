@@ -33,7 +33,7 @@ mockIPC(async (command, args: any) => {
   if (["scheduler_list", "list_memory", "load_mcp_servers"].includes(command)) return [];
   if (command === "task_sandbox_supported" || command === "task_browser_supported") return false;
   if (command === "conversation_settings") return { enabled: false };
-  if (command === "load_task_changes") return { comparison, pendingSnapshotId: "snapshot", pendingFiles: false, committedChanges: false, headOid: comparison.baseOid, squashMessage: "" };
+  if (command === "load_task_changes") return { comparison, stagedFiles: [], unstagedFiles: [], commits: [], upstream: null, pendingSnapshotId: "snapshot", pendingFiles: false, committedChanges: false, headOid: comparison.baseOid, squashMessage: "" };
   if (command === "task_git_status") return { repository: repo, upstream: null, pullCount: 0, pushCount: 0, dirty: false };
   if (command === "ai_chat_send") { sends.push(args); return { requestId: `run-${sends.length}`, threadId: `thread-${sends.length}`, turnId: `turn-${sends.length}` }; }
   if (command === "agent_user_input_respond" || command === "telegram_agent_user_input_respond") { if (failAnswer) throw new Error("Synthetic answer failure"); responses.push(args); return; }
@@ -123,8 +123,82 @@ try {
   await turnEvent(0, "userInputResolved", { requestId: 102 });
   check(button("Show agent requests"), "Resolving another card reopened the stack");
   await approval(0, 104, "Workspace permission", "agent"); count(3);
+  await turnEvent(1, "chat", { requestId: "run-2", threadId: "thread-2", turnId: "turn-2", kind: "assistantDelta", delta: `Context before the question. ${"Earlier chat text remains readable. ".repeat(100)} Final chat line before the question.` });
   await card("Can I release?"); await click(button("Answer"));
   check(document.querySelector('[role="dialog"]')?.textContent?.includes("Release"), "Answer opened the wrong task");
+  const panel = document.querySelector<HTMLElement>('[role="dialog"] .ios-chat-panel')!;
+  const chatScroll = panel.querySelector<HTMLElement>('.ios-chat-scroll')!;
+  await turnEvent(1, "userInputResolved", { requestId: 101 });
+  await act(async () => { chatScroll.scrollTop = chatScroll.scrollHeight; chatScroll.dispatchEvent(new Event("scroll")); });
+  await question(1, 101, "Can I release?");
+  check(chatScroll.scrollHeight - chatScroll.scrollTop - chatScroll.clientHeight < 2, "Question must preserve follow-at-bottom");
+  await act(async () => { chatScroll.scrollTop = 0; chatScroll.dispatchEvent(new Event("scroll")); });
+  await turnEvent(1, "userInputResolved", { requestId: 101 });
+  await question(1, 101, "Can I release?");
+  check(chatScroll.scrollTop === 0, "Question must not move a user reading earlier messages");
+  const questionForm = [...panel.querySelectorAll('form')].find(form => form.textContent?.includes('Agent question'))!;
+  const questionScroll = questionForm.parentElement!.parentElement!;
+  const checkQuestionLayout = () => {
+    check(chatScroll.getBoundingClientRect().bottom <= questionScroll.getBoundingClientRect().top + 1, "Question overlaps the chat scroll area");
+    check(chatScroll.clientHeight >= 96 && questionScroll.clientHeight > 0, `Chat or question has no usable visible space: ${chatScroll.clientHeight}/${questionScroll.clientHeight}`);
+  };
+  checkQuestionLayout();
+  chatScroll.scrollTop = chatScroll.scrollHeight;
+  const chatText = panel.querySelector<HTMLElement>('.ios-chat-streaming-text')!;
+  check(chatText.textContent?.includes('Final chat line before the question.'), "Expected chat text is missing");
+  check(chatText.getBoundingClientRect().bottom <= chatScroll.getBoundingClientRect().bottom + 1, "Last chat line is not reachable");
+  panel.style.maxHeight = '420px';
+  await question(1, 101, `Can I release? ${'Long question content. '.repeat(150)}`);
+  for (let index = 0; index < 5; index++) {
+    await edit(panel.querySelector<HTMLTextAreaElement>('[aria-label="Review Agent message"]')!, `Queued message ${index + 1}`);
+    await click(button("Queue Review Agent message"));
+  }
+  checkQuestionLayout();
+  const queue = panel.querySelector<HTMLElement>('[aria-label="Queued messages"]')!;
+  check(queue && queue.children.length === 5, "Expected queued messages");
+  check(queue.clientHeight > 0 && queue.scrollHeight > queue.clientHeight, `Queue must remain visible and scroll independently: ${queue.clientHeight}/${queue.scrollHeight}`);
+  await edit(panel.querySelector<HTMLTextAreaElement>('[aria-label="Review Agent message"]')!, "Next message");
+  for (const label of ["Queue Review Agent message", "Stop Review Agent response"]) {
+    const control = button(label);
+    const bounds = control.getBoundingClientRect();
+    const composerBounds = control.closest('.ios-chat-composer-wrap')!.getBoundingClientRect();
+    check(bounds.top >= composerBounds.top && bounds.bottom <= composerBounds.bottom, `${label} is clipped`);
+    check(control.contains(document.elementFromPoint(bounds.left + bounds.width / 2, bounds.top + bounds.height / 2)), `${label} is not clickable at its visible position`);
+  }
+  check(questionScroll.scrollHeight > questionScroll.clientHeight, "Long questions must scroll independently");
+  const revealQuestionControl = (control: HTMLElement, label: string) => {
+    check(control, `Missing ${label}`);
+    const viewport = questionScroll.getBoundingClientRect();
+    const before = control.getBoundingClientRect();
+    questionScroll.scrollTop += before.top + before.height / 2 - (viewport.top + questionScroll.clientHeight / 2);
+    const bounds = control.getBoundingClientRect();
+    check(bounds.top >= viewport.top && bounds.bottom <= viewport.top + questionScroll.clientHeight, `${label} is clipped`);
+    check(control.contains(document.elementFromPoint(bounds.left + bounds.width / 2, bounds.top + bounds.height / 2)), `${label} is not reachable`);
+  };
+  const option = questionForm.querySelector<HTMLInputElement>('input[type="radio"]')!;
+  revealQuestionControl(option, "Answer option");
+  await click(option);
+  check(option.checked, "The answer option was not selected");
+  const other = questionForm.querySelector<HTMLInputElement>('input[placeholder="Other"]')!;
+  revealQuestionControl(other, "Other answer");
+  const answer = "Release after the checks";
+  await act(async () => {
+    other.focus();
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(other, answer);
+    other.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  const continueButton = questionForm.querySelector<HTMLButtonElement>('button[type="submit"]')!;
+  revealQuestionControl(continueButton, "Continue");
+  check(!continueButton.disabled, "Continue is disabled after entering an answer");
+  if (new URLSearchParams(location.search).has("review-evidence")) await new Promise(() => {});
+  const responseCount = responses.length;
+  await click(continueButton);
+  check(responses.length === responseCount + 1 && responses.at(-1)?.requestId === 101 && responses.at(-1)?.answers.choice[0] === answer, "The constrained question did not submit the typed answer");
+  check(!questionForm.isConnected, "The answered question is still open");
+  for (let index = 0; index < 5; index++) await click(button("Delete queued message"));
+  panel.style.maxHeight = '';
+  await question(1, 101, "Can I release?");
+  if (new URLSearchParams(location.search).has("evidence")) await new Promise(() => {});
   check(stack() === stackElement, "Opening a task must not reparent or remount the floating stack");
   count(2); checkFloating();
   check(!stack().textContent?.includes("Can I release?"), "Visible question was duplicated in the stack");
@@ -153,7 +227,7 @@ try {
   failAnswer = true; await click(button("Continue")); await expand(); count(2);
   check(document.querySelector('[role="dialog"]')?.textContent?.includes("Can I release?"), "Failed answer removed the inline request");
   await click(button("Minimize agent requests")); failAnswer = false; await click(button("Continue"));
-  check(responses[0]?.requestId === 101 && responses[0]?.answers.choice[0] === "Yes", "Answer was routed to the wrong agent");
+  check(responses.at(-1)?.requestId === 101 && responses.at(-1)?.answers.choice[0] === "Yes", "Answer was routed to the wrong agent");
   await expand(); count(2);
   await approval(1, 105, "Connect release service"); count(2);
   check(document.querySelector('[role="dialog"]')?.textContent?.includes("Connect release service"), "The visible approval was not shown inline");

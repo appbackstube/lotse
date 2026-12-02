@@ -190,7 +190,8 @@ export type RepositoryTask = {
   worktree: { branch: string; baseOid: string; baseBranch: string | null } | null;
   started: boolean;
 };
-export type TaskChanges = { comparison: Comparison; pendingSnapshotId: string; pendingFiles: boolean; committedChanges: boolean; headOid: string; squashMessage: string };
+export type TaskChangeCommit = { oid: string; parentOid: string; remergeDiff: boolean; mergeDiffUnavailable: boolean; subject: string; pushStatus: boolean | null; files: ChangedFile[] };
+export type TaskChanges = { comparison: Comparison; stagedFiles: ChangedFile[]; unstagedFiles: ChangedFile[]; conflictedPaths?: string[]; commits: TaskChangeCommit[]; upstream: string | null; pendingSnapshotId: string; pendingFiles: boolean; committedChanges: boolean; headOid: string; squashMessage: string };
 export type AiChatAccepted = { requestId: string; threadId: string; turnId: string };
 export type AiChatMode = "default" | "plan";
 export type ChatGoalSettings = { enabled: boolean; tokenBudget: number | null };

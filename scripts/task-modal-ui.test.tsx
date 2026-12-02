@@ -87,8 +87,8 @@ mockIPC(async (command, args: any) => {
   if (command === "scheduler_list" || command === "list_memory") return [];
   if (command === "agent_models") return [{ model: "gpt-5.6-terra", displayName: "Original" }, { model: "synthetic-default", displayName: "Default" }, { model: "synthetic-plan", displayName: "Plan" }];
   if (command === "ai_chat_send") { agentSend = args; return { requestId: "plan-check", threadId: "plan-thread", turnId: "plan-turn" }; }
-  if (command === "load_task_changes") { changeReads.push(args); return { comparison: { ...taskComparison, baseRef: effectiveBaseRef ?? args.baseRef ?? "main" }, pendingSnapshotId: "snapshot", pendingFiles: true, committedChanges: true, headOid: comparison.baseOid, squashMessage: "Squash task" }; }
-  if (command === "load_task_file_diff") { diffReads.push(args); return { path: args.path, oldPath: null, hunks: [{ header: "@@ -1 +1 @@", rows: [{ kind: "changed", old: { lineNumber: 1, text: "before" }, new: { lineNumber: 1, text: "after" } }] }] }; }
+  if (command === "load_task_changes") { changeReads.push(args); return { comparison: { ...taskComparison, baseRef: effectiveBaseRef ?? args.baseRef ?? "main" }, stagedFiles: [taskComparison.files[0]], unstagedFiles: taskComparison.files, commits: [{ oid: "b".repeat(40), parentOid: comparison.baseOid, remergeDiff: false, subject: "Improve report", pushStatus: false, files: [taskComparison.files[0]] }], upstream: "origin/feature", pendingSnapshotId: "snapshot", pendingFiles: true, committedChanges: true, headOid: comparison.baseOid, squashMessage: "Squash task" }; }
+  if (command === "load_task_section_diff") { diffReads.push(args.input); return { path: args.input.path, oldPath: null, hunks: [{ header: "@@ -1 +1 @@", rows: [{ kind: "changed", old: { lineNumber: 1, text: "before" }, new: { lineNumber: 1, text: "after" } }] }] }; }
   if (command === "list_merge_targets") return mergeTargets;
   if (command === "merge_task_worktree") { merges.push(args); return "b".repeat(40); }
   if (command === "task_git_status") return { repository: { ...repo, currentBranch: fixtureBranch }, upstream: `origin/${fixtureBranch}`, pullCount: 0, pushCount: 0, dirty: false };
@@ -166,10 +166,17 @@ async function checkChanges() {
     await click(button("Cancel"));
   };
   check(changesPanel().querySelector('.task-changes-branches')?.textContent?.includes("main"), "The current comparison base must be visible");
-  check(changesPanel().querySelector('.task-changes-summary')?.textContent?.includes("2 changed files"), "Changed file count is missing");
-  check(changesPanel().querySelector('.task-changes-summary .ios-tree-additions')?.textContent === "+10", "Summary must total only numeric additions");
+  check(changesPanel().querySelectorAll('.task-change-group').length === 2, "Uncommitted and commit changes must be separated");
+  check(changesPanel().textContent?.includes("Not on upstream"), "Commit status must use the upstream reference");
   await click(fileToggle());
   check(fileToggle().getAttribute("aria-expanded") === "true" && changesPanel().querySelector('.codemirror-task-diff'), "Changed files must expand into their diff");
+  check(changesPanel().textContent?.includes("Index → Working tree"), "Unstaged diff must show its comparison basis");
+  const staged = [...changesPanel().querySelectorAll<HTMLButtonElement>('.task-changes-file-toggle')].find((item) => item.textContent?.includes("Staged"))!;
+  await click(staged);
+  check(changesPanel().textContent?.includes("HEAD → Index"), "Staged diff must show its comparison basis");
+  const committed = changesPanel().querySelectorAll('.task-change-group')[1].querySelector<HTMLButtonElement>('.task-changes-file-toggle')!;
+  await click(committed);
+  check(changesPanel().textContent?.includes("Parent → bbbbbbb"), "Commit diff must show its parent basis");
   mergeTargets = [["develop", comparison.baseOid], ["main", comparison.baseOid]];
   effectiveBaseRef = "central/main";
   await waitFor(() => changesPanel().querySelector('[aria-label="Comparison base branch"] [data-slot="select-value"]')?.textContent === "central/main", "Polling must show the effective tracking ref for the task's default base");
@@ -180,16 +187,15 @@ async function checkChanges() {
   await click(fileToggle());
   check(diffReads.at(-1)?.baseRef === "develop", "File diffs must use the selected live base");
   effectiveBaseRef = "origin/develop";
-  taskComparison = { ...taskComparison, baseOid: "b".repeat(40), snapshotId: "updated-base", files: [{ ...taskComparison.files[0], additions: 4 }] };
+  const previousDiffReads = diffReads.length;
+  taskComparison = { ...taskComparison, baseOid: "b".repeat(40), snapshotId: "updated-base", files: [{ ...taskComparison.files[0], additions: 4, snapshotId: "updated-file" }] };
   await act(async () => { await new Promise((resolve) => setTimeout(resolve, 2700)); });
-  check(changesPanel().querySelector('.task-changes-summary')?.textContent?.includes("1 changed file") && fileToggle().getAttribute("aria-expanded") === "false", "Polling must refresh changed files and invalidate diffs after the base moves");
-  check(changesPanel().querySelector('.task-changes-summary .ios-tree-additions')?.textContent === "+4", "Polling must refresh line totals");
+  check(fileToggle().getAttribute("aria-expanded") === "true", "Polling must preserve open files and refresh changed diffs");
+  check(fileToggle().textContent?.includes("+4"), "Polling must refresh line totals");
   check(changesPanel().querySelector('[aria-label="Comparison base branch"] [data-slot="select-value"]')?.textContent === "origin/develop", "The header must show the effective fetched base after an external merge");
   check(changesPanel().querySelector('[aria-label="Comparison base branch"]')?.getAttribute("title") === "develop is behind; comparing with origin/develop." && !changesPanel().querySelector('.task-changes-hint'), "Explain the fetched base in the branch tooltip without adding a header row");
   check(changeReads.at(-1)?.baseRef === "develop", "Polling must keep the user's selected base so local refs are reevaluated");
-  const previousDiffReads = diffReads.length;
-  await click(fileToggle());
-  check(diffReads.length === previousDiffReads + 1 && diffReads.at(-1)?.snapshotId === "updated-base" && diffReads.at(-1)?.baseRef === "develop", "Reopening a file must load a fresh diff with the new snapshot and selected base");
+  check(diffReads.length === previousDiffReads + 1 && diffReads.at(-1)?.snapshotId === taskComparison.files[0].snapshotId && diffReads.at(-1)?.baseRef === "develop", "An open file must load a fresh diff with the new snapshot and selected base");
 
   effectiveBaseRef = "central/main";
   await chooseBase("main");
@@ -461,22 +467,28 @@ try {
     }
     const checkAppliedDiff = async (source: string, diff: HTMLElement | undefined) => {
       if (!diff) throw new Error(`${source}: applied diff must be visible`);
-      check(diff.textContent === largePatch, `${source}: the full patch must be rendered`);
+      check(!!diff.querySelector('.cm-editor .cm-content[contenteditable="false"]'), `${source}: the patch must use a read-only CodeMirror editor`);
+      chatScroll.scrollTop += diff.getBoundingClientRect().top - chatScroll.getBoundingClientRect().top;
+      await settle();
+      const scroller = diff.querySelector<HTMLElement>('.cm-scroller[role="region"][aria-label="Applied diff"]')!;
+      check(scroller?.tabIndex === 0, `${source}: the horizontal scroll area must be a named tab stop`);
+      scroller.focus({ preventScroll: true });
+      check(document.activeElement === scroller, `${source}: the horizontal scroll area must receive focus`);
+      if (new URLSearchParams(location.search).has("evidence")) await new Promise((resolve) => setTimeout(resolve, 3000));
+      scroller.blur();
       const addedLine = diff.querySelector(".applied-diff-added");
-      check(addedLine?.textContent === longDiffLine, `${source}: the long added line must stay highlighted`);
-      check(diff.querySelector(".applied-diff-removed")?.textContent === "-old\n", `${source}: the removed line must stay highlighted`);
+      check(addedLine?.textContent === longDiffLine.trimEnd(), `${source}: the long added line must stay highlighted`);
+      check(diff.querySelector(".applied-diff-removed")?.textContent === "-old", `${source}: the removed line must stay highlighted`);
       const line = document.createRange();
-      const lineText = addedLine!.firstChild!;
-      line.setStart(lineText, 0);
-      line.setEnd(lineText, longDiffLine.length - 1);
-      const diffBounds = diff.getBoundingClientRect();
-      check(line.getBoundingClientRect().height <= parseFloat(getComputedStyle(diff).lineHeight), `${source}: the long line must not wrap`);
-      check(diff.scrollWidth > diff.clientWidth && getComputedStyle(diff).overflowX === "auto", `${source}: the diff must scroll horizontally`);
+      line.selectNodeContents(addedLine!);
+      const diffBounds = scroller.getBoundingClientRect();
+      check(line.getBoundingClientRect().height <= parseFloat(getComputedStyle(addedLine!).lineHeight), `${source}: the long line must not wrap`);
+      check(scroller.scrollWidth > scroller.clientWidth && getComputedStyle(scroller).overflowX === "auto", `${source}: the diff must scroll horizontally`);
       check(line.getBoundingClientRect().right > diffBounds.right, `${source}: the long line must extend beyond the diff viewport`);
-      diff.scrollLeft = diff.scrollWidth;
+      scroller.scrollLeft = scroller.scrollWidth;
       const lineEnd = line.getBoundingClientRect().right;
-      check(diff.scrollLeft > 0 && lineEnd > diffBounds.left && lineEnd <= diffBounds.right + 1, `${source}: horizontal scrolling must reveal the end of the line`);
-      diff.scrollLeft = 0;
+      check(scroller.scrollLeft > 0 && lineEnd > diffBounds.left && lineEnd <= diffBounds.right + 1, `${source}: horizontal scrolling must reveal the end of the line`);
+      scroller.scrollLeft = 0;
 
       const section = diff.parentElement!;
       check(diff.scrollHeight <= diff.clientHeight && section.scrollHeight <= section.clientHeight, `${source}: the diff must not scroll or clip vertically`);
@@ -486,16 +498,14 @@ try {
       chatScroll.scrollTop = 0;
       await settle();
       const viewport = chatScroll.getBoundingClientRect();
-      const tail = document.createRange();
-      const tailText = diff.lastElementChild!.firstChild!;
-      tail.setStart(tailText, 0);
-      tail.setEnd(tailText, diffTail.length);
-      const tailBefore = tail.getBoundingClientRect();
-      check(tailBefore.top > viewport.bottom, `${source}: the last line must start below the chat viewport`);
-      chatScroll.scrollTop += tailBefore.top - viewport.top - chatScroll.clientHeight / 2;
+      check(diff.getBoundingClientRect().bottom > viewport.bottom, `${source}: the last line must start below the chat viewport`);
+      chatScroll.scrollTop += diff.getBoundingClientRect().bottom - viewport.bottom;
       await settle();
-      const tailAfter = tail.getBoundingClientRect();
+      const tail = Array.from(diff.querySelectorAll('.cm-line')).find((entry) => entry.textContent === diffTail);
+      check(!!tail, `${source}: CodeMirror must render the last line after scrolling`);
+      const tailAfter = tail!.getBoundingClientRect();
       check(chatScroll.scrollTop > 0 && tailAfter.top >= viewport.top && tailAfter.bottom <= viewport.bottom, `${source}: scrolling the chat must reveal the complete last line`);
+      if (new URLSearchParams(location.search).has("evidence")) await new Promise((resolve) => setTimeout(resolve, 3000));
       check(diff.scrollTop === 0 && section.scrollTop === 0, `${source}: only the chat must scroll vertically`);
     };
     const savedPatch = () => chatScroll.querySelector<HTMLElement>('[data-search-message="latest-response"] .applied-diff') ?? undefined;
@@ -515,6 +525,23 @@ try {
     const savedTask = JSON.parse(storage[taskStorageKey(repo.rootPath)] ?? "[]").find((entry: { id: string }) => entry.id === task.id);
     check(savedTask?.chatMessages.some((entry: { appliedDiffs?: (typeof liveDiff)[] }) => entry.appliedDiffs?.some((diff) => diff.path === liveDiff.path && diff.patch === largePatch)), "The completed patch must be saved in the task chat");
     document.getElementById("result")!.textContent = "PASS: Task chat preserves code editors and scroll position across App updates. Large saved and live diffs retain highlighting, scroll horizontally without wrapping, and scroll vertically with the chat.";
+  } else if (new URLSearchParams(location.search).has("changes-evidence")) {
+    await click(button("Tasks"));
+    await click(document.querySelector<HTMLElement>(`[aria-label="Drag ${task.title}"]`)!);
+    await click(tab("Changes"));
+    const groups = changesPanel().querySelectorAll('.task-change-group');
+    check(groups.length === 2 && changesPanel().textContent?.includes("Not on upstream"), "Sections and upstream status must be visible");
+    const toggles = groups[0].querySelectorAll<HTMLButtonElement>('.task-changes-file-toggle');
+    await click(toggles[0]);
+    await click([...toggles].find((item) => item.textContent?.includes("Staged"))!);
+    await click(groups[1].querySelector<HTMLButtonElement>('.task-changes-file-toggle')!);
+    check(["Index → Working tree", "HEAD → Index", "Parent → bbbbbbb"].every((basis) => changesPanel().textContent?.includes(basis)), "Each diff must show its comparison basis");
+    check(diffReads.map((entry) => entry.kind).join(",") === "unstaged,staged,commit", "Each section must request its own diff");
+    taskComparison = { ...taskComparison, files: [{ ...taskComparison.files[0], additions: 12, snapshotId: "report-refreshed" }, ...taskComparison.files.slice(1)] };
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 2700)); });
+    check(toggles[0].getAttribute("aria-expanded") === "true" && toggles[0].textContent?.includes("+12"), "Polling must keep the updated file open");
+    check(diffReads.some((entry) => entry.kind === "unstaged" && entry.snapshotId === "report-refreshed"), "Polling must reload the updated open diff");
+    document.getElementById("result")!.textContent = "PASS: Diff bases and upstream status are visible; an updated diff stays open.";
   } else if (new URLSearchParams(location.search).has("changes")) {
     await click(button("Tasks"));
     await click(document.querySelector<HTMLElement>(`[aria-label="Drag ${task.title}"]`)!);
@@ -578,9 +605,19 @@ try {
   await click(tab("Detail"));
   check(!browserViews.at(-1).visible && browserUrl === "https://example.com/", "Leaving Browser must hide and retain the task page");
   const scrollForm = dialog().querySelector<HTMLElement>(".task-details-form")!;
-  const descriptionEditor = scrollForm.querySelector<HTMLElement>('[contenteditable="true"]')!;
+  const openDescription = async () => {
+    await act(async () => scrollForm.querySelector<HTMLElement>('.task-description-content')!.dispatchEvent(new MouseEvent('dblclick', { bubbles: true })));
+    await settle();
+    return scrollForm.querySelector<HTMLElement>('[contenteditable="true"]')!;
+  };
+  check(!scrollForm.querySelector('[contenteditable="true"]'), "Description must initially be read-only");
+  let descriptionEditor = await openDescription();
   const storedDescription = () => JSON.parse(storage[taskStorageKey(repo.rootPath)])[0].description as string;
   const typeDescription = async (text: string) => {
+    if (!dialog().querySelector('.task-description-editor [contenteditable="true"]')) {
+      await act(async () => dialog().querySelector<HTMLElement>('.task-description-content')!.dispatchEvent(new MouseEvent('dblclick', { bubbles: true })));
+      await settle();
+    }
     await act(async () => {
       const editor = dialog().querySelector<HTMLElement>('.task-description-editor [contenteditable="true"]')!;
       editor.focus();
@@ -603,10 +640,12 @@ try {
   const saveDescription = scrollForm.querySelector<HTMLButtonElement>('[aria-label="Save description"]')!;
   check(!saveDescription.disabled, "An edited description must offer explicit saving");
   await click(saveDescription);
-  check(storedDescription().endsWith(" Fast description typing") && saveDescription.disabled, "Explicit save must persist the draft and clear its dirty state");
+  check(storedDescription().endsWith(" Fast description typing") && !scrollForm.querySelector('[contenteditable="true"]'), "Explicit save must persist the draft and return to reading");
+  descriptionEditor = await openDescription();
   await typeDescription(" saved on blur");
   await act(async () => scrollForm.querySelector<HTMLInputElement>('.task-details-title-input')!.focus());
   check(storedDescription().endsWith(" saved on blur"), "Leaving the description must immediately save pending text");
+  descriptionEditor = await openDescription();
   await typeDescription(" saved before close");
   await act(async () => { await emit("tauri://close-requested"); });
   check(storedDescription().endsWith(" saved before close"), "Closing the native window must flush pending description text");
@@ -626,14 +665,57 @@ try {
   check(descriptionEditor.textContent === localDescription && getSelection()!.anchorNode === caretNode && getSelection()!.anchorOffset === 5, "Another window must not replace the draft or move its cursor");
   await act(async () => { check(document.execCommand("insertText", false, "middle edit "), "Typing must continue at the preserved cursor"); });
   check(descriptionEditor.querySelector("p")!.textContent?.startsWith("Revie" + "middle edit " + "w"), "The next edit must land at the preserved cursor position");
-  await click(saveDescription);
+  await click(scrollForm.querySelector<HTMLButtonElement>('[aria-label="Save description"]')!);
   check(storedDescription().includes("middle edit ") && storedDescription().endsWith(" preserved local draft") && !storedDescription().includes("Fresh agent description."), "Saving must commit the local draft after a concurrent external change");
+  descriptionEditor = await openDescription();
   await act(async () => descriptionEditor.focus());
   const cleanDescription = descriptionEditor.textContent;
   await act(async () => { await emit("mcp-tasks-updated", { repositoryRoot: repo.rootPath, tasks: [task], descriptionChange: { taskId: task.id, description: remoteDescription } }); }); await settle();
   check(descriptionEditor.textContent === cleanDescription, "External updates must also wait while an unchanged editor has focus");
   await act(async () => scrollForm.querySelector<HTMLInputElement>('.task-details-title-input')!.focus()); await settle();
-  check(descriptionEditor.textContent?.endsWith("Fresh agent description."), "Leaving an unchanged editor must load the latest external description");
+  check(scrollForm.querySelector('.task-description-content')?.textContent?.endsWith("Fresh agent description."), "Leaving an unchanged editor must load the latest external description");
+  const publishDescription = async (description: string) => {
+    await act(async () => { await emit("mcp-tasks-updated", { repositoryRoot: repo.rootPath, tasks: [task], descriptionChange: { taskId: task.id, description } }); });
+    await settle();
+  };
+  const checklist = "\n\n- [ ] Verify the totals";
+  await publishDescription(remoteDescription + checklist);
+  const descriptionCheckbox = scrollForm.querySelector<HTMLInputElement>('[aria-label="Toggle description checklist item"]')!;
+  await act(async () => descriptionCheckbox.focus());
+  const updatedChecklist = remoteDescription + " The totals have changed." + checklist;
+  await publishDescription(updatedChecklist);
+  check(document.activeElement === descriptionCheckbox, "A description update must preserve focus on the same checklist item");
+  await click(descriptionCheckbox);
+  check(storedDescription() === updatedChecklist.replace("- [ ]", "- [x]"), "Toggling a focused checklist item must save against the latest agent description");
+  const looseChecklist = "- [ ] Check the totals\n\n-\n  [\t] Check the labels";
+  await publishDescription(looseChecklist);
+  const looseCheckboxes = scrollForm.querySelectorAll<HTMLInputElement>('.task-description-content li p input[type="checkbox"]');
+  check(looseCheckboxes.length === 2 && !looseCheckboxes[1].disabled, "Checklist items separated by blank lines must remain interactive");
+  await click(looseCheckboxes[1]);
+  check(storedDescription() === "- [ ] Check the totals\n\n-\n  [x] Check the labels", "Toggling a multiline checklist item must preserve the other item and spacing");
+  const image = "data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7";
+  await publishDescription(`| Before | After |\n| --- | --- |\n| <img src="${image}" alt="Before preview" width="80" onerror="alert(1)"> | ![After preview](${image}) |\n\n<img src="javascript:void(0)" alt="Unsafe preview">`);
+  const beforePreview = scrollForm.querySelector<HTMLImageElement>('.task-description-content table img[alt="Before preview"]');
+  check(beforePreview?.getAttribute("src") === image && beforePreview.getAttribute("width") === "80" && !beforePreview.hasAttribute("onerror"), "The read view must keep safe HTML image attributes without event handlers");
+  check(scrollForm.querySelector('.task-description-content table img[alt="After preview"]')?.getAttribute("src") === image, "The read view must render Markdown image previews too");
+  check(!scrollForm.querySelector('.task-description-content img[alt="Unsafe preview"]')?.hasAttribute("src"), "The read view must reject unsafe image URLs");
+  await publishDescription(`![Editable preview](${image})\n\nImage notes.`);
+  descriptionEditor = await openDescription();
+  await click(descriptionEditor.querySelector<HTMLButtonElement>('button[title="Edit image"]')!);
+  const imageDialog = document.querySelector<HTMLElement>('.mdxeditor-popup-container [role="dialog"]')!;
+  check(imageDialog, "The Markdown image settings dialog must open");
+  const imageSource = imageDialog.querySelector<HTMLInputElement>('input[name="src"]')!;
+  const imageAltText = imageDialog.querySelector<HTMLInputElement>('input[name="altText"]')!;
+  await act(async () => imageSource.focus());
+  await act(async () => imageAltText.focus());
+  check(document.activeElement === imageAltText && imageDialog.isConnected && descriptionEditor.isConnected, "Moving focus into and within the image dialog must keep the description editor open");
+  await act(async () => imageAltText.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true })));
+  await settle();
+  check(!imageDialog.isConnected && visible(dialog()) && descriptionEditor.isConnected, "Escape must close only the image dialog and leave the task description editor open");
+  await typeDescription(" Saved after editing an image");
+  await act(async () => scrollForm.querySelector<HTMLInputElement>('.task-details-title-input')!.focus());
+  check(storedDescription().endsWith("Saved after editing an image") && !descriptionEditor.isConnected, "Leaving the editor after closing the image dialog must save the draft and return to reading");
+  await publishDescription(remoteDescription);
   scrollForm.scrollTop = scrollForm.scrollHeight;
   const scrolledTop = scrollForm.scrollTop;
   check(scrolledTop > 0, "Task details must overflow for the scroll regression check");
@@ -643,7 +725,7 @@ try {
   for (const update of [1, 2]) {
     const description = task.description + `\n\nUpdated by the agent ${update}.`;
     await act(async () => { await emit("mcp-tasks-updated", { repositoryRoot: repo.rootPath, tasks: [task], descriptionChange: { taskId: task.id, description } }); }); await settle();
-    check(descriptionEditor.textContent?.includes(`Updated by the agent ${update}.`), "Agent description updates must still appear");
+    check(scrollForm.querySelector('.task-description-content')?.textContent?.includes(`Updated by the agent ${update}.`), "Agent description updates must still appear");
     check(scrollForm.scrollTop === scrolledTop, `Description updates must preserve the task detail scroll position (${scrolledTop} -> ${scrollForm.scrollTop})`);
   }
   const commentCheckbox = scrollForm.querySelector<HTMLInputElement>('[aria-label="Toggle checklist item"]')!;

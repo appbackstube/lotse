@@ -4,6 +4,7 @@ import { addTelegramEntry, changeTelegramPhase, readTelegramJournal, telegramJou
 import { formatTelegramMessage } from "./telegramFormat";
 import {
   Children,
+  cloneElement,
   Fragment,
   Suspense,
   isValidElement,
@@ -37,7 +38,7 @@ import { recordUsage, type UsageItem } from "./usage";
 import { PipelineDesigner } from "./components/PipelineDesigner";
 import { getPipeline, pipelineMetadata, pipelineToolKeys } from "./pipelineControl";
 import { loadPipelineRuns, newPipelineRun, observePipelineRun, removePipelineRuns, savePipelineRun, updatePipelineMessage } from "./pipelineRuns";
-import { loadPipelines, pipelineChatConfig, pipelineError, pipelineQueue, pipelinesStorageKey, pipelineTurn, type Pipeline } from "./pipelines";
+import { handoffDispatchError, handoffQueueItem, loadPipelines, pipelineChatConfig, pipelineError, pipelineQueue, pipelinesStorageKey, pipelineTurn, taskHistoryWithPrompt, type Pipeline } from "./pipelines";
 import { SettingsLayout, type SettingsPage } from "./components/SettingsLayout";
 import { TaskBrowser, hideTaskBrowsers } from "./components/TaskBrowser";
 import { TaskDrawingPanel, TaskSandboxPanel } from "./components/TaskVisualPanel";
@@ -61,8 +62,9 @@ import { Decoration, EditorView, GutterMarker, gutter, gutterLineClass, keymap, 
 import { tags } from "@lezer/highlight";
 import { FitAddon } from "@xterm/addon-fit";
 import { Terminal as XtermTerminal } from "@xterm/xterm";
-import ReactMarkdown from "react-markdown";
+import ReactMarkdown, { type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
+import { taskDescriptionImages, taskDescriptionUrl } from "./taskDescriptionImages";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Switch } from "@/components/ui/switch";
@@ -156,6 +158,7 @@ import { chatQueueStorageKey, loadChatQueues, moveQueuedMessage, pauseRestoredCh
 import { isLargeCodeDocument } from "./codeMirror";
 import { findCodeLanguage } from "./codeLanguage";
 import { chatEfforts, chatConfigurationError, chatModelLabel, modelEfforts, normalizeChatDefaults, normalizeChatModelFavorites, validChatModel, type ChatModel, type ChatDefaults, type ChatEffort } from "./chatDefaults";
+import { loadTaskCommentSortDefault, saveTaskCommentSortDefault, sortTaskComments, taskCommentSortStorageKey, type TaskCommentSort } from "./tasks";
 import { applyChatEvent, AssistantSteerBoundary, carryReviewChat, finalizePlanOutput, persistedChatEntries, type ChatTimelineEvent } from "./chatTimeline";
 import { appliedPatchSegments, diffChangeBlocks, isVeryLargeChangedFile, isVeryLargeDiff, unchangedLineCount, type DiffChangeBlock } from "./diff";
 import { defaultTaskColumnRatios, resizeTaskColumn, taskColumnPixels, type TaskColumnRatios, type TaskDivider } from "./taskColumns";
@@ -202,6 +205,8 @@ const AgentsSettings = lazy(() => import("./components/AgentsSettings").then((mo
 const PlaybooksSettings = lazy(() => import("./components/PlaybooksSettings").then((module) => ({ default: module.PlaybooksSettings })));
 const message = (reason: unknown) =>
   reason instanceof Error ? reason.message : String(reason);
+
+class ChatNotStartedError extends Error {}
 
 function nativeDropHits(elementId: string, position: { x: number; y: number }) {
   const element = document.getElementById(elementId);
@@ -894,8 +899,30 @@ function FileReferenceDialog({ reference, compareRef, onClose }: { reference: Fi
 }
 
 const AppliedPatch = memo(function AppliedPatch({ patch }: { patch: string }) {
-  const segments = appliedPatchSegments(patch);
-  return <pre aria-label="Applied diff" className="applied-diff">{segments.map((segment, index) => <span key={index} className={`applied-diff-${segment.kind}`}>{segment.text}</span>)}</pre>;
+  const host = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!host.current) return;
+    const decorations = new RangeSetBuilder<Decoration>();
+    let offset = 0;
+    for (const segment of appliedPatchSegments(patch)) {
+      if (segment.kind !== "context") {
+        for (const line of segment.text.match(/[^\n]*\n|[^\n]+$/g) ?? []) {
+          decorations.add(offset, offset, Decoration.line({ class: `applied-diff-${segment.kind}` }));
+          offset += line.length;
+        }
+      } else offset += segment.text.length;
+    }
+    const view = new EditorView({
+      doc: patch,
+      parent: host.current,
+      extensions: [EditorState.lineSeparator.of("\n"), EditorState.readOnly.of(true), EditorView.editable.of(false), appliedDiffTheme, EditorView.decorations.of(decorations.finish())],
+    });
+    view.scrollDOM.tabIndex = 0;
+    view.scrollDOM.setAttribute("role", "region");
+    view.scrollDOM.setAttribute("aria-label", "Applied diff");
+    return () => view.destroy();
+  }, [patch]);
+  return <div ref={host} className="applied-diff codemirror-diff" />;
 });
 
 
@@ -1267,6 +1294,7 @@ function AiChatPanel({
       if (followChatRef.current) scroll.scrollTop = scroll.scrollHeight;
     });
     observer.observe(content);
+    observer.observe(scroll);
     return () => observer.disconnect();
   }, []);
   const canSend = !!comparison && !sendPending && !voice.busy && (!!composerDraft.trim() || images.some(isChatUpload) || selectedAssetIds.length > 0) && !variablePrompt
@@ -1356,7 +1384,7 @@ function AiChatPanel({
           const scroll = event.currentTarget;
           followChatRef.current = scroll.scrollHeight - scroll.scrollTop - scroll.clientHeight < 2;
         }}
-        className={`ios-chat-scroll min-h-0 flex-1 overflow-y-auto ${emptyCenteredChat ? "invisible" : ""}`}
+        className={`ios-chat-scroll min-h-[96px] flex-1 overflow-y-auto ${emptyCenteredChat ? "invisible" : ""}`}
       >
         <div className="ios-chat-thread mx-auto w-full max-w-[960px]">
           {!messages.length && !running && !variablePrompt && <div className="ios-chat-intro">
@@ -1404,14 +1432,14 @@ function AiChatPanel({
           )}
         </div>
       </div>
-      <div className={`ios-chat-composer-wrap z-10 shrink-0 ${emptyCenteredChat ? "absolute inset-x-0 top-1/2 -translate-y-1/2" : "relative"}`}>
-        {(agentInput || agentApproval || variablePrompt) && <div className="pointer-events-none absolute inset-x-3 bottom-[calc(100%+8px)]">
-          <div className="pointer-events-auto mx-auto max-h-[45vh] w-full max-w-[960px] space-y-2 overflow-y-auto rounded-xl shadow-[0_12px_36px_rgba(0,0,0,0.18)]">
-            {agentInput && <TaskQuestion input={agentInput} onSubmit={onAnswerInput} onCancel={onCancelInput} />}
-            {agentApproval && <TaskApproval approval={agentApproval} responding={approvalResponding} onRespond={onRespondApproval} />}
-            {variablePrompt && <PlaybookQuestion key={variablePrompt.id} playbook={variablePrompt} onSubmit={onSubmitPlaybookValues} onCancel={onCancelPlaybook} />}
-          </div>
-        </div>}
+      {(agentInput || agentApproval || variablePrompt) && <div className="min-h-16 max-h-[45%] shrink overflow-y-auto px-3 pb-2">
+        <div className="mx-auto w-full max-w-[960px] space-y-2 rounded-xl shadow-[0_12px_36px_rgba(0,0,0,0.18)]">
+          {agentInput && <TaskQuestion input={agentInput} onSubmit={onAnswerInput} onCancel={onCancelInput} />}
+          {agentApproval && <TaskApproval approval={agentApproval} responding={approvalResponding} onRespond={onRespondApproval} />}
+          {variablePrompt && <PlaybookQuestion key={variablePrompt.id} playbook={variablePrompt} onSubmit={onSubmitPlaybookValues} onCancel={onCancelPlaybook} />}
+        </div>
+      </div>}
+      <div className={`ios-chat-composer-wrap z-10 flex shrink flex-col overflow-y-auto ${manualMessages.length ? "min-h-[216px]" : "min-h-24"} ${emptyCenteredChat ? "absolute inset-x-0 top-1/2 -translate-y-1/2" : "relative"}`}>
         {emptyCenteredChat && <><h1 className="mb-1 text-center text-[28px] font-bold tracking-tight text-[#E8FFF0]">What's next?</h1><p className="mb-4 text-center text-sm text-[#7C9B88]">Tip: Use Plan mode first for better results, or start iterating on your idea right away.</p></>}
         {taskMode && error && <div role="alert" className="ios-error-callout mx-auto mb-3 flex w-full max-w-[960px] items-start gap-2.5 rounded-lg px-3 py-2.5 text-sm font-medium"><CircleAlert size={17} className="mt-0.5 shrink-0" /><span className="min-w-0 flex-1 break-words">{error}</span><button type="button" onClick={onDismissError} aria-label="Dismiss error" className="grid size-6 shrink-0 place-items-center rounded hover:bg-black/5"><X size={15} /></button></div>}
         {taskMode && taskSelected && taskLocation === "worktree" && !taskLocationLocked && !taskStartSelected(taskWorktreeStart) && <p className="mx-auto mb-2 w-full max-w-[960px] px-3 text-xs text-[#7C9B88]">Choose a start branch or the current workspace in Details before sending.</p>}
@@ -1426,7 +1454,7 @@ function AiChatPanel({
             <button type="button" onClick={onResumeQueue} className="ios-chat-stack-action">Resume</button>
           </div>
         </div>}
-        {!!manualMessages.length && <div className="ios-chat-stack mx-auto mb-1 max-h-[35vh] w-full max-w-[960px] space-y-1 overflow-y-auto px-4 pb-1" aria-label="Queued messages">
+        {!!manualMessages.length && <div className="ios-chat-stack mx-auto mb-1 min-h-10 max-h-[35vh] w-full max-w-[960px] shrink space-y-1 overflow-y-auto px-4 pb-1" aria-label="Queued messages">
           {manualMessages.map((item, index) => <div key={item.id} className="ios-chat-stack-item flex items-center gap-2 rounded-[18px] border px-4 py-3 text-sm">
             <ListTodo size={15} className="shrink-0 opacity-60" />
             <span className="min-w-0 flex-1 truncate" title={item.body}>{item.body || `${item.context.attachments.length} attachment${item.context.attachments.length === 1 ? "" : "s"}`}</span>
@@ -1442,7 +1470,7 @@ function AiChatPanel({
           </div>)}
         </div>}
         {!voice.busy && autoSendError && <p role="status" className="ios-chat-voice-notice mx-auto w-full max-w-[960px]">{autoSendError}</p>}
-        <div className={`ios-chat-composer mx-auto w-full max-w-[960px] ${voice.busy ? "ios-chat-composer-recording" : ""} ${dragging ? "ios-chat-composer-dropping" : ""}`}>
+        <div className={`ios-chat-composer mx-auto w-full max-w-[960px] shrink-0 ${voice.busy ? "ios-chat-composer-recording" : ""} ${dragging ? "ios-chat-composer-dropping" : ""}`}>
           {voice.error}
           {voice.bar}
           <div hidden={voice.busy}>
@@ -1720,11 +1748,26 @@ function TerminalPanel({ rootPath, taskId, visible, onClose }: { rootPath: strin
   return <section className={`ios-terminal-panel flex h-[clamp(180px,32vh,300px)] shrink-0 flex-col border-t border-[#294536] bg-[#0B110E] p-2 ${visible ? "" : "hidden"}`} aria-label={taskId ? "Task worktree terminal" : "Repository terminal"}><div className="flex shrink-0 items-center justify-between pb-1 text-xs text-[#7C9B88]"><span>Terminal</span><button type="button" onClick={onClose} aria-label="Close terminal session" title="End this terminal session and its running commands" className="quiet-button grid size-6 place-items-center"><X size={14} /></button></div><div ref={hostRef} className="min-h-0 flex-1" /></section>;
 }
 
+function TaskDescriptionImage({ src, alt, width, height, preview }: Pick<ComponentProps<"img">, "src" | "alt" | "width" | "height"> & { preview?: (source: string) => Promise<string> }) {
+  const [resolved, setResolved] = useState(src);
+  useEffect(() => {
+    let active = true;
+    void (src && preview ? preview(src) : Promise.resolve(src)).then((result) => { if (active) setResolved(result); });
+    return () => { active = false; };
+  }, [src, preview]);
+  return <img src={resolved || undefined} alt={alt ?? ""} width={width} height={height} />;
+}
+
 function TaskDescriptionEditor({ value, onChange, github }: { value: string; onChange: (value: string) => void; github?: GitHubLink }) {
   const [imageError, setImageError] = useState("");
   const containerRef = useRef<HTMLDivElement>(null);
+  const [overlayContainer, setOverlayContainer] = useState<HTMLDivElement | null>(null);
+  const attachContainer = useCallback((element: HTMLDivElement | null) => {
+    containerRef.current = element;
+    setOverlayContainer(element);
+  }, []);
   const [draft, setDraft] = useState(value);
-  const [dirty, setDirty] = useState(false);
+  const [editing, setEditing] = useState(false);
   const draftRef = useRef(value);
   const dirtyRef = useRef(false);
   const editingRef = useRef(false);
@@ -1734,14 +1777,12 @@ function TaskDescriptionEditor({ value, onChange, github }: { value: string; onC
     draftRef.current = next;
     dirtyRef.current = next !== latestRef.current.value;
     setDraft(next);
-    setDirty(dirtyRef.current);
   }, []);
   const flush = useCallback(() => {
     if (!dirtyRef.current) return;
     // The local draft wins over external edits received during this editing session.
     latestRef.current.onChange(draftRef.current);
     dirtyRef.current = false;
-    setDirty(false);
   }, []);
   const acceptExternal = useCallback(() => {
     if (editingRef.current || dirtyRef.current || draftRef.current === latestRef.current.value) return;
@@ -1772,13 +1813,53 @@ function TaskDescriptionEditor({ value, onChange, github }: { value: string; onC
       return previews.get(source)!;
     };
   }, [github]);
-  return <div ref={containerRef} className="task-details-control task-description-editor min-w-0" role="group" aria-label="Issue description" onFocusCapture={() => { editingRef.current = true; }} onBlurCapture={(event) => {
-    if (event.currentTarget.contains(event.relatedTarget)) return;
+  const descriptionComponents = useMemo<Components>(() => ({
+    a: ({ href, children }) => <ExternalLink href={href}>{children}</ExternalLink>,
+    img: ({ src, alt, width, height }) => <TaskDescriptionImage src={src} alt={alt} width={width} height={height} preview={imagePreviewHandler} />,
+    li: ({ node, children, ...props }) => {
+      const items = Children.toArray(children);
+      const firstIndex = items.findIndex((item) => typeof item !== "string" || item.trim() !== "");
+      const first = items[firstIndex];
+      const paragraph = isValidElement<{ children: ReactNode }>(first) && first.type === "p" ? first : null;
+      const paragraphItems = paragraph ? Children.toArray(paragraph.props.children) : [];
+      const checkbox = paragraph ? paragraphItems[0] : first;
+      const offset = node?.position?.start.offset;
+      if (typeof offset !== "number" || !isValidElement<{ checked?: boolean }>(checkbox) || checkbox.type !== "input") return <li {...props}>{children}</li>;
+      const onToggle = () => {
+        const next = toggleTaskCommentCheckbox(draftRef.current, offset);
+        draftRef.current = next;
+        setDraft(next);
+        latestRef.current.onChange(next);
+      };
+      const toggle = <input key={checkbox.key} type="checkbox" checked={Boolean(checkbox.props.checked)} aria-label="Toggle description checklist item" onChange={onToggle} />;
+      if (paragraph) {
+        paragraphItems[0] = toggle;
+        items[firstIndex] = cloneElement(paragraph, undefined, paragraphItems);
+      } else {
+        items[firstIndex] = toggle;
+      }
+      return <li {...props}>{items}</li>;
+    },
+  }), [imagePreviewHandler]);
+  const startEditing = () => {
+    editingRef.current = true;
+    setEditing(true);
+    requestAnimationFrame(() => containerRef.current?.querySelector<HTMLElement>('[contenteditable="true"], textarea')?.focus());
+  };
+  const finishEditing = () => {
     editingRef.current = false;
     if (dirtyRef.current) flush(); else acceptExternal();
+    setEditing(false);
+  };
+  return <div ref={attachContainer} className="task-details-control task-description-editor min-w-0" role="group" aria-label="Issue description" onBlurCapture={(event) => {
+    if (editing && !event.currentTarget.contains(event.relatedTarget)) finishEditing();
   }}>
-    <MarkdownEditor value={draft} onChange={change} imagePreviewHandler={imagePreviewHandler} placeholder="What needs to be done?" contentClassName="chat-markdown task-description-content" maxLength={20_000} />
-    <div className="flex justify-end"><button type="button" aria-label="Save description" disabled={!dirty} onClick={flush} className="quiet-button px-3 py-1 text-xs disabled:opacity-40">Save</button></div>
+    {editing ? <>
+      <MarkdownEditor value={draft} onChange={change} imagePreviewHandler={imagePreviewHandler} overlayContainer={overlayContainer} placeholder="What needs to be done?" contentClassName="chat-markdown task-description-content" maxLength={20_000} />
+      <div className="flex justify-end"><button type="button" aria-label="Save description" onClick={finishEditing} className="quiet-button px-3 py-1 text-xs">Save</button></div>
+    </> : <div className="chat-markdown task-description-content" tabIndex={0} aria-label="Description; press Enter to edit" title="Double-click or press Enter to edit" onDoubleClick={(event) => { if (!(event.target as HTMLElement).closest('a, button, input')) startEditing(); }} onKeyDown={(event) => { if (event.target === event.currentTarget && (event.key === "Enter" || event.key === " ")) { event.preventDefault(); startEditing(); } }}>
+      {draft ? <ReactMarkdown remarkPlugins={[remarkGfm]} rehypePlugins={[taskDescriptionImages]} urlTransform={taskDescriptionUrl} components={descriptionComponents}>{draft}</ReactMarkdown> : <span className="text-[#7C9B88]">What needs to be done?</span>}
+    </div>}
     {imageError && <p role="alert" className="mt-2 text-xs text-[#FB7185]">Could not load a GitHub image: {imageError}</p>}
   </div>;
 }
@@ -1809,9 +1890,11 @@ function TaskCommentForm({ taskId, drafts, onAdd }: { taskId: string; drafts: Ma
 
 type TaskAssetPreview = { kind: "image" | "pdf" | "video"; path: string } | { kind: "text"; content: string; truncated: boolean } | { kind: "unsupported" };
 
-function TaskDetailsPanel({ task, commentDrafts, branchPrefix, onBranchNameChange, customFields, statusOptions, branches, remoteBranches, workspaceBranch, startLocked, assetBusy, onTitleChange, onDescriptionChange, onScheduleChange, onCustomFieldChange, onStatusChange, onColorChange, onLocationChange, onStartChange, onStartOpen, onAddAssets, onRemoveAsset, onAddComment, onUpdateComment, onDeleteComment }: {
+function TaskDetailsPanel({ task, commentDrafts, commentSortDefault, active, branchPrefix, onBranchNameChange, customFields, statusOptions, branches, remoteBranches, workspaceBranch, startLocked, assetBusy, onTitleChange, onDescriptionChange, onScheduleChange, onCustomFieldChange, onStatusChange, onColorChange, onLocationChange, onStartChange, onStartOpen, onAddAssets, onRemoveAsset, onAddComment, onUpdateComment, onDeleteComment }: {
   task: RepositoryTask | null;
   commentDrafts: Map<string, string>;
+  commentSortDefault: TaskCommentSort;
+  active: boolean;
   branchPrefix: string;
   onBranchNameChange: (name: string) => void;
   customFields: TaskCustomField[];
@@ -1836,6 +1919,8 @@ function TaskDetailsPanel({ task, commentDrafts, branchPrefix, onBranchNameChang
   onUpdateComment: (id: string, body: string) => void;
   onDeleteComment: (id: string) => void;
 }) {
+  const [commentSort, setCommentSort] = useState(commentSortDefault);
+  useEffect(() => { setCommentSort(commentSortDefault); }, [task?.id, commentSortDefault, active]);
   const [copyError, setCopyError] = useState<string | null>(null);
   const [draggingAssets, setDraggingAssets] = useState(false);
   const [assetDownloadError, setAssetDownloadError] = useState<string | null>(null);
@@ -1940,8 +2025,8 @@ function TaskDetailsPanel({ task, commentDrafts, branchPrefix, onBranchNameChang
         {assetDownloadError && <p role="alert" className="text-xs text-[#FB7185]">Could not download file: {assetDownloadError}</p>}
       </div>
       <section className="space-y-3" aria-label="Task comments">
-        <h3 className="task-details-heading">Comments</h3>
-        {task.comments.length === 0 ? <p className="text-xs text-[#7C9B88]">No comments yet.</p> : <ol className="space-y-2">{task.comments.map((comment) => <li key={comment.id} data-search-comment={comment.id} className="task-details-control px-3 py-2.5"><div className="mb-2 flex items-center justify-between gap-2 text-xs text-[#7C9B88]"><span className="font-semibold">{comment.author === "agent" ? "Agent" : "You"}</span><div className="flex items-center gap-2"><time dateTime={new Date(comment.createdAt).toISOString()}>{new Date(comment.createdAt).toLocaleString()}</time><button type="button" onClick={() => onDeleteComment(comment.id)} aria-label={`Delete ${comment.author} comment`} title="Delete comment" className="grid size-6 place-items-center rounded-md text-[#7C9B88] hover:bg-[#294536] hover:text-[#FB7185]"><Trash2 size={13} /></button></div></div><div className="chat-markdown task-comment-markdown text-sm text-[#E8FFF0]"><TaskCommentMarkdown body={comment.body} onChange={(body) => onUpdateComment(comment.id, body)} /></div></li>)}</ol>}
+        <div className="flex items-center justify-between gap-2"><h3 className="task-details-heading">Comments</h3><Select value={commentSort} onValueChange={(value) => { if (value === "oldest" || value === "newest") setCommentSort(value); }}><SelectTrigger className="h-9 w-40" aria-label="Sort task comments"><SelectValue>{(value) => value === "newest" ? "Newest first" : "Oldest first"}</SelectValue></SelectTrigger><SelectContent><SelectItem value="newest">Newest first</SelectItem><SelectItem value="oldest">Oldest first</SelectItem></SelectContent></Select></div>
+        {task.comments.length === 0 ? <p className="text-xs text-[#7C9B88]">No comments yet.</p> : <ol className="space-y-2">{sortTaskComments(task.comments, commentSort).map((comment) => <li key={comment.id} data-search-comment={comment.id} className="task-details-control px-3 py-2.5"><div className="mb-2 flex items-center justify-between gap-2 text-xs text-[#7C9B88]"><span className="font-semibold">{comment.author === "agent" ? "Agent" : "You"}</span><div className="flex items-center gap-2"><time dateTime={new Date(comment.createdAt).toISOString()}>{new Date(comment.createdAt).toLocaleString()}</time><button type="button" onClick={() => onDeleteComment(comment.id)} aria-label={`Delete ${comment.author} comment`} title="Delete comment" className="grid size-6 place-items-center rounded-md text-[#7C9B88] hover:bg-[#294536] hover:text-[#FB7185]"><Trash2 size={13} /></button></div></div><div className="chat-markdown task-comment-markdown text-sm text-[#E8FFF0]"><TaskCommentMarkdown body={comment.body} onChange={(body) => onUpdateComment(comment.id, body)} /></div></li>)}</ol>}
         <TaskCommentForm key={task.id} taskId={task.id} drafts={commentDrafts} onAdd={onAddComment} />
       </section>
     </div>}
@@ -1994,6 +2079,10 @@ function CodeMirrorTaskDiff({ diff }: { diff: FileDiff }) {
   return <div ref={host} className="codemirror-diff codemirror-task-diff" />;
 }
 
+const taskChangesCache = new Map<string, TaskChanges>();
+type TaskChangeKind = "staged" | "unstaged" | "commit";
+type TaskDiffResult = { snapshot: string } & ({ diff: FileDiff } | { error: string });
+
 function TaskChangesPanel({ task, repository, model, revision, active, taskRunning, runningBranches, onMerged, onWorkspaceCommit, onPendingChange }: {
   task: RepositoryTask | null;
   repository: RepositoryInfo;
@@ -2006,12 +2095,11 @@ function TaskChangesPanel({ task, repository, model, revision, active, taskRunni
   onWorkspaceCommit: (repo: RepositoryInfo) => void;
   onPendingChange: (pending: boolean) => void;
 }) {
-  const [changes, setChanges] = useState<TaskChanges | null>(null);
+  const [loaded, setLoaded] = useState<{ scope: string; changes: TaskChanges } | null>(null);
   const reportPendingChange = useEffectEvent(onPendingChange);
-  const [diffs, setDiffs] = useState<Record<string, FileDiff>>({});
+  const [diffs, setDiffs] = useState<Record<string, TaskDiffResult>>({});
   const [expandedFiles, setExpandedFiles] = useState<Set<string>>(() => new Set());
-  const [diffErrors, setDiffErrors] = useState<Record<string, string>>({});
-  const snapshotIdRef = useRef<string | null>(null);
+  const diffRequests = useRef(new Map<string, { snapshot: string }>());
   const [commitMessage, setCommitMessage] = useState("");
   const [busy, setBusy] = useState(false);
   const [generating, setGenerating] = useState(false);
@@ -2025,36 +2113,36 @@ function TaskChangesPanel({ task, repository, model, revision, active, taskRunni
   const [mergedOid, setMergedOid] = useState<string | null>(null);
   const [pushing, setPushing] = useState(false);
   const comparisonBranchKey = `chaoticreview.task-comparison-base:${repository.rootPath}:${task?.id ?? ""}`;
-  const [comparisonBranch, setComparisonBranch] = useState<string | null>(() => fileStore.getItem(comparisonBranchKey));
+  const [selectedBase, setSelectedBase] = useState<{ key: string; branch: string } | null>(null);
+  const comparisonBranch = selectedBase?.key === comparisonBranchKey ? selectedBase.branch : fileStore.getItem(comparisonBranchKey);
   const [comparisonBranches, setComparisonBranches] = useState<BranchRefs | null>(null);
   const taskId = task?.id;
   const location = task?.location;
   const baseOid = task?.worktree?.baseOid;
+  const scope = JSON.stringify([repository.rootPath, taskId, location, task?.worktree?.branch, baseOid, comparisonBranch, location === "workspace" ? repository.currentBranch : null]);
+  const changes = loaded?.scope === scope ? loaded.changes : taskChangesCache.get(scope) ?? null;
+  const conflictedPaths = changes?.conflictedPaths ?? [];
 
-  useEffect(() => { setComparisonBranch(fileStore.getItem(comparisonBranchKey)); setComparisonBranches(null); }, [comparisonBranchKey]);
-  useEffect(() => { snapshotIdRef.current = null; setChanges(null); setDiffs({}); setExpandedFiles(new Set()); setDiffErrors({}); setCommitMessage(""); setError(""); }, [taskId, location, baseOid, repository.rootPath]);
+  useEffect(() => { diffRequests.current.clear(); setComparisonBranches(null); setDiffs({}); setExpandedFiles(new Set()); setCommitMessage(""); setError(""); }, [scope]);
 
   useEffect(() => {
     if (!active) return;
     let disposed = false;
     let loading = false;
     const load = async () => {
-      if (!taskId || (location === "worktree" && !baseOid)) { if (!disposed) { setChanges(null); reportPendingChange(false); } return; }
+      if (!taskId || (location === "worktree" && !baseOid)) { reportPendingChange(false); return; }
       if (loading || document.hidden) return;
       loading = true;
       try {
         const next = location === "worktree"
           ? await invoke<TaskChanges>("load_task_changes", { taskId, baseOid, baseRef: comparisonBranch })
-          : await invoke<Comparison>("compare_working_copy").then((comparison) => ({ comparison, pendingSnapshotId: comparison.snapshotId, pendingFiles: comparison.files.length > 0, committedChanges: false, headOid: comparison.baseOid, squashMessage: "" }));
+          : await invoke<TaskChanges>("load_workspace_task_changes");
         if (!disposed) {
           reportPendingChange(next.pendingFiles);
-          if (snapshotIdRef.current !== next.comparison.snapshotId) {
-            snapshotIdRef.current = next.comparison.snapshotId;
-            setDiffs({});
-            setExpandedFiles(new Set());
-            setDiffErrors({});
-          }
-          setChanges(next);
+          taskChangesCache.delete(scope);
+          taskChangesCache.set(scope, next);
+          if (taskChangesCache.size > 16) taskChangesCache.delete(taskChangesCache.keys().next().value!);
+          setLoaded({ scope, changes: next });
         }
       } catch (reason) { if (!disposed) setError(message(reason)); }
       finally { loading = false; }
@@ -2063,30 +2151,47 @@ function TaskChangesPanel({ task, repository, model, revision, active, taskRunni
     const timer = window.setInterval(() => void load(), 2500);
     document.addEventListener("visibilitychange", load);
     return () => { disposed = true; window.clearInterval(timer); document.removeEventListener("visibilitychange", load); };
-  }, [active, taskId, location, baseOid, repository.rootPath, revision, localRevision, comparisonBranch]);
+  }, [active, taskId, location, baseOid, scope, revision, localRevision, comparisonBranch]);
 
-  const loadFile = async (file: ChangedFile) => {
-    if (!task || !changes) return;
-    if (file.binary) return;
-    const snapshotId = changes.comparison.snapshotId;
-    setDiffErrors((current) => { const next = { ...current }; delete next[file.path]; return next; });
+  const diffSnapshot = (file: ChangedFile) => JSON.stringify([file.oldPath, file.snapshotId]);
+  const loadFile = useEffectEvent(async (file: ChangedFile, key: string, kind: TaskChangeKind, commitOid?: string) => {
+    const snapshot = diffSnapshot(file);
+    const pending = diffRequests.current.get(key);
+    if (pending && pending.snapshot !== snapshot) diffRequests.current.delete(key);
+    if (!task || file.binary || diffs[key]?.snapshot === snapshot || pending?.snapshot === snapshot) return;
+    const request = { snapshot };
+    diffRequests.current.set(key, request);
+    const saveResult = (result: TaskDiffResult) => {
+      if (diffRequests.current.get(key) === request) setDiffs((current) => ({ ...current, [key]: result }));
+    };
     try {
-      const diff = task.location === "worktree"
-        ? await invoke<FileDiff>("load_task_file_diff", { input: { taskId: task.id, baseOid: task.worktree!.baseOid, baseRef: comparisonBranch, snapshotId, path: file.path, oldPath: file.oldPath } })
-        : await invoke<FileDiff>("load_working_file_diff", { baseOid: changes.comparison.baseOid, oldPath: file.oldPath, path: file.path, fullFile: false });
-      if (snapshotIdRef.current === snapshotId) setDiffs((current) => ({ ...current, [file.path]: diff }));
-    } catch (reason) { if (snapshotIdRef.current === snapshotId) setDiffErrors((current) => ({ ...current, [file.path]: message(reason) })); }
-  };
+      const diff = await invoke<FileDiff>("load_task_section_diff", { input: { taskId: task.id, baseOid, baseRef: comparisonBranch, kind, commitOid, snapshotId: file.snapshotId, path: file.path, oldPath: file.oldPath } });
+      saveResult({ snapshot, diff });
+    } catch (reason) { saveResult({ snapshot, error: message(reason) }); }
+    finally { if (diffRequests.current.get(key) === request) diffRequests.current.delete(key); }
+  });
 
-  const toggleFile = (file: ChangedFile) => {
+  useEffect(() => {
+    if (!active || !changes || !expandedFiles.size) return;
+    const read = (file: ChangedFile, kind: TaskChangeKind, commitOid?: string) => {
+      const key = `${kind}:${commitOid ? `${commitOid}:` : ""}${file.path}`;
+      if (expandedFiles.has(key)) void loadFile(file, key, kind, commitOid);
+    };
+    changes.stagedFiles.forEach((file) => read(file, "staged"));
+    changes.unstagedFiles.forEach((file) => read(file, "unstaged"));
+    changes.commits.forEach((commit) => commit.files.forEach((file) => read(file, "commit", commit.oid)));
+  }, [active, changes, expandedFiles, scope]);
+
+  const toggleFile = (file: ChangedFile, key: string) => {
     if (!active) return;
-    const expanded = expandedFiles.has(file.path);
-    setExpandedFiles((current) => { const next = new Set(current); if (expanded) next.delete(file.path); else next.add(file.path); return next; });
-    if (!expanded && !file.binary && !diffs[file.path]) void loadFile(file);
+    const expanded = expandedFiles.has(key);
+    setExpandedFiles((current) => { const next = new Set(current); if (expanded) next.delete(key); else next.add(key); return next; });
+    const result = diffs[key];
+    if (!expanded && result?.snapshot === diffSnapshot(file) && "error" in result) setDiffs((current) => { const next = { ...current }; delete next[key]; return next; });
   };
 
   const commit = async () => {
-    if (!task || !changes || !commitMessage.trim() || busy || taskRunning) return;
+    if (!task || !changes || conflictedPaths.length || !commitMessage.trim() || busy || taskRunning) return;
     setBusy(true); setError("");
     try {
       if (task.location === "worktree") await invoke("commit_task_changes", { taskId: task.id, message: commitMessage, snapshotId: changes.pendingSnapshotId });
@@ -2141,7 +2246,6 @@ function TaskChangesPanel({ task, repository, model, revision, active, taskRunni
     finally { setPushing(false); }
   };
 
-  const files = changes?.comparison.files ?? [];
   const hasPending = changes?.pendingFiles ?? false;
   const sourceBranch = task?.worktree?.branch ?? repository.currentBranch ?? "Detached HEAD";
   const selectedComparisonBase = comparisonBranch ?? task?.worktree?.baseBranch;
@@ -2149,6 +2253,13 @@ function TaskChangesPanel({ task, repository, model, revision, active, taskRunni
   const comparisonBaseHint = changes?.comparison.baseRef && selectedComparisonBase && changes.comparison.baseRef !== selectedComparisonBase
     ? `${selectedComparisonBase} is behind; comparing with ${changes.comparison.baseRef}.`
     : `Compare with ${comparisonBase}`;
+  const renderChangeFile = (file: ChangedFile, key: string, kind: TaskChangeKind, commitBase?: string) => {
+    const cached = diffs[key];
+    const result = cached?.snapshot === diffSnapshot(file) ? cached : undefined;
+    return <div key={key} className="task-changes-file"><button type="button" aria-expanded={expandedFiles.has(key)} onClick={() => toggleFile(file, key)} className="task-changes-file-toggle"><ChevronRight size={14} className={`shrink-0 transition-transform ${expandedFiles.has(key) ? "rotate-90" : ""}`} /><FileCode2 size={14} className="shrink-0 text-[#7C9B88]" /><span className="min-w-0 flex-1 truncate font-medium" title={file.oldPath ? `${file.oldPath} → ${file.path}` : file.path}>{file.path}</span><span className="task-changes-status">{kind === "staged" ? "Staged" : kind === "unstaged" ? "Unstaged" : { added: "Added", modified: "Modified", deleted: "Deleted", renamed: "Renamed" }[file.status]}</span><span className="shrink-0 font-mono">{file.binary ? <span className="text-[#7C9B88]">Binary</span> : <><span className="ios-tree-additions">+{file.additions ?? 0}</span> <span className="ios-tree-deletions">−{file.deletions ?? 0}</span></>}</span></button>
+      {expandedFiles.has(key) && <div className="diff-content border-t border-[#294536] bg-[#0B110E]"><p className="task-changes-diff-basis">{kind === "staged" ? "HEAD → Index" : kind === "unstaged" ? "Index → Working tree" : commitBase}</p>{file.binary ? <p className="p-3 text-[#7C9B88]">Binary change</p> : !result ? <p className="p-3 text-[#7C9B88]">Loading diff…</p> : "error" in result ? <p role="alert" className="p-3 text-[#FB7185]">{result.error}</p> : <CodeMirrorTaskDiff diff={result.diff} />}</div>}
+    </div>;
+  };
   return <aside className="task-changes-panel flex h-full min-h-0 min-w-0 flex-col overflow-hidden border-l border-[#294536] bg-[#0B110E]" aria-label="Task changes">
     {task && <header className="task-changes-header">
       <div className="task-changes-toolbar">
@@ -2159,8 +2270,7 @@ function TaskChangesPanel({ task, repository, model, revision, active, taskRunni
         }} onValueChange={(value) => {
           if (!value) return;
           fileStore.setItem(comparisonBranchKey, value);
-          snapshotIdRef.current = null; setChanges(null); setDiffs({}); setExpandedFiles(new Set()); setDiffErrors({}); setError("");
-          setComparisonBranch(value);
+          setSelectedBase({ key: comparisonBranchKey, branch: value });
         }}><SelectTrigger className="task-changes-branch" aria-label="Comparison base branch" title={comparisonBaseHint}><SelectValue>{() => comparisonBase}</SelectValue></SelectTrigger><SelectContent>
           {!comparisonBranches && <SelectItem value={comparisonBase} disabled>{comparisonBase}</SelectItem>}
           <SelectGroup><SelectLabel>Local branches</SelectLabel>{comparisonBranches?.refs.filter((branch) => branch !== sourceBranch).map((branch) => <SelectItem key={branch} value={branch}>{branch}</SelectItem>)}</SelectGroup>
@@ -2174,18 +2284,21 @@ function TaskChangesPanel({ task, repository, model, revision, active, taskRunni
     </header>}
     {error && <p role="alert" className="border-b border-[#482631] px-3 py-2 text-xs text-[#FB7185]">{error}</p>}
     <div className="min-h-0 flex-1 overflow-y-auto">
-      {!task ? <p className="p-4 text-sm text-[#7C9B88]">Select a task to review its changes.</p> : !changes ? <p className="p-4 text-sm text-[#7C9B88]">{task.location === "worktree" && !task.worktree ? "Send a message to start this task’s worktree." : "Loading changes…"}</p> : !files.length ? <p className="p-4 text-sm text-[#7C9B88]">{task.location === "worktree" ? "No changes in this task yet." : "Your workspace has no uncommitted changes."}</p> : <>
-        <div className="task-changes-summary"><span>{files.length} changed {files.length === 1 ? "file" : "files"}</span><span className="ml-auto font-mono"><span className="ios-tree-additions">+{files.reduce((sum, file) => sum + (file.additions ?? 0), 0)}</span> <span className="ios-tree-deletions">−{files.reduce((sum, file) => sum + (file.deletions ?? 0), 0)}</span></span></div>
-        {files.map((file) => <div key={file.path} className="task-changes-file"><button type="button" aria-expanded={expandedFiles.has(file.path)} onClick={() => toggleFile(file)} className="task-changes-file-toggle"><ChevronRight size={14} className={`shrink-0 transition-transform ${expandedFiles.has(file.path) ? "rotate-90" : ""}`} /><FileCode2 size={14} className="shrink-0 text-[#7C9B88]" /><span className="min-w-0 flex-1 truncate font-medium" title={file.oldPath ? `${file.oldPath} → ${file.path}` : file.path}>{file.path}</span><span className="task-changes-status">{{ added: "Added", modified: "Modified", deleted: "Deleted", renamed: "Renamed" }[file.status]}</span><span className="shrink-0 font-mono">{file.binary ? <span className="text-[#7C9B88]">Binary</span> : <><span className="ios-tree-additions">+{file.additions ?? 0}</span> <span className="ios-tree-deletions">−{file.deletions ?? 0}</span></>}</span></button>
-          {expandedFiles.has(file.path) && <div className="diff-content border-t border-[#294536] bg-[#0B110E]">{file.binary ? <p className="p-3 text-[#7C9B88]">Binary change</p> : diffErrors[file.path] ? <p role="alert" className="p-3 text-[#FB7185]">{diffErrors[file.path]}</p> : diffs[file.path] ? <CodeMirrorTaskDiff diff={diffs[file.path]} /> : <p className="p-3 text-[#7C9B88]">Loading diff…</p>}</div>}
-        </div>)}</>}
+      {!task ? <p className="p-4 text-sm text-[#7C9B88]">Select a task to review its changes.</p> : !changes ? <p className="p-4 text-sm text-[#7C9B88]">{task.location === "worktree" && !task.worktree ? "Send a message to start this task’s worktree." : error ? "Changes unavailable; retrying…" : "Loading changes…"}</p> : <div className="task-change-groups">
+        {task.location === "worktree" && <p className="task-change-comparison">Commits since the common ancestor with {comparisonBase}, plus uncommitted changes. {changes.upstream ? `Push status uses the last fetched ${changes.upstream} state.` : "Push status unknown: no available remote tracking branch."}</p>}
+        {(changes.stagedFiles.length > 0 || changes.unstagedFiles.length > 0) && <section className="task-change-group"><header className="task-change-group-header"><strong>Uncommitted</strong><span>Staged and unstaged changes are shown separately.</span></header>{changes.unstagedFiles.map((file) => renderChangeFile(file, `unstaged:${file.path}`, "unstaged"))}{changes.stagedFiles.map((file) => renderChangeFile(file, `staged:${file.path}`, "staged"))}</section>}
+        {conflictedPaths.length > 0 && <section className="task-change-group"><header className="task-change-group-header"><strong>Unresolved conflicts</strong><span>Resolve and stage these files in Git before committing.</span></header><ul className="space-y-1 px-3 py-2 text-sm">{conflictedPaths.map((path) => <li key={path} className="truncate" title={path}>{path}</li>)}</ul></section>}
+        {changes.commits.map((commit) => <section key={commit.oid} className="task-change-group"><header className="task-change-group-header"><div><strong>{commit.subject}</strong> <span className="font-mono">{commit.oid.slice(0, 7)}</span><span className="task-change-push">{commit.pushStatus === null ? "Push status unknown" : commit.pushStatus ? "On upstream" : "Not on upstream"}</span></div>{commit.mergeDiffUnavailable && <span>Could not reconstruct the automatic merge.</span>}{commit.remergeDiff && !commit.files.length && <span>No changes beyond the automatic merge.</span>}</header>{commit.files.map((file) => renderChangeFile(file, `commit:${commit.oid}:${file.path}`, "commit", `${commit.remergeDiff ? "Automatic merge" : "Parent"} → ${commit.oid.slice(0, 7)}`))}</section>)}
+        {!conflictedPaths.length && !changes.stagedFiles.length && !changes.unstagedFiles.length && !changes.commits.length && <p className="p-4 text-sm text-[#7C9B88]">{task.location === "worktree" ? "No changes in this task yet." : "Your workspace has no uncommitted changes."}</p>}
+      </div>}
     </div>
     {task && changes && hasPending && <section className="ios-commit-section" aria-label="Commit task changes">
       <div className="ios-chat-composer">
+        <p className="task-changes-diff-basis">Commit includes all staged and unstaged changes.</p>
         <textarea className="ios-chat-textarea ios-commit-message" rows={2} maxLength={4000} value={commitMessage} onChange={(event) => setCommitMessage(event.currentTarget.value)} onKeyDown={(event) => { if ((event.metaKey || event.ctrlKey) && event.key === "Enter") { event.preventDefault(); void commit(); } }} placeholder={task.location === "worktree" ? "Describe this task’s changes…" : "Describe your workspace changes…"} aria-label="Task commit message" />
         <div className="ios-commit-actions">
           <button type="button" className="ios-commit-generate" disabled={busy || generating || taskRunning} onClick={() => void generate()}><Sparkles size={13} /> {generating ? "Writing…" : "Suggest message"}</button>
-          <button type="button" className="accent-button ios-commit-button" disabled={!commitMessage.trim() || busy || generating || taskRunning} onClick={() => void commit()}>{busy ? "Committing…" : task.location === "worktree" ? "Commit" : repository.hasOrigin ? "Commit & Push" : "Commit"}</button>
+          <button type="button" className="accent-button ios-commit-button" disabled={conflictedPaths.length > 0 || !commitMessage.trim() || busy || generating || taskRunning} onClick={() => void commit()}>{busy ? "Committing…" : task.location === "worktree" ? "Commit" : repository.hasOrigin ? "Commit & Push" : "Commit"}</button>
         </div>
       </div>
     </section>}
@@ -2413,6 +2526,7 @@ function App() {
   const [defaultBranchRefs, setDefaultBranchRefs] = useState<BranchRefs | null>(null);
   useEffect(() => { setDefaultBranchStart(repositoryRoot ? loadDefaultBranchStart(repositoryRoot) : null); setDefaultBranchRefs(null); }, [repositoryRoot]);
   const [taskLocationDefault, setTaskLocationDefault] = useState(loadTaskLocationDefault);
+  const [taskCommentSortDefault, setTaskCommentSortDefault] = useState(loadTaskCommentSortDefault);
   const [openNewTaskInDrawer, setOpenNewTaskInDrawer] = useState(loadOpenNewTaskInDrawer);
   const [closeKanbanModalOnOutsideClick, setCloseKanbanModalOnOutsideClick] = useState(loadCloseKanbanModalOnOutsideClick);
   const [taskChangesRevision, setTaskChangesRevision] = useState(0);
@@ -2835,6 +2949,7 @@ function App() {
   useEffect(() => { fileStore.setItem(approvalReviewerDefaultStorageKey, approvalReviewerDefault); }, [approvalReviewerDefault]);
 
   useEffect(() => { saveTaskLocationDefault(taskLocationDefault); }, [taskLocationDefault]);
+  useEffect(() => { saveTaskCommentSortDefault(taskCommentSortDefault); }, [taskCommentSortDefault]);
   useEffect(() => { saveOpenNewTaskInDrawer(openNewTaskInDrawer); }, [openNewTaskInDrawer]);
   useEffect(() => { saveCloseKanbanModalOnOutsideClick(closeKanbanModalOnOutsideClick); }, [closeKanbanModalOnOutsideClick]);
 
@@ -2909,6 +3024,7 @@ function App() {
       if (repositoryRoot && event.key === branchPrefixStorageKey(repositoryRoot)) setBranchPrefix(loadBranchPrefix(repositoryRoot));
       if (repositoryRoot && event.key === defaultBranchStartStorageKey(repositoryRoot)) setDefaultBranchStart(loadDefaultBranchStart(repositoryRoot));
       if (event.key === "chaoticreview.task-location-default") setTaskLocationDefault(loadTaskLocationDefault());
+      if (event.key === taskCommentSortStorageKey) setTaskCommentSortDefault(loadTaskCommentSortDefault());
       if (event.key === "chaoticreview.open-new-task-in-drawer") setOpenNewTaskInDrawer(loadOpenNewTaskInDrawer());
       if (event.key === "chaoticreview.close-kanban-modal-on-outside-click") setCloseKanbanModalOnOutsideClick(loadCloseKanbanModalOnOutsideClick());
       if (event.key === customFieldsStorageKey) setCustomFields(loadTaskCustomFields());
@@ -3048,13 +3164,11 @@ function App() {
         : null;
       timeline = plan?.timeline ?? timeline;
       const messages = update.kind === "failed" ? [] : persistedChatEntries(timeline);
-      const updateTasks = (current: RepositoryTask[]) => current.map((task) => task.id === taskId ? {
-        ...task,
-        chatMessages: [...task.chatMessages.map((entry) => entry.id === run.messageId ? { ...entry, runStatus, runError: update.kind === "failed" ? update.message : undefined } : entry.id === plan?.savedPlan?.id ? plan.savedPlan : entry), ...messages].slice(-100),
-        planReady: plan?.isPlan ?? false,
-        unreadAgentResult: update.kind !== "cancelled",
-      } : task);
-      setTasks(updateTasks);
+      setTasks((current) => current.map((task) => {
+        if (task.id !== taskId) return task;
+        const history = [...task.chatMessages.map((entry) => entry.id === run.messageId ? { ...entry, runStatus, runError: update.kind === "failed" ? update.message : undefined } : entry.id === plan?.savedPlan?.id ? plan.savedPlan : entry), ...messages];
+        return { ...task, chatMessages: history, planReady: plan?.isPlan ?? false, unreadAgentResult: update.kind !== "cancelled" };
+      }));
       if (run.schedule) void finishSchedule(run.schedule, update.kind, update.kind === "failed" ? update.message ?? "Agent failed" : null).catch((reason) => setError(message(reason)));
       const nextRuns = { ...taskRunsRef.current }; delete nextRuns[taskId]; taskRunsRef.current = nextRuns; setTaskRuns(nextRuns);
       const key = repositoryRef.current ? taskQueueKey(repositoryRef.current.rootPath, taskId) : null;
@@ -4410,13 +4524,21 @@ function App() {
     taskLocation?: RepositoryTask["location"];
     taskTitle?: string;
     taskDescription?: string;
+    prepareStart?: () => Promise<void>;
     beforeStart?: () => boolean;
     telegramConnectionId?: string;
     playbook?: UsageItem;
     }, onEvent: (event: AgentTurnEvent) => void) => {
     await syncMcpContextRef.current();
+    if (request.prepareStart) await request.prepareStart();
     if (request.beforeStart && !request.beforeStart()) throw new Error("The request was not started because the conversation or workspace changed.");
-    const accepted = await invoke<AiChatAccepted>("ai_chat_send", { input: { baseOid: comparison!.baseOid, mode: comparison!.mode, baseRef: comparison!.baseRef, compareRef: comparison!.compareRef, snapshotId: comparison!.snapshotId, agentThreadId: request.threadId, model: request.model, effort: request.effort, collaborationMode: request.mode, goal: request.mode === "default" ? request.goalSettings ?? defaultChatGoal : defaultChatGoal, prompt: request.prompt, userRules, agentPrompt: request.chatAgent?.prompt ?? "", chatContext: request.context, comments: review!.comments, allowLongPrompt: request.allowLongPrompt, taskId: request.taskId, taskLocation: request.taskLocation, taskTitle: request.taskTitle, taskDescription: request.taskDescription, approvalMode: approvalForAgent(request.chatAgent, approvalReviewerOverrides[request.taskId ?? "review"], approvalReviewerDefault, request.pipeline), telegramConnectionId: request.telegramConnectionId }, events: new Channel<AgentTurnEvent>(onEvent) });
+    const accepted = await invoke<AiChatAccepted>("ai_chat_send", { input: { baseOid: comparison!.baseOid, mode: comparison!.mode, baseRef: comparison!.baseRef, compareRef: comparison!.compareRef, snapshotId: comparison!.snapshotId, agentThreadId: request.threadId, model: request.model, effort: request.effort, collaborationMode: request.mode, goal: request.mode === "default" ? request.goalSettings ?? defaultChatGoal : defaultChatGoal, prompt: request.prompt, userRules, agentPrompt: request.chatAgent?.prompt ?? "", chatContext: request.context, comments: review!.comments, allowLongPrompt: request.allowLongPrompt, taskId: request.taskId, taskLocation: request.taskLocation, taskTitle: request.taskTitle, taskDescription: request.taskDescription, approvalMode: approvalForAgent(request.chatAgent, approvalReviewerOverrides[request.taskId ?? "review"], approvalReviewerDefault, request.pipeline), telegramConnectionId: request.telegramConnectionId }, events: new Channel<AgentTurnEvent>(onEvent) }).catch((reason: unknown) => {
+      if (typeof reason === "object" && reason !== null && "message" in reason && typeof reason.message === "string" && "kind" in reason) {
+        if (reason.kind === "notStarted") throw new ChatNotStartedError(reason.message);
+        if (reason.kind === "startUncertain") throw new Error(reason.message);
+      }
+      throw reason;
+    });
     void recordUsage({ id: accepted.requestId, kind: "run", at: Date.now(), agent: request.chatAgent ? { id: request.chatAgent.id, title: request.chatAgent.title } : { id: "unassigned", title: "No agent" }, model: request.model, playbook: request.playbook }).catch((reason) => setError(`Usage could not be saved: ${message(reason)}`));
     return accepted;
   };
@@ -4749,7 +4871,7 @@ function App() {
     if (queuedItem?.pipeline) {
       startingPipelineRef.current.set(task.id, queuedItem.pipeline.runId);
       // Persist the start attempt before IPC; a reload must not confirm an unknown cancellation.
-      updatePipelineMessage(taskQueueKey(root, task.id), queuedItem.pipeline.runId, queuedItem.id, "running");
+      if (!queuedItem.pipeline.handoffFrom) updatePipelineMessage(taskQueueKey(root, task.id), queuedItem.pipeline.runId, queuedItem.id, "running");
     }
     setTaskStartingIds((current) => new Set(current).add(task.id));
     const configuredTask = taskWithChatMode(task, mode);
@@ -4760,6 +4882,7 @@ function App() {
     let runReady = false;
     let acceptedRequestId: string | null = null;
     let createdWorktree = false;
+    let startRequested = false;
     const runRepositoryRoot = repositoryRef.current?.rootPath;
     const onTaskEvent = (event: AgentTurnEvent) => {
       if (!runReady) earlyEvents.push(event);
@@ -4780,7 +4903,8 @@ function App() {
       if (repositoryRef.current?.rootPath !== runRepositoryRoot || !tasksRef.current.some((current) => current.id === task.id && (!schedule || !current.completed))) {
         throw new Error("Task or repository changed before the prompt could start.");
       }
-      if (queuedItem?.pipeline && !chatQueuesRef.current[taskQueueKey(root, task.id)]?.some((item) => item.id === queuedItem.id)) throw new Error("Pipeline stopped before the agent started.");
+      const pipelineQueued = () => !queuedItem?.pipeline || !!chatQueuesRef.current[taskQueueKey(root, task.id)]?.some((item) => item.id === queuedItem.id);
+      if (!pipelineQueued()) throw new Error("Pipeline stopped before the agent started.");
       const accepted = await startChatTurn({
         threadId: pipelineRequest ? pipelineRequest.threadId : task.agentThreadId,
         goalSettings: !schedule && !queuedItem?.pipeline ? normalizeChatGoal(task.chatGoal) : defaultChatGoal,
@@ -4797,6 +4921,14 @@ function App() {
         taskTitle: task.title,
         taskDescription: task.description,
         playbook: queuedItem?.playbook ?? playbook,
+        prepareStart: queuedItem?.pipeline?.handoffFrom ? async () => {
+          updatePipelineMessage(taskQueueKey(root, task.id), queuedItem.pipeline!.runId, queuedItem.id, "running");
+          await fileStore.flush();
+        } : undefined,
+        beforeStart: queuedItem?.pipeline?.handoffFrom ? () => {
+          startRequested = repositoryRef.current?.rootPath === root && pipelineQueued();
+          return startRequested;
+        } : undefined,
       }, onTaskEvent);
       createdWorktree = false;
       if (repositoryRef.current?.rootPath !== runRepositoryRoot) {
@@ -4821,7 +4953,7 @@ function App() {
         worktree,
         unreadAgentResult: false,
         attachments: queuedItem ? current.attachments : [],
-        chatMessages: [...current.chatMessages.filter((message) => !queuedItem?.pipeline || message.id !== userMessage.id).map((message) => message.plan ? { ...message, canImplementPlan: false } : message), userMessage].slice(-100),
+        chatMessages: taskHistoryWithPrompt(current.chatMessages, userMessage, queuedItem),
         planReady: false,
       }));
       if (!queuedItem) { setTaskDrafts((current) => ({ ...current, [task.id]: "" })); setTaskAssetSelections((current) => ({ ...current, [task.id]: [] })); }
@@ -4849,7 +4981,10 @@ function App() {
         catch (cleanupError) { errorMessage += ` The prepared worktree was kept: ${message(cleanupError)}`; }
       }
       setError(errorMessage);
-      if (queuedItem?.pipeline) updatePipelineMessage(taskQueueKey(root, task.id), queuedItem.pipeline.runId, queuedItem.id, "failed", errorMessage);
+      if (queuedItem?.pipeline) {
+        const uncertain = !!queuedItem.pipeline.handoffFrom && startRequested && !(reason instanceof ChatNotStartedError);
+        updatePipelineMessage(taskQueueKey(root, task.id), queuedItem.pipeline.runId, queuedItem.id, uncertain ? "running" : "failed", uncertain ? `The handoff start was not confirmed: ${errorMessage}` : errorMessage);
+      }
       if (schedule) await finishSchedule(schedule, "failed", errorMessage).catch((reason) => setError(message(reason)));
       return false;
     }
@@ -5100,7 +5235,8 @@ function App() {
     if (!modelsLoaded) return;
     const item = chatQueuesRef.current[key]?.[0];
     if (!item || !repositoryRef.current) return;
-    if (item.pipeline && loadPipelineRuns(key).some((run) => run.runId === item.pipeline!.runId && run.stopRequested)) {
+    const pipelineRun = item.pipeline && loadPipelineRuns(key).find((run) => run.runId === item.pipeline!.runId);
+    if (pipelineRun?.stopRequested) {
       // A failed queue write can leave stopped messages on disk. Never replay them.
       changeQueue(key, (items) => items.filter((entry) => entry.pipeline?.runId !== item.pipeline!.runId));
       queueMicrotask(() => queueDispatchRef.current(key));
@@ -5108,6 +5244,12 @@ function App() {
     }
     const task = tasksRef.current.find((entry) => taskQueueKey(repositoryRef.current!.rootPath, entry.id) === key);
     if (task ? !!taskRunsRef.current[task.id] || taskStartingRef.current.has(task.id) : aiChatRunningRef.current || workspaceChatFinishingRef.current || telegramSendingKeysRef.current.size > 0 || !reviewRef.current || reviewQueueKey(reviewRef.current) !== key) return;
+    const handoffError = handoffDispatchError(task, item, pipelineRun);
+    if (handoffError) {
+      setQueuePaused(key, true);
+      setError(handoffError);
+      return;
+    }
     if (item.telegram && (task || repositoryRef.current.rootPath !== item.telegram.repositoryRoot || !telegramRef.current.status?.enabled || telegramRef.current.status.connectionId !== item.telegram.connectionId)) return;
     queueBusyRef.current.add(key);
     void (async () => {
@@ -5140,7 +5282,7 @@ function App() {
       } else {
         if (item.pipeline) {
           const recorded = loadPipelineRuns(key).find((run) => run.runId === item.pipeline!.runId)?.messages.find((m) => m.messageId === item.id);
-          if (recorded?.status !== "failed") updatePipelineMessage(key, item.pipeline.runId, item.id, "failed", "The agent could not start. Check the task configuration and retry.");
+          if (recorded?.status !== "failed" && !(item.pipeline.handoffFrom && recorded?.status === "running")) updatePipelineMessage(key, item.pipeline.runId, item.id, "failed", "The agent could not start. Check the task configuration and retry.");
         }
         setQueuePaused(key, true);
       }
@@ -5286,7 +5428,7 @@ function App() {
         const run = taskRunsRef.current[task.id];
         if (run) {
           const entries = persistedChatEntries(run.timeline);
-          updateTaskAtRoot(root, task.id, (current) => ({ ...current, chatMessages: [...current.chatMessages, ...entries, userMessage].slice(-100) }));
+          updateTaskAtRoot(root, task.id, (current) => ({ ...current, chatMessages: [...current.chatMessages, ...entries, userMessage] }));
           assistantSteerBoundariesRef.current.get(accepted)?.markSteered(entries);
           const savedResultIds = run.pipeline ? [...(run.savedResultIds ?? []), ...entries.map((entry) => entry.id)] : undefined;
           taskRunsRef.current = { ...taskRunsRef.current, [task.id]: { ...run, savedResultIds, timeline: [] } }; setTaskRuns(taskRunsRef.current);
@@ -5296,7 +5438,7 @@ function App() {
         const source = visibleReview ?? reviewRunSessionRef.current;
         if (!source) throw new Error("The review conversation is unavailable.");
         const entries = persistedChatEntries(aiChatTimelineRef.current);
-        const next = { ...source, chatMessages: [...source.chatMessages, ...entries, userMessage].slice(-100) };
+        const next = { ...source, chatMessages: [...source.chatMessages, ...entries, userMessage] };
         reviewRunSessionRef.current = next;
         assistantSteerBoundariesRef.current.get(accepted)?.markSteered(entries);
         aiChatTimelineRef.current = []; setAiChatTimeline([]);
@@ -5988,7 +6130,7 @@ function App() {
         ...pipelineToolKeys,
         get_agents: ["query"], get_agent: ["agentId"], create_agent: ["title", "prompt", "modelConfig", "approvalMode"], update_agent: ["agentId", "title", "prompt", "modelConfig", "approvalMode"],
         create_playbook: ["title", "description", "prompt", "variables"], update_playbook: ["playbookId", "title", "description", "prompt", "variables"],
-        get_playbooks: ["query"], get_playbook: ["playbookId"], run_task_playbook: ["taskId", "playbookId", "values"], get_tasks: ["query", "status"], add_task: metadataKeys, update_task_comment: ["taskId", "commentId", "body"], get_github_notifications: [], get_task: ["taskId"], get_task_execution: ["taskId"], create_task: metadataKeys, update_task: ["taskId", ...metadataKeys], add_task_comment: ["taskId", "body"], delete_task: ["taskId"], start_task_run: ["taskId", "prompt", "startPoint", "mode"], stop_task_run: ["taskId"], update_task_queue: ["taskId", "paused", "removeMessageIds"], get_task_start_context: [] };
+        get_playbooks: ["query"], get_playbook: ["playbookId"], run_task_playbook: ["taskId", "playbookId", "values"], get_tasks: ["query", "status"], add_task: metadataKeys, update_task_comment: ["taskId", "commentId", "body"], get_github_notifications: [], get_task: ["taskId"], get_task_execution: ["taskId"], create_task: metadataKeys, update_task: ["taskId", ...metadataKeys], add_task_comment: ["taskId", "body"], delete_task: ["taskId"], handoff_task_agent: ["agentId", "prompt"], start_task_run: ["taskId", "prompt", "startPoint", "mode"], stop_task_run: ["taskId"], update_task_queue: ["taskId", "paused", "removeMessageIds"], get_task_start_context: [] };
       if (!Object.prototype.hasOwnProperty.call(toolKeys, request.name)) throw new Error("Unknown task control tool.");
       const args = argumentsFor(request.arguments, toolKeys[request.name]);
       const ensureActive = async () => { if (!await active()) throw new Error("Task control stopped or repository changed."); };
@@ -6143,6 +6285,32 @@ function App() {
             void (async () => { try { await ensureActive(); if ([...ids].some((id) => taskRunsRef.current[id] || taskStartingRef.current.has(id))) throw new Error("Task is now running."); const deleted = await deleteTasks(ids); if (!deleted) throw new Error("Operation outcome uncertain: deletion failed; inspect the task and worktree before retrying."); resolve({ deleted, taskIds: [...ids] }); } catch (error) { reject(error); } finally { taskControlConfirmationRef.current = null; } })();
           } });
         });
+      }
+      if (request.name === "handoff_task_agent") {
+        await ensureActive();
+        if (!request.callerTaskId) throw new Error("Handoff requires a running task agent.");
+        const task = getTask(tasksRef.current, request.callerTaskId);
+        const activeRun = taskRunsRef.current[task.id];
+        const key = taskQueueKey(request.repositoryRoot, task.id);
+        if (!comparison || !review || taskDeletionBusyRef.current || taskGitAction) throw new Error("Wait for the repository operation to finish.");
+        if (!activeRun || activeRun.input || activeRun.approval || taskStartingRef.current.has(task.id)) throw new Error("The calling task must have an active turn without pending human input.");
+        if (pausedQueueKeysRef.current.has(key) || queueBusyRef.current.has(key) || chatQueuesRef.current[key]?.length) throw new Error("Finish or clear the existing queue before requesting a handoff.");
+        if (task.location === "worktree" && !task.worktree) throw new Error("The calling task worktree is not ready.");
+        const agentId = requiredText(args.agentId, "Agent ID");
+        const agent = storedAgents().find((entry) => entry.id === agentId);
+        if (!agent || agent.id === task.chatAgent?.id) throw new Error("Choose a different existing agent role.");
+        const prompt = requiredText(args.prompt, "Prompt");
+        const item = handoffQueueItem(task, agent, prompt, request.operationId, activeRun);
+        const configError = chatConfigurationError(item.model, item.effort, chatModels, modelsLoaded);
+        if (configError) throw new Error(configError);
+        setQueuePaused(key, true);
+        savePipelineRun(key, newPipelineRun(task.id, request.operationId, [item]));
+        changeQueue(key, (items) => [...items, item]);
+        try { await fileStore.flush(); } catch (error) { throw new Error(`Operation outcome uncertain: ${message(error)}`); }
+        await ensureActive();
+        if (taskRunsRef.current[task.id]?.messageId !== activeRun.messageId) throw new Error("The originating turn ended while saving; inspect the paused handoff before continuing.");
+        setQueuePaused(key, false);
+        return { taskId: task.id, runId: request.operationId, messageId: item.id, status: "queued" };
       }
       if (request.name === "start_task_run" || request.name === "run_task_playbook") {
         let task = getTask(tasksRef.current, args.taskId);
@@ -6672,6 +6840,7 @@ function App() {
                   <p className="mt-1 text-sm text-[#7C9B88]">Used for new chats without an agent model.</p>
                   {modelsStatus && <p role="status" className="mt-2 text-sm text-[#7C9B88]">{modelsStatus} <button type="button" className="underline" onClick={() => setModelsRevision((value) => value + 1)}>Refresh</button></p>}
                   <div className="mt-4 divide-y divide-[var(--ios-separator)] border-y border-[#294536]">
+                    <div className="grid gap-2 py-4 sm:grid-cols-[140px_minmax(0,1fr)] sm:items-center"><p className="text-sm font-semibold text-[#E8FFF0]">Comment order</p><Select value={taskCommentSortDefault} onValueChange={(value) => { if (value === "oldest" || value === "newest") setTaskCommentSortDefault(value); }}><SelectTrigger className="h-9 w-full border-[#294536] bg-[#050807] text-[#E8FFF0]" aria-label="Default task comment order"><SelectValue>{(value) => value === "newest" ? "Newest first" : "Oldest first"}</SelectValue></SelectTrigger><SelectContent><SelectItem value="newest">Newest first</SelectItem><SelectItem value="oldest">Oldest first</SelectItem></SelectContent></Select></div>
                     <div className="grid gap-2 py-4 sm:grid-cols-[140px_minmax(0,1fr)] sm:items-center"><p className="text-sm font-semibold text-[#E8FFF0]">New task location</p><Select value={taskLocationDefault} onValueChange={(value) => value && setTaskLocationDefault(value as TaskLocation)}><SelectTrigger className="h-9 w-full border-[#294536] bg-[#050807] text-[#E8FFF0]" aria-label="Default task location"><SelectValue>{(value) => value === "workspace" ? "Workspace" : value === "existing" ? "Work on existing" : "New Branch"}</SelectValue></SelectTrigger><SelectContent><SelectItem value="workspace">Workspace</SelectItem><SelectItem value="worktree">New Branch</SelectItem><SelectItem value="existing">Work on existing</SelectItem></SelectContent></Select></div>
                     <div className="grid gap-2 py-4 sm:grid-cols-[140px_minmax(0,1fr)] sm:items-center"><p className="text-sm font-semibold text-[#E8FFF0]">New branch start</p><div><Select disabled={!repository} value={!defaultBranchStart ? "none" : defaultBranchStart.kind === "workspace" ? "workspace" : `${defaultBranchStart.kind}:${defaultBranchStart.branch}`} onOpenChange={(open) => { if (open && repository) { const root = repository.rootPath; void invoke<BranchRefs>("list_branch_refs").then((refs) => { if (repositoryRef.current?.rootPath === root) setDefaultBranchRefs(refs); }).catch((reason) => setError(message(reason))); } }} onValueChange={(value) => { if (!repository || !value) return; const start = value === "workspace" ? { kind: "workspace" as const } : value.startsWith("branch:") ? { kind: "branch" as const, branch: value.slice(7) } : value.startsWith("remote:") ? { kind: "remote" as const, branch: value.slice(7) } : null; saveDefaultBranchStart(repository.rootPath, start); setDefaultBranchStart(start); }}><SelectTrigger className="h-9 w-full border-[#294536] bg-[#050807] text-[#E8FFF0]" aria-label="Default new branch start"><SelectValue>{() => !defaultBranchStart ? "Choose for each task" : defaultBranchStart.kind === "workspace" ? "Current workspace" : `${defaultBranchStart.branch} (${defaultBranchStart.kind === "branch" ? "local" : "remote"})`}</SelectValue></SelectTrigger><SelectContent><SelectItem value="none">Choose for each task</SelectItem><SelectItem value="workspace">Current workspace</SelectItem>{(defaultBranchRefs?.refs ?? []).map((branch) => <SelectItem key={`branch:${branch}`} value={`branch:${branch}`}>{branch} (local)</SelectItem>)}{(defaultBranchRefs?.remoteRefs ?? []).map((branch) => <SelectItem key={`remote:${branch}`} value={`remote:${branch}`}>{branch} (remote)</SelectItem>)}{defaultBranchStart && defaultBranchStart.kind !== "workspace" && defaultBranchRefs && !(defaultBranchStart.kind === "branch" ? defaultBranchRefs.refs : defaultBranchRefs.remoteRefs).includes(defaultBranchStart.branch) && <SelectItem value={`${defaultBranchStart.kind}:${defaultBranchStart.branch}`}>{defaultBranchStart.branch} (unavailable)</SelectItem>}</SelectContent></Select><p className="mt-1 text-xs text-[#7C9B88]">{repository ? `Default for new branch tasks in ${repository.name}; each task can override it.` : "Open a repository to set its default start."}</p></div></div>
                     <div className="grid gap-2 py-4 sm:grid-cols-[140px_minmax(0,1fr)] sm:items-center"><label htmlFor="new-branch-prefix" className="text-sm font-semibold text-[#E8FFF0]">New branch prefix</label><div><Input id="new-branch-prefix" aria-label="New branch prefix" value={branchPrefix} disabled={!repository} onChange={(event) => { if (repository) { const prefix = event.currentTarget.value; saveBranchPrefix(repository.rootPath, prefix); setBranchPrefix(prefix); } }} className="h-9 w-full border-[#294536] bg-[#050807] font-mono text-[#E8FFF0]" /><p className="mt-1 text-xs text-[#7C9B88]">{repository ? `Default for new branches in ${repository.name}.` : "Open a repository to set its branch prefix."}</p></div></div>
@@ -7151,7 +7320,7 @@ function App() {
             <div className="ml-auto flex min-w-0 items-center gap-1"><PomodoroTimer onSettings={openPomodoroSettings} />{taskMode && !boardMode && !zenMode && taskGitToolbar && <><span className="task-modal-toolbar-divider" aria-hidden="true" />{taskGitToolbar}</>}</div>
           </div>
           <div id="task-details-panel" role="tabpanel" aria-labelledby="task-details-tab" data-active={taskDetailsTab === "details"} className="task-tab-panel min-h-0 flex-1" style={{ display: taskDetailsTab === "details" ? undefined : "none" }}>
-          <TaskSurface board={boardMode} target={boardDetailHost}><TaskDetailsPanel statusOptions={boardStatusColumns} commentDrafts={commentDrafts.current} key={repository.rootPath} branchPrefix={branchPrefix} onBranchNameChange={(newBranchName) => { if (selectedTask && taskStartEditable(selectedTask, taskStartingRef.current.has(selectedTask.id))) updateTaskAtRoot(repository.rootPath, selectedTask.id, (task) => ({ ...task, newBranchName })); }} onScheduleChange={(schedule) => { if (selectedTask) updateTaskAtRoot(repository.rootPath, selectedTask.id, (task) => ({ ...task, ...schedule })); }} customFields={customFields} onCustomFieldChange={(id, value) => { if (selectedTask) changeTaskCustomField(repository.rootPath, selectedTask.id, id, value); }} assetBusy={selectedTaskRootBusy} task={selectedTask} branches={branchRefs?.refs ?? []} remoteBranches={branchRefs?.remoteRefs ?? []} workspaceBranch={repository.currentBranch} startLocked={!taskStartEditable(selectedTask, !!(selectedTask && taskStartingIds.has(selectedTask.id)))} onTitleChange={(title) => { if (selectedTask) { updateTask(selectedTask.id, (task) => ({ ...task, title })); } }} onDescriptionChange={(description) => { if (selectedTask) updateTaskAtRoot(repository.rootPath, selectedTask.id, (task) => ({ ...task, description })); }} onStatusChange={(status) => { if (selectedTask) setTaskStatus(selectedTask.id, status); }} onColorChange={(color) => { if (selectedTask) updateTask(selectedTask.id, (task) => ({ ...task, color })); }} onLocationChange={(location) => { if (selectedTask && taskStartEditable(selectedTask, taskStartingRef.current.has(selectedTask.id))) updateTask(selectedTask.id, (task) => ({ ...task, ...taskLocationFields(location, loadDefaultBranchStart(repository.rootPath)), worktree: null })); }} onStartChange={(worktreeStart) => { if (selectedTask && taskStartEditable(selectedTask, taskStartingRef.current.has(selectedTask.id))) updateTask(selectedTask.id, (task) => ({ ...task, worktreeStart })); }} onStartOpen={() => { void invoke<BranchRefs>("list_branch_refs").then(setBranchRefs).catch((reason) => setError(message(reason))); }} onAddAssets={(paths) => { if (selectedTask) void addTaskAssets(selectedTask.id, paths); }} onRemoveAsset={(assetId) => { if (selectedTask) void removeTaskAsset(selectedTask, assetId); }} onAddComment={(body) => { if (selectedTask) updateTask(selectedTask.id, (task) => ({ ...task, comments: [...task.comments, { id: crypto.randomUUID(), author: "user", body, createdAt: Date.now() }] })); }} onUpdateComment={(commentId, body) => { if (selectedTask) updateTask(selectedTask.id, (task) => ({ ...task, comments: task.comments.map((comment) => comment.id === commentId ? { ...comment, body } : comment) })); }} onDeleteComment={(commentId) => { if (selectedTask) updateTask(selectedTask.id, (task) => ({ ...task, comments: task.comments.filter((comment) => comment.id !== commentId) })); }} /></TaskSurface>
+          <TaskSurface board={boardMode} target={boardDetailHost}><TaskDetailsPanel active={taskVisualSessionOpen && (boardMode ? boardTab === "detail" : taskDetailsTab === "details")} commentSortDefault={taskCommentSortDefault} statusOptions={boardStatusColumns} commentDrafts={commentDrafts.current} key={repository.rootPath} branchPrefix={branchPrefix} onBranchNameChange={(newBranchName) => { if (selectedTask && taskStartEditable(selectedTask, taskStartingRef.current.has(selectedTask.id))) updateTaskAtRoot(repository.rootPath, selectedTask.id, (task) => ({ ...task, newBranchName })); }} onScheduleChange={(schedule) => { if (selectedTask) updateTaskAtRoot(repository.rootPath, selectedTask.id, (task) => ({ ...task, ...schedule })); }} customFields={customFields} onCustomFieldChange={(id, value) => { if (selectedTask) changeTaskCustomField(repository.rootPath, selectedTask.id, id, value); }} assetBusy={selectedTaskRootBusy} task={selectedTask} branches={branchRefs?.refs ?? []} remoteBranches={branchRefs?.remoteRefs ?? []} workspaceBranch={repository.currentBranch} startLocked={!taskStartEditable(selectedTask, !!(selectedTask && taskStartingIds.has(selectedTask.id)))} onTitleChange={(title) => { if (selectedTask) { updateTask(selectedTask.id, (task) => ({ ...task, title })); } }} onDescriptionChange={(description) => { if (selectedTask) updateTaskAtRoot(repository.rootPath, selectedTask.id, (task) => ({ ...task, description })); }} onStatusChange={(status) => { if (selectedTask) setTaskStatus(selectedTask.id, status); }} onColorChange={(color) => { if (selectedTask) updateTask(selectedTask.id, (task) => ({ ...task, color })); }} onLocationChange={(location) => { if (selectedTask && taskStartEditable(selectedTask, taskStartingRef.current.has(selectedTask.id))) updateTask(selectedTask.id, (task) => ({ ...task, ...taskLocationFields(location, loadDefaultBranchStart(repository.rootPath)), worktree: null })); }} onStartChange={(worktreeStart) => { if (selectedTask && taskStartEditable(selectedTask, taskStartingRef.current.has(selectedTask.id))) updateTask(selectedTask.id, (task) => ({ ...task, worktreeStart })); }} onStartOpen={() => { void invoke<BranchRefs>("list_branch_refs").then(setBranchRefs).catch((reason) => setError(message(reason))); }} onAddAssets={(paths) => { if (selectedTask) void addTaskAssets(selectedTask.id, paths); }} onRemoveAsset={(assetId) => { if (selectedTask) void removeTaskAsset(selectedTask, assetId); }} onAddComment={(body) => { if (selectedTask) updateTask(selectedTask.id, (task) => ({ ...task, comments: [...task.comments, { id: crypto.randomUUID(), author: "user", body, createdAt: Date.now() }] })); }} onUpdateComment={(commentId, body) => { if (selectedTask) updateTask(selectedTask.id, (task) => ({ ...task, comments: task.comments.map((comment) => comment.id === commentId ? { ...comment, body } : comment) })); }} onDeleteComment={(commentId) => { if (selectedTask) updateTask(selectedTask.id, (task) => ({ ...task, comments: task.comments.filter((comment) => comment.id !== commentId) })); }} /></TaskSurface>
           </div>
           <div id="task-draw-panel" role="tabpanel" aria-labelledby="task-draw-tab" data-active={taskDetailsTab === "draw"} className="task-tab-panel min-h-0 flex-1" style={{ display: taskDetailsTab === "draw" ? undefined : "none" }}>
             <TaskSurface board={boardMode} target={boardDrawHost}>{selectedTask && taskVisualSessionOpen && <TaskDrawingPanel key={`${repository.rootPath}:${selectedTask.id}`} active={boardMode ? boardTab === "draw" : taskDetailsTab === "draw"} value={selectedTask.drawing} onChange={(drawing) => {
@@ -7363,7 +7532,11 @@ function App() {
         </div>}
       </div>
       </div>
-      <Dialog open={boardTaskDialogOpen} onOpenChange={(open) => {
+      <Dialog open={boardTaskDialogOpen} onOpenChange={(open, details) => {
+        if (!open && details.reason === "escape-key" && details.event.defaultPrevented) {
+          details.cancel();
+          return;
+        }
         const finish = () => {
           if (!open) {
             if (document.activeElement instanceof HTMLElement) document.activeElement.blur();

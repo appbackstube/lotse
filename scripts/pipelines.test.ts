@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
-import { normalizePipelines, pipelineChatConfig, pipelineError, pipelineQueue, pipelineTurn, validPipelineMessage, type Pipeline } from "../src/pipelines.ts";
+import { handoffDispatchError, handoffQueueItem, normalizePipelines, pipelineChatConfig, pipelineError, pipelineQueue, pipelineTurn, taskHistoryWithPrompt, validPipelineMessage, type Pipeline } from "../src/pipelines.ts";
+import { newPipelineRun, observePipelineRun, savePipelineRun, loadPipelineRuns, removePipelineRuns, updatePipelineMessage } from "../src/pipelineRuns.ts";
 import { normalizeTask } from "../src/tasks.ts";
 import { loadChatQueues, moveQueuedMessage } from "../src/chatQueue.ts";
 import { fileStore } from "../src/fileStore.ts";
@@ -45,6 +46,31 @@ assert.equal(handoff.agent!.id, reviewer.id);
 assert.ok(handoff.prompt.startsWith("Review the changes."));
 assert.ok(handoff.prompt.includes("Implemented and verified the summary."));
 assert.equal(completed.chatMessages.length, 1, "Role change must preserve visible history");
+const followup = handoffQueueItem(task, configuredReviewer, "Review the changes.", "handoff", { messageId: "source", mode: "plan", coordinationPath: ["parent", task.id] });
+assert.equal(followup.mode, "plan", "A plan turn must not hand off to a writable turn, even with a YOLO target role");
+assert.equal(handoffQueueItem({ ...task, chatMode: "plan" }, reviewer, "Review.", "handoff", { messageId: "source", mode: "default" }).mode, "default", "Use the active turn mode, not the composer mode");
+assert.deepEqual(followup.coordinationPath, ["parent", task.id]);
+const source = { id: "source", role: "user" as const, body: "Implement", createdAt: "now", selection: null, snapshotId: null, suggestions: [] };
+const pendingHandoff = newPipelineRun(task.id, followup.id, [followup]);
+for (const status of [undefined, "running", "failed", "cancelled"] as const) {
+  assert.match(handoffDispatchError({ ...task, chatMessages: [{ ...source, runStatus: status }] }, followup, pendingHandoff)!, /originating turn/);
+}
+const readyTask = { ...task, chatMessages: [{ ...source, runStatus: "completed" as const }, ...completed.chatMessages] };
+const withTargetStatus = (status: typeof pendingHandoff.messages[number]["status"]) => ({ ...pendingHandoff, messages: pendingHandoff.messages.map((message) => ({ ...message, status })) });
+const target = { ...source, id: followup.id, body: followup.body, runStatus: "failed" as const, runError: "Agent failed" };
+const failedTask = { ...readyTask, chatMessages: [...readyTask.chatMessages, target] };
+assert.equal(handoffDispatchError(readyTask, followup, pendingHandoff), null);
+assert.equal(handoffDispatchError(failedTask, followup, withTargetStatus("failed")), null);
+assert.match(handoffDispatchError(failedTask, followup, pendingHandoff)!, /target turn/);
+assert.match(handoffDispatchError(readyTask, followup, withTargetStatus("running"))!, /status is uncertain/);
+assert.match(handoffDispatchError(readyTask, followup, undefined)!, /status is uncertain/);
+for (const status of ["running", "completed", "cancelled"] as const) {
+  assert.match(handoffDispatchError({ ...readyTask, chatMessages: [...readyTask.chatMessages, { ...target, runStatus: status }] }, followup, withTargetStatus("failed"))!, /target turn/);
+}
+const retryPrompt = { ...target, createdAt: "later", runStatus: "running" as const };
+assert.deepEqual(taskHistoryWithPrompt(failedTask.chatMessages, retryPrompt, followup), [...readyTask.chatMessages, { ...target, runStatus: "running", runError: undefined }]);
+assert.deepEqual(taskHistoryWithPrompt(readyTask.chatMessages, retryPrompt, followup), [...readyTask.chatMessages, retryPrompt]);
+assert.equal(validPipelineMessage({ ...followup.pipeline, handoffFrom: 5 }), false);
 reviewer.prompt = "Changed later";
 assert.equal(queue[2].pipeline!.agent!.prompt, "Review.", "Running workflows keep their role snapshot");
 assert.equal(moveQueuedMessage(queue, queue[1].id, -1), queue, "Individual pipeline messages cannot be reordered");
@@ -64,7 +90,6 @@ console.log("PASS pipeline validation, drafts, immutable execution snapshots, se
 
 // Tool writes are strict and atomic; UI drafts remain readable through normalization.
 const { getPipeline, pipelineMetadata } = await import('../src/pipelineControl.ts');
-const { newPipelineRun, observePipelineRun, savePipelineRun, loadPipelineRuns, removePipelineRuns, updatePipelineMessage } = await import('../src/pipelineRuns.ts');
 const created = pipelineMetadata(null, { title: ' Agent pipeline ', steps: [{ title: 'Inspect', agentId: null, messages: [' Inspect the task. '] }] }, []);
 assert.equal(created.title, 'Agent pipeline');
 assert.equal(created.steps[0].messages[0], 'Inspect the task.');
