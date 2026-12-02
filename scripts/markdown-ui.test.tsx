@@ -89,6 +89,15 @@ try {
     check(style.backgroundColor === "rgba(0, 0, 0, 0)", "Nested inline code must not cover the themed background");
     check(style.padding === "0px" && style.fontSize === getComputedStyle(code).fontSize, "Nested inline code must not duplicate padding or shrink text");
   }
+  const fencedCode = '```markdown\n# Changelog\n\n## Added\n- Preserved content\n```';
+  await act(async () => replace(fencedCode, true)); await settle();
+  const codeContent = document.querySelector<HTMLElement>('.task-markdown-editor .cm-content')!;
+  const codeLine = codeContent.querySelector<HTMLElement>('.cm-line')!;
+  const gutter = [...document.querySelectorAll<HTMLElement>('.task-markdown-editor .cm-lineNumbers .cm-gutterElement')].find((element) => element.textContent === '1')!;
+  check(codeContent.textContent?.includes('# Changelog') && value === fencedCode, 'Code blocks must retain their Markdown content without a save');
+  check(Math.abs(codeLine.getBoundingClientRect().top - gutter.getBoundingClientRect().top) < 3 && codeLine.getBoundingClientRect().left > gutter.getBoundingClientRect().right - 1, 'Code lines must align beside their line numbers');
+  await act(async () => { codeContent.focus(); document.execCommand('insertText', false, 'Edited '); }); await settle();
+  check(value.includes('Edited ') && value.includes('Preserved content') && value.startsWith('```markdown'), 'Code edits must preserve fenced Markdown and remaining content');
   const longDescription = "# Long task\n\n" + "A paragraph with **formatting**, a [link](https://example.invalid) and `code`.\n\n".repeat(180);
   await act(async () => replace(longDescription, true)); await settle();
   const editor = document.querySelector<HTMLElement>('[contenteditable="true"]')!;
@@ -118,6 +127,7 @@ try {
   check(editor.contentEditable === "false", "Rich text must honor read-only changes");
   await act(async () => setReadOnly(false)); await settle();
   check(editor.contentEditable === "true", "Rich text must become editable again");
+  if (new URLSearchParams(location.search).has("preview")) { await act(async () => replace(fencedCode, true)); await settle(); }
   document.getElementById("result")!.textContent = "PASS: responsive long-description typing without rich-editor rerenders; current callbacks, focus, limits, read-only changes, source editing; private GitHub preview authorization, host validation, image tables, external updates, fallbacks and inline code styling.";
 } catch (error) {
   document.getElementById("result")!.textContent = `FAIL: ${error instanceof Error ? error.stack : String(error)}`;

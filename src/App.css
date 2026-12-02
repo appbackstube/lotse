@@ -443,6 +443,19 @@ textarea:focus-visible {
 
 .task-title:focus-visible { outline: none; box-shadow: none; }
 .task-markdown-editor { min-width: 0; }
+.task-markdown-editor { --basePageBg: var(--ios-elevated-background); --baseBase: var(--ios-elevated-background); --baseBg: var(--ios-fill); --baseBgHover: var(--ios-fill-strong); --baseLine: var(--ios-separator); --baseText: var(--ios-secondary-label); --baseTextContrast: var(--ios-label); }
+.task-markdown-editor .cm-editor { position: relative; display: flex !important; flex-direction: column; min-width: 0; padding-top: 32px; background: var(--ios-background); color: var(--ios-label); }
+.task-markdown-editor .cm-scroller { position: relative; display: flex !important; align-items: flex-start !important; overflow: auto; font: 12px/1.5 var(--font-mono); }
+.task-markdown-editor .cm-content { display: block; flex: 1 1 0; min-width: 0; margin: 0; padding: 4px 0; white-space: break-spaces; overflow-wrap: anywhere; caret-color: var(--ios-label); outline: none; }
+.task-markdown-editor .cm-line { display: block; padding: 0 6px; }
+.task-markdown-editor .cm-gutters { display: flex; flex-shrink: 0; background: var(--ios-background); color: var(--ios-secondary-label); }
+.task-markdown-editor .cm-gutter { display: flex !important; flex-direction: column; flex-shrink: 0; }
+.task-markdown-editor .cm-gutterElement { box-sizing: border-box; }
+.task-markdown-editor .cm-layer { position: absolute; top: 0; left: 0; contain: size style; pointer-events: none; }
+.task-markdown-editor .cm-layer > * { position: absolute; }
+.task-markdown-editor .cm-activeLine, .task-markdown-editor .cm-activeLineGutter { background: var(--ios-fill); }
+.task-markdown-editor .cm-cursor { border-left-color: var(--ios-label); }
+.task-markdown-editor .cm-selectionBackground { background: var(--ios-fill-strong); }
 
 .top-button {
   display: inline-flex;
