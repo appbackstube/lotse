@@ -17,6 +17,9 @@ const agent = { id: "owner", title: "Product Owner", prompt: "Clarify goals." };
 const storage: Record<string, string> = {
   "chaoticreview.auth-onboarding-v1": "complete",
   [agentsStorageKey]: JSON.stringify([agent]),
+  "chaoticreview.task-comment-sort-default": "newest",
+  "chaoticreview.task-location-default": "workspace",
+  [`chaoticreview.branch-prefix:${repo.rootPath}`]: "saved/",
   [usageStorageKey]: JSON.stringify([{ id: "recent", kind: "run", at: Date.now() - 86_400_000, agent: { id: "owner", title: "Product Owner" }, model: "model-a", playbook: { id: "book", title: "Review" } }, { id: "older", kind: "run", at: Date.now() - 14 * 86_400_000, agent: { id: "owner", title: "Product Owner" }, model: "model-a" }]),
   [taskStorageKey(repo.rootPath)]: JSON.stringify([normalizeTask({ id: "existing", title: "Existing task" })]),
 };
@@ -54,6 +57,27 @@ const active = () => document.querySelector<HTMLElement>('[data-settings-page]:n
 const root = createRoot(document.getElementById("root")!);
 try {
   await initializeFileStore(); await act(async () => root.render(<App />)); await settle();
+  if (new URLSearchParams(location.search).has("focused")) {
+    await click(control("Settings"));
+    await click(nav("Tasks"));
+    const tasksPage = active()!;
+    const sectionFor = (label: string) => tasksPage.querySelector<HTMLElement>(`[aria-label="${label}"]`)?.closest("section");
+    check(sectionFor("Default task comment order")?.querySelector("h2")?.textContent === "Display", "Comment order belongs in Display");
+    for (const label of ["Default task location", "Default new branch start", "New branch prefix"]) check(sectionFor(label)?.querySelector("h2")?.textContent === "New task defaults", `${label} belongs in New task defaults`);
+    check(control("Default task comment order")?.textContent?.includes("Newest first") && control("Default task location")?.textContent?.includes("Workspace") && (control("New branch prefix") as HTMLInputElement).value === "saved/", "Saved defaults must be restored");
+    await click(control("Default task comment order"));
+    await click([...document.querySelectorAll<HTMLElement>('[role="option"]')].find((item) => item.textContent === "Oldest first"));
+    await click(control("Default task location"));
+    await click([...document.querySelectorAll<HTMLElement>('[role="option"]')].find((item) => item.textContent === "New Branch"));
+    await change(control("New branch prefix") as HTMLInputElement, "feature/");
+    await click(control("Default new branch start"));
+    await click([...document.querySelectorAll<HTMLElement>('[role="option"]')].find((item) => item.textContent === "origin/main (remote)"));
+    await fileStore.flush();
+    check(storage["chaoticreview.task-comment-sort-default"] === "oldest" && storage["chaoticreview.task-location-default"] === "worktree", "Global defaults must persist");
+    check(storage[`chaoticreview.branch-prefix:${repo.rootPath}`] === "feature/" && storage[`chaoticreview.default-branch-start:${repo.rootPath}`] === "remote:origin/main", "Repository defaults must persist");
+    check(JSON.parse(storage[taskStorageKey(repo.rootPath)])[0].worktreeStart === null, "Existing tasks must remain unchanged");
+    document.getElementById("result")!.textContent = "PASS: task settings placement and persistence";
+  } else if (!new URLSearchParams(location.search).has("visual")) {
   await click(control("Settings"));
   check(active()?.dataset.settingsPage === "general", "Settings must start on General");
   check(active()?.textContent?.includes("System notifications") && !active()?.textContent?.includes("Provider ID"), "General must contain its own controls");
@@ -136,10 +160,32 @@ try {
     check(active()?.dataset.settingsPage === id, `${name} page is not reachable`);
   }
   await click(nav("Agent preferences"));
+  for (const label of ["Default task comment order", "Default task location", "Default new branch start", "New branch prefix"]) {
+    check(!active()?.querySelector(`[aria-label="${label}"]`), `${label} must not be in Agent preferences`);
+  }
+  await click(nav("Tasks"));
+  const tasksPage = active()!;
+  const sectionFor = (label: string) => tasksPage.querySelector<HTMLElement>(`[aria-label="${label}"]`)?.closest("section");
+  check(sectionFor("Default task comment order")?.querySelector("h2")?.textContent === "Display", "Comment order belongs in Display");
+  for (const label of ["Default task location", "Default new branch start", "New branch prefix"]) {
+    check(sectionFor(label)?.querySelector("h2")?.textContent === "New task defaults", `${label} belongs in New task defaults`);
+  }
+  check(control("Default task comment order")?.textContent?.includes("Newest first"), "Saved global comment order must remain selected");
+  check(control("Default task location")?.textContent?.includes("Workspace"), "Saved global task location must remain selected");
+  check((control("New branch prefix") as HTMLInputElement).value === "saved/", "Saved repository branch prefix must remain selected");
+  check(sectionFor("Default task comment order")?.textContent?.includes("Global default"), "Comment order scope must be clear");
+  check(sectionFor("Default task location")?.textContent?.includes("Global default") && sectionFor("Default task location")?.textContent?.includes("Repository default"), "Task default scopes must be clear");
+  await click(control("Default task comment order"));
+  await click([...document.querySelectorAll<HTMLElement>('[role="option"]')].find((item) => item.textContent === "Oldest first"));
+  await click(control("Default task location"));
+  await click([...document.querySelectorAll<HTMLElement>('[role="option"]')].find((item) => item.textContent === "New Branch"));
+  await change(control("New branch prefix") as HTMLInputElement, "feature/");
   check(control("Default new branch start")?.textContent?.includes("Choose for each task"), "New branch start must initially be unset");
   await click(control("Default new branch start"));
   await click([...document.querySelectorAll<HTMLElement>('[role="option"]')].find((item) => item.textContent === "origin/main (remote)"));
   await fileStore.flush();
+  check(storage["chaoticreview.task-comment-sort-default"] === "oldest" && storage["chaoticreview.task-location-default"] === "worktree", "Global defaults must persist under existing keys");
+  check(storage[`chaoticreview.branch-prefix:${repo.rootPath}`] === "feature/" && !storage["chaoticreview.branch-prefix:/another-repository"], "Branch prefix must persist per repository");
   check(storage[`chaoticreview.default-branch-start:${repo.rootPath}`] === "remote:origin/main", "Remote branch default must persist per repository");
   check(JSON.parse(storage[taskStorageKey(repo.rootPath)])[0].worktreeStart === null, "Changing the default must not modify existing tasks");
   await click(nav("Tasks"));
@@ -259,8 +305,9 @@ try {
   await click(control("Settings"));
   if (new URLSearchParams(location.search).has("preview")) await click(nav("General"));
   document.getElementById("result")!.textContent = "PASS: custom status creation, rename, order, default, task creation and deletion with reassignment; settings navigation, YOLO defaults, agent defaults and persistence.";
+  }
 } catch (error) {
   document.getElementById("result")!.textContent = `FAIL: ${error instanceof Error ? error.stack : error}`;
 } finally {
-  if (!new URLSearchParams(location.search).has("preview")) await act(async () => root.unmount());
+  if (!new URLSearchParams(location.search).has("preview") && !new URLSearchParams(location.search).has("visual")) await act(async () => root.unmount());
 }
