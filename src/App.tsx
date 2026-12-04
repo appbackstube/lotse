@@ -1493,7 +1493,7 @@ function AiChatPanel({
                 if (canSend) void send();
               }
             }}
-            disabled={!comparison || sendPending || !!variablePrompt || (taskMode && !taskSelected)}
+            disabled={sendPending || !!variablePrompt || (taskMode && !taskSelected)}
             placeholder={comparison?.files.length ? "Ask about the current context…" : "Describe the change you want to make…"}
             aria-label="Review Agent message"
             className="ios-chat-textarea w-full resize-none border-0 bg-transparent text-sm leading-5 text-[#E8FFF0] shadow-none placeholder:text-[#7C9B88] disabled:opacity-50"
@@ -2997,6 +2997,13 @@ function App() {
     void invoke("save_review", { session: detached }).catch((reason) => setError(message(reason)));
   }, [review, tasks]);
 
+  const syncTaskView = useEffectEvent((root: string) => {
+    const view = loadTaskView(root);
+    if (view === taskView) return;
+    setTaskView(view);
+    if (view === "list") setBoardDrawerOpen(false);
+  });
+
   useEffect(() => {
     const sync = (event: StorageEvent) => {
       if (event.key === pipelinesStorageKey) setPipelines(loadPipelines());
@@ -3037,11 +3044,7 @@ function App() {
         tasksRef.current = loadTasks(repositoryRoot, chatDefaults);
         replaceTasks(tasksRef.current);
       }
-      if (repositoryRoot && event.key === "chaoticreview.task-view") {
-        const view = loadTaskView(repositoryRoot);
-        setTaskView(view);
-        if (view === "list") setBoardDrawerOpen(false);
-      }
+      if (repositoryRoot && event.key === "chaoticreview.task-view") syncTaskView(repositoryRoot);
       if (repositoryRoot && event.key === "chaoticreview.collapsed-tasks") setCollapsedTaskIds(loadCollapsedTaskIds(repositoryRoot));
     };
     const storageError = (event: Event) => setError((event as CustomEvent<string>).detail);
@@ -3857,7 +3860,7 @@ function App() {
       if (requestId !== comparisonLoadRef.current) return;
       setComparison(result);
       setExpandedFolders(expandedFolderPaths(result.files));
-      const sameReview = result.mode === "workingCopy" && review?.baseOid === result.baseOid;
+      const sameReview = result.mode === "workingCopy" && review?.mode === "workingCopy" && review.baseOid === result.baseOid;
       const stored = sameReview
         ? review
         : await invoke<ReviewSession | null>("load_review", { baseOid: result.baseOid, mode: result.mode, baseRef: result.baseRef, compareRef: result.compareRef });
@@ -7382,7 +7385,7 @@ function App() {
             running={taskMode ? !!selectedTaskRun || !!(selectedTask && taskStartingIds.has(selectedTask.id)) : aiChatRunning}
             status={taskMode ? selectedTaskRun?.status ?? "Starting…" : aiChatStatus}
             streamingEntries={taskMode ? selectedTaskRun?.timeline ?? [] : aiChatTimeline}
-            comparison={comparison}
+            comparison={review ? comparison : null}
             models={chatModels}
             favoriteModels={favoriteModels}
             modelsStatus={modelsStatus}
