@@ -18,8 +18,9 @@ const timeFormat = { hour: "2-digit", minute: "2-digit", hour12: false } as cons
 type EventDraft = { id?: string; title: string; date: string; start: string; end: string };
 
 function fromEvent(event: EventApi): CalendarEvent | null {
-  if (!event.start || !event.end) return null;
-  return { id: event.id, title: event.title, start: event.start.toISOString(), end: event.end.toISOString() };
+  const { id, title, start, end } = event;
+  if (!start || !end || !isSingleCalendarDay(start, end)) return null;
+  return { id, title, start: start.toISOString(), end: end.toISOString() };
 }
 
 export default function CalendarWorkspace({ repositoryRoot }: { repositoryRoot: string }) {
@@ -92,7 +93,7 @@ export default function CalendarWorkspace({ repositoryRoot }: { repositoryRoot: 
         firstDay={1} nowIndicator allDaySlot={false} navLinks navLinkDayClick="timeGridDay" dayMaxEvents fixedWeekCount={false}
         scrollTime="08:00:00" slotDuration="00:30:00" slotLabelInterval="01:00:00" slotLabelFormat={timeFormat} eventTimeFormat={timeFormat}
         datesSet={({ view }) => setPeriod({ title: view.title, type: view.type })}
-        events={events} editable eventInteractive unselectAuto={false} selectable
+        events={events} editable={period.type !== "dayGridMonth"} eventInteractive unselectAuto={false} selectable
         selectAllow={({ start, end, allDay }) => !allDay && isSingleCalendarDay(start, end)}
         select={({ start, end }) => openEditor(start, calendarTime(start), calendarTime(end))}
         dateClick={({ date, allDay }) => { if (allDay) openEditor(date); }}
@@ -102,7 +103,9 @@ export default function CalendarWorkspace({ repositoryRoot }: { repositoryRoot: 
       />
     </div>
     <Dialog open={draft !== null} onOpenChange={(open) => { if (!open) closeEditor(); }}>
-      <DialogContent className="ios-sheet" showCloseButton={false}>
+      <DialogContent className="ios-sheet" showCloseButton={false} onKeyDown={(event) => {
+        if ((event.metaKey || event.ctrlKey) && /^[1-4]$/.test(event.key)) event.stopPropagation();
+      }}>
         <DialogTitle>{draft?.id ? "Edit event" : "New event"}</DialogTitle>
         <DialogDescription className="sr-only">Set the title, date, and time for this local calendar event.</DialogDescription>
         {draft && <form className="calendar-form" onSubmit={submitEvent}>

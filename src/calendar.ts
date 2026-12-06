@@ -25,4 +25,5 @@ export function calendarEventDates(date: string, startTime: string, endTime: str
   return { start: start.toISOString(), end: end.toISOString() };
 }
 
-export const isSingleCalendarDay = (start: Date, end: Date) => calendarDate(start) === calendarDate(new Date(end.getTime() - 1));
+export const isSingleCalendarDay = (start: Date, end: Date) => end > start
+  && calendarDate(start) === calendarDate(new Date(end.getTime() - 1));
