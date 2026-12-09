@@ -5,9 +5,10 @@ import dayGridPlugin from "@fullcalendar/daygrid";
 import interactionPlugin from "@fullcalendar/interaction";
 import timeGridPlugin from "@fullcalendar/timegrid";
 import { ChevronLeft, ChevronRight, Plus } from "lucide-react";
-import { useEffect, useRef, useState, type FormEvent } from "react";
-import { calendarDate, calendarEventDates, calendarStorageKey, calendarTime, isSingleCalendarDay, readCalendarEvents, type CalendarEvent } from "../calendar";
+import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
+import { calendarDate, calendarEventDates, calendarStorageKey, calendarTime, isSingleCalendarDay, readCalendarEvents, taskCalendarEvents, type CalendarEvent } from "../calendar";
 import { fileStore } from "../fileStore";
+import type { RepositoryTask } from "../types";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "./ui/dialog";
 import { Input } from "./ui/input";
 import "./CalendarWorkspace.css";
@@ -23,10 +24,12 @@ function fromEvent(event: EventApi): CalendarEvent | null {
   return { id, title, start: start.toISOString(), end: end.toISOString() };
 }
 
-export default function CalendarWorkspace({ repositoryRoot }: { repositoryRoot: string }) {
+export default function CalendarWorkspace({ repositoryRoot, tasks }: { repositoryRoot: string; tasks: readonly RepositoryTask[] }) {
   const storageKey = calendarStorageKey(repositoryRoot);
   const calendarRef = useRef<FullCalendar>(null);
   const [events, setEvents] = useState(() => readCalendarEvents(fileStore.getItem(storageKey)));
+  const taskEvents = useMemo(() => taskCalendarEvents(tasks), [tasks]);
+  const calendarEvents = useMemo(() => [...events, ...taskEvents], [events, taskEvents]);
   const [period, setPeriod] = useState({ title: "", type: "timeGridWeek" });
   const [draft, setDraft] = useState<EventDraft | null>(null);
   const [error, setError] = useState("");
@@ -90,15 +93,19 @@ export default function CalendarWorkspace({ repositoryRoot }: { repositoryRoot: 
     </header>
     <div className="calendar-grid" data-view={period.type}>
       <FullCalendar ref={calendarRef} plugins={plugins} locale={enGbLocale} initialView="timeGridWeek" headerToolbar={false} height="100%"
-        firstDay={1} nowIndicator allDaySlot={false} navLinks navLinkDayClick="timeGridDay" dayMaxEvents fixedWeekCount={false}
+        firstDay={1} nowIndicator allDaySlot={taskEvents.length > 0} allDayText="Tasks" navLinks navLinkDayClick="timeGridDay" dayMaxEvents fixedWeekCount={false}
         scrollTime="08:00:00" slotDuration="00:30:00" slotLabelInterval="01:00:00" slotLabelFormat={timeFormat} eventTimeFormat={timeFormat}
         datesSet={({ view }) => setPeriod({ title: view.title, type: view.type })}
-        events={events} editable={period.type !== "dayGridMonth"} eventInteractive unselectAuto={false} selectable
+        events={calendarEvents} editable={period.type !== "dayGridMonth"} unselectAuto={false} selectable
         selectAllow={({ start, end, allDay }) => !allDay && isSingleCalendarDay(start, end)}
         select={({ start, end }) => openEditor(start, calendarTime(start), calendarTime(end))}
-        dateClick={({ date, allDay }) => { if (allDay) openEditor(date); }}
+        dateClick={({ date, allDay, view }) => { if (allDay && view.type === "dayGridMonth") openEditor(date); }}
         eventAllow={({ allDay, start, end }) => !allDay && isSingleCalendarDay(start, end)}
-        eventClick={({ event }) => { if (event.start && event.end) openEditor(event.start, calendarTime(event.start), calendarTime(event.end), event); }}
+        eventDidMount={({ el, event }) => {
+          const { taskStart, taskDeadline } = event.extendedProps;
+          if (taskDeadline) el.title = `${event.title}\n${taskStart ? `Start: ${taskStart}\n` : ""}Deadline: ${taskDeadline}`;
+        }}
+        eventClick={({ event }) => { if (!event.allDay && event.start && event.end) openEditor(event.start, calendarTime(event.start), calendarTime(event.end), event); }}
         eventChange={({ event, revert }) => { const changed = fromEvent(event); if (changed) saveEvent(changed); else revert(); }}
       />
     </div>

@@ -14,6 +14,7 @@
 .calendar-grid .fc-event { cursor: pointer; }
 .calendar-grid .fc-timegrid-event .fc-event-main { padding: 3px 4px; }
 .calendar-grid .fc-daygrid-event { padding: 2px 3px; }
+.calendar-grid .fc .calendar-task-event { --fc-event-bg-color: var(--ios-fill); --fc-event-border-color: var(--ios-tint); cursor: default; }
 .calendar-grid .fc-day-today .fc-daygrid-day-number { font-weight: 750; }
 .calendar-grid .fc a:focus-visible { outline: 2px solid var(--ios-tint); outline-offset: -2px; }
 .calendar-form { display: grid; gap: 12px; }

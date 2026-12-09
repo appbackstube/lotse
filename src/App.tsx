@@ -6987,7 +6987,7 @@ function App() {
       )}
       {calendarMode && !settingsOpen && repository && <Suspense fallback={<p role="status" className="p-4">Loading calendar…</p>}>
         {workspaceErrorBanner}
-        <CalendarWorkspace key={repository.rootPath} repositoryRoot={repository.rootPath} />
+        <CalendarWorkspace key={repository.rootPath} repositoryRoot={repository.rootPath} tasks={tasks} />
       </Suspense>}
       <div
         ref={taskGridRef}

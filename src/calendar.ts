@@ -1,6 +1,30 @@
+import { normalizeTaskDate, taskDateDay, taskDateFromDay } from "./taskSchedule";
+import type { RepositoryTask } from "./types";
+
 export type CalendarEvent = { id: string; title: string; start: string; end: string };
 
 export const calendarStorageKey = (repositoryRoot: string) => `chaoticreview.calendar:${repositoryRoot}`;
+
+export function taskCalendarEvents(tasks: readonly Pick<RepositoryTask, "id" | "title" | "startDate" | "deadline">[]) {
+  return tasks.flatMap((task) => {
+    const deadline = normalizeTaskDate(task.deadline);
+    if (!deadline) return [];
+    const startDate = normalizeTaskDate(task.startDate);
+    const start = startDate && startDate <= deadline ? startDate : deadline;
+    const end = deadline === "9999-12-31" ? new Date(10000, 0, 1) : taskDateFromDay(taskDateDay(deadline) + 1);
+    return [{
+      id: `task:${task.id}`,
+      title: task.title,
+      start,
+      end,
+      allDay: true,
+      editable: false,
+      interactive: false,
+      classNames: ["calendar-task-event"],
+      extendedProps: { taskDeadline: deadline, taskStart: start === startDate ? startDate : null },
+    }];
+  });
+}
 
 export function readCalendarEvents(raw: string | null): CalendarEvent[] {
   try {
