@@ -6,9 +6,10 @@ import interactionPlugin from "@fullcalendar/interaction";
 import timeGridPlugin from "@fullcalendar/timegrid";
 import { ChevronLeft, ChevronRight, Plus } from "lucide-react";
 import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
-import { calendarDate, calendarEventDates, calendarStorageKey, calendarTime, isSingleCalendarDay, readCalendarEvents, taskCalendarEvents, type CalendarEvent } from "../calendar";
+import { calendarDate, calendarEventAppearance, calendarEventColor, calendarEventDates, calendarStorageKey, calendarTime, isSingleCalendarDay, readCalendarEvents, taskCalendarEvents, type CalendarEvent } from "../calendar";
 import { fileStore } from "../fileStore";
-import type { RepositoryTask } from "../types";
+import { taskColors } from "../tasks";
+import type { RepositoryTask, TaskColor } from "../types";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "./ui/dialog";
 import { Input } from "./ui/input";
 import "./CalendarWorkspace.css";
@@ -16,20 +17,25 @@ import "./CalendarWorkspace.css";
 const plugins = [dayGridPlugin, timeGridPlugin, interactionPlugin];
 const views = [["Day", "timeGridDay"], ["Week", "timeGridWeek"], ["Month", "dayGridMonth"]] as const;
 const timeFormat = { hour: "2-digit", minute: "2-digit", hour12: false } as const;
-type EventDraft = { id?: string; title: string; date: string; start: string; end: string };
+type EventDraft = { id?: string; title: string; date: string; start: string; end: string; color: TaskColor };
 
 function fromEvent(event: EventApi): CalendarEvent | null {
   const { id, title, start, end } = event;
   if (!start || !end || !isSingleCalendarDay(start, end)) return null;
-  return { id, title, start: start.toISOString(), end: end.toISOString() };
+  return { id, title, start: start.toISOString(), end: end.toISOString(), color: calendarEventColor(event.extendedProps.calendarColor) };
 }
 
-export default function CalendarWorkspace({ repositoryRoot, tasks }: { repositoryRoot: string; tasks: readonly RepositoryTask[] }) {
+export default function CalendarWorkspace({ repositoryRoot, tasks, onOpenTask }: { repositoryRoot: string; tasks: readonly RepositoryTask[]; onOpenTask: (taskId: string) => void }) {
   const storageKey = calendarStorageKey(repositoryRoot);
   const calendarRef = useRef<FullCalendar>(null);
   const [events, setEvents] = useState(() => readCalendarEvents(fileStore.getItem(storageKey)));
   const taskEvents = useMemo(() => taskCalendarEvents(tasks), [tasks]);
-  const calendarEvents = useMemo(() => [...events, ...taskEvents], [events, taskEvents]);
+  const calendarEvents = useMemo(() => [...events.map(({ color, ...event }) => ({
+    ...event,
+    ...calendarEventAppearance(color),
+    display: color && color !== "clear" ? "block" : "auto",
+    extendedProps: { calendarColor: color },
+  })), ...taskEvents], [events, taskEvents]);
   const [period, setPeriod] = useState({ title: "", type: "timeGridWeek" });
   const [draft, setDraft] = useState<EventDraft | null>(null);
   const [error, setError] = useState("");
@@ -56,7 +62,7 @@ export default function CalendarWorkspace({ repositoryRoot, tasks }: { repositor
 
   function openEditor(date: Date, start = "09:00", end = "10:00", event?: EventApi) {
     setError("");
-    setDraft({ id: event?.id, title: event?.title ?? "", date: calendarDate(date), start, end });
+    setDraft({ id: event?.id, title: event?.title ?? "", date: calendarDate(date), start, end, color: calendarEventColor(event?.extendedProps.calendarColor) });
   }
 
   function closeEditor() {
@@ -73,7 +79,7 @@ export default function CalendarWorkspace({ repositoryRoot, tasks }: { repositor
       setError(!title ? "Enter an event title." : "Choose valid times with the end after the start.");
       return;
     }
-    saveEvent({ id: draft.id ?? crypto.randomUUID(), title, ...dates });
+    saveEvent({ id: draft.id ?? crypto.randomUUID(), title, ...dates, color: draft.color });
     closeEditor();
     calendarRef.current?.getApi().gotoDate(draft.date);
   }
@@ -105,7 +111,11 @@ export default function CalendarWorkspace({ repositoryRoot, tasks }: { repositor
           const { taskStart, taskDeadline } = event.extendedProps;
           if (taskDeadline) el.title = `${event.title}\n${taskStart ? `Start: ${taskStart}\n` : ""}Deadline: ${taskDeadline}`;
         }}
-        eventClick={({ event }) => { if (!event.allDay && event.start && event.end) openEditor(event.start, calendarTime(event.start), calendarTime(event.end), event); }}
+        eventClick={({ event }) => {
+          const taskId = event.extendedProps.taskId;
+          if (typeof taskId === "string") onOpenTask(taskId);
+          else if (!event.allDay && event.start && event.end) openEditor(event.start, calendarTime(event.start), calendarTime(event.end), event);
+        }}
         eventChange={({ event, revert }) => { const changed = fromEvent(event); if (changed) saveEvent(changed); else revert(); }}
       />
     </div>
@@ -114,7 +124,7 @@ export default function CalendarWorkspace({ repositoryRoot, tasks }: { repositor
         if ((event.metaKey || event.ctrlKey) && /^[1-4]$/.test(event.key)) event.stopPropagation();
       }}>
         <DialogTitle>{draft?.id ? "Edit event" : "New event"}</DialogTitle>
-        <DialogDescription className="sr-only">Set the title, date, and time for this local calendar event.</DialogDescription>
+        <DialogDescription className="sr-only">Set the title, date, time, and color for this local calendar event.</DialogDescription>
         {draft && <form className="calendar-form" onSubmit={submitEvent}>
           <label>Title<Input autoFocus required maxLength={100} value={draft.title} onChange={(event) => setDraft({ ...draft, title: event.currentTarget.value })} /></label>
           <label>Date<Input required type="date" value={draft.date} onChange={(event) => setDraft({ ...draft, date: event.currentTarget.value })} /></label>
@@ -122,6 +132,9 @@ export default function CalendarWorkspace({ repositoryRoot, tasks }: { repositor
             <label>Starts<Input required type="time" value={draft.start} onChange={(event) => setDraft({ ...draft, start: event.currentTarget.value })} /></label>
             <label>Ends<Input required type="time" value={draft.end} onChange={(event) => setDraft({ ...draft, end: event.currentTarget.value })} /></label>
           </div>
+          <label>Color<select className="calendar-color-select" value={draft.color} onChange={(event) => setDraft({ ...draft, color: calendarEventColor(event.currentTarget.value) })}>
+            {taskColors.map(({ value, label }) => <option key={value} value={value}>{value === "clear" ? "No color" : label}</option>)}
+          </select></label>
           {error && <p role="alert" className="text-[var(--ios-red-label)]">{error}</p>}
           <div className="calendar-actions justify-end">
             {draft.id && <button type="button" className="quiet-button mr-auto text-[var(--ios-red-label)]" onClick={() => { changeEvents((current) => current.filter(({ id }) => id !== draft.id)); closeEditor(); }}>Delete</button>}

@@ -1,11 +1,19 @@
 import { normalizeTaskDate, taskDateDay, taskDateFromDay } from "./taskSchedule";
-import type { RepositoryTask } from "./types";
+import { taskColors } from "./tasks";
+import type { RepositoryTask, TaskColor } from "./types";
 
-export type CalendarEvent = { id: string; title: string; start: string; end: string };
+export type CalendarEvent = { id: string; title: string; start: string; end: string; color?: TaskColor };
 
 export const calendarStorageKey = (repositoryRoot: string) => `chaoticreview.calendar:${repositoryRoot}`;
 
-export function taskCalendarEvents(tasks: readonly Pick<RepositoryTask, "id" | "title" | "startDate" | "deadline">[]) {
+export const calendarEventColor = (value: unknown) => taskColors.find((item) => item.value === value)?.value ?? "clear";
+
+export function calendarEventAppearance(color: TaskColor | undefined) {
+  const accent = taskColors.find((item) => item.value === color && item.value !== "clear")?.color;
+  return accent ? { backgroundColor: `${accent}40`, borderColor: accent } : {};
+}
+
+export function taskCalendarEvents(tasks: readonly Pick<RepositoryTask, "id" | "title" | "startDate" | "deadline" | "color">[]) {
   return tasks.flatMap((task) => {
     const deadline = normalizeTaskDate(task.deadline);
     if (!deadline) return [];
@@ -19,9 +27,10 @@ export function taskCalendarEvents(tasks: readonly Pick<RepositoryTask, "id" | "
       end,
       allDay: true,
       editable: false,
-      interactive: false,
+      interactive: true,
       classNames: ["calendar-task-event"],
-      extendedProps: { taskDeadline: deadline, taskStart: start === startDate ? startDate : null },
+      ...calendarEventAppearance(task.color),
+      extendedProps: { taskId: task.id, taskDeadline: deadline, taskStart: start === startDate ? startDate : null },
     }];
   });
 }
@@ -32,7 +41,8 @@ export function readCalendarEvents(raw: string | null): CalendarEvent[] {
     if (!Array.isArray(records)) return [];
     return records.filter((event): event is CalendarEvent => !!event && typeof event.id === "string"
       && typeof event.title === "string" && typeof event.start === "string" && typeof event.end === "string"
-      && Number.isFinite(Date.parse(event.start)) && Date.parse(event.end) > Date.parse(event.start));
+      && Number.isFinite(Date.parse(event.start)) && Date.parse(event.end) > Date.parse(event.start))
+      .map(({ id, title, start, end, color }) => ({ id, title, start, end, color: calendarEventColor(color) }));
   } catch { return []; }
 }
 

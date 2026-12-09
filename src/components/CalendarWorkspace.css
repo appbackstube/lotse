@@ -14,10 +14,11 @@
 .calendar-grid .fc-event { cursor: pointer; }
 .calendar-grid .fc-timegrid-event .fc-event-main { padding: 3px 4px; }
 .calendar-grid .fc-daygrid-event { padding: 2px 3px; }
-.calendar-grid .fc .calendar-task-event { --fc-event-bg-color: var(--ios-fill); --fc-event-border-color: var(--ios-tint); cursor: default; }
+.calendar-grid .fc .calendar-task-event { --fc-event-bg-color: var(--ios-fill); --fc-event-border-color: var(--ios-tint); }
 .calendar-grid .fc-day-today .fc-daygrid-day-number { font-weight: 750; }
 .calendar-grid .fc a:focus-visible { outline: 2px solid var(--ios-tint); outline-offset: -2px; }
 .calendar-form { display: grid; gap: 12px; }
 .calendar-form label { display: grid; gap: 5px; }
+.calendar-color-select { min-height: 36px; border: 1px solid var(--ios-separator); border-radius: var(--radius); padding-inline: 8px; background: var(--ios-background); color: var(--ios-label); }
 .calendar-time-fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
 @media (max-width: 680px) { .calendar-grid[data-view="timeGridWeek"] .fc { min-width: 580px; } }

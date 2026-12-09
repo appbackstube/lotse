@@ -2500,7 +2500,7 @@ function App() {
   const [workspaceMode, setWorkspaceMode] = useState<WorkspaceMode>("workspace");
   const calendarMode = workspaceMode === "calendar";
   const tasksTabActive = workspaceMode === "tasks";
-  const taskMode = tasksTabActive || (workspaceMode === "workspace" && boardDrawerOpen);
+  const taskMode = tasksTabActive || ((workspaceMode === "workspace" || calendarMode) && boardDrawerOpen);
   const inlineTaskMode = tasksTabActive && taskView === "list" && !zenMode;
   const boardMode = taskMode && !zenMode;
   const memoryMode = workspaceMode === "memory";
@@ -6514,7 +6514,7 @@ function App() {
           <DropdownMenu>
             <DropdownMenuTrigger disabled={!selectedTask} className="task-modal-icon" aria-label="Task actions" title="Task actions"><Ellipsis size={18} /></DropdownMenuTrigger>
             <DropdownMenuContent align="end" className="w-52">
-              <DropdownMenuItem onClick={() => setZenMode(true)}><Maximize2 size={14} /> Enter Zen Mode</DropdownMenuItem>
+              {!calendarMode && <DropdownMenuItem onClick={() => setZenMode(true)}><Maximize2 size={14} /> Enter Zen Mode</DropdownMenuItem>}
               <DropdownMenuItem disabled={!selectedTask?.chatMessages.length && !(activeQueueKey && chatQueues[activeQueueKey]?.length) || !!selectedTaskRun} onClick={() => { if (selectedTask) clearTaskChat(selectedTask); }}><RotateCcw size={14} /> Clear conversation</DropdownMenuItem>
               <DropdownMenuSeparator />
               <DropdownMenuItem variant="destructive" disabled={!selectedTask || protectedTaskIds.has(selectedTask.id)} onClick={() => { if (selectedTask) confirmDeleteTasks(taskSubtreeIds(tasks, [selectedTask.id])); }}><Trash2 size={14} /> Delete task</DropdownMenuItem>
@@ -6987,7 +6987,10 @@ function App() {
       )}
       {calendarMode && !settingsOpen && repository && <Suspense fallback={<p role="status" className="p-4">Loading calendar…</p>}>
         {workspaceErrorBanner}
-        <CalendarWorkspace key={repository.rootPath} repositoryRoot={repository.rootPath} tasks={tasks} />
+        <CalendarWorkspace key={repository.rootPath} repositoryRoot={repository.rootPath} tasks={tasks} onOpenTask={(taskId) => {
+          const task = tasksRef.current.find(({ id }) => id === taskId);
+          if (task) openBoardTask(task, "detail");
+        }} />
       </Suspense>}
       <div
         ref={taskGridRef}
