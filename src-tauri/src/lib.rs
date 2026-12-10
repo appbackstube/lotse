@@ -1135,6 +1135,8 @@ struct ChatAgent {
     title: String,
     prompt: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    switch_message: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     model_config: Option<AgentModelConfig>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     approval_mode: Option<agent_runtime::ApprovalMode>,
@@ -1150,6 +1152,7 @@ impl ChatAgent {
     fn valid(&self) -> bool {
         !self.id.is_empty() && !self.title.trim().is_empty() && self.title.chars().count() <= 200
             && !self.prompt.trim().is_empty() && self.prompt.chars().count() <= 20_000
+            && self.switch_message.as_ref().is_none_or(|message| message.chars().count() <= 20_000)
             && self.model_config.as_ref().is_none_or(|config| valid_codex_config(&config.model, &config.effort))
     }
 }
@@ -9253,10 +9256,11 @@ mod tests {
             "repoPath":"/tmp/repo", "baseOid":"a".repeat(40), "comments":[]
         })).unwrap();
         assert!(review.chat_agent.is_none());
-        review.chat_agent = Some(ChatAgent { id: "owner".into(), title: "Product Owner".into(), prompt: "Act as a Product Owner.".into(), model_config: Some(AgentModelConfig { model: "model-a".into(), effort: "high".into() }), approval_mode: Some(agent_runtime::ApprovalMode::AutoReview) });
+        review.chat_agent = Some(ChatAgent { id: "owner".into(), title: "Product Owner".into(), prompt: "Act as a Product Owner.".into(), switch_message: Some("Review the current changes.".into()), model_config: Some(AgentModelConfig { model: "model-a".into(), effort: "high".into() }), approval_mode: Some(agent_runtime::ApprovalMode::AutoReview) });
         assert!(validate_review(&review, Path::new("/tmp/repo")).is_ok());
         let saved = serde_json::to_value(&review).unwrap();
         assert_eq!(saved["chatAgent"]["prompt"], "Act as a Product Owner.");
+        assert_eq!(saved["chatAgent"]["switchMessage"], "Review the current changes.");
         assert_eq!(saved["chatAgent"]["modelConfig"]["model"], "model-a");
         assert_eq!(saved["chatAgent"]["approvalMode"], "auto_review");
         let mut legacy = saved.clone();
@@ -9266,6 +9270,10 @@ mod tests {
         invalid["chatAgent"]["approvalMode"] = serde_json::json!("invalid");
         assert!(serde_json::from_value::<ReviewSession>(invalid).is_err());
         let mut loaded: ReviewSession = serde_json::from_value(saved).unwrap();
+        assert_eq!(loaded.chat_agent.as_ref().unwrap().switch_message.as_deref(), Some("Review the current changes."));
+        loaded.chat_agent.as_mut().unwrap().switch_message = Some("x".repeat(20_001));
+        assert!(validate_review(&loaded, Path::new("/tmp/repo")).is_err());
+        loaded.chat_agent.as_mut().unwrap().switch_message = None;
         loaded.chat_agent.as_mut().unwrap().prompt = "x".repeat(20_001);
         assert!(validate_review(&loaded, Path::new("/tmp/repo")).is_err());
         loaded.chat_agent.as_mut().unwrap().prompt = " ".into();

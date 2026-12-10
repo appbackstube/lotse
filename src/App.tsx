@@ -5599,9 +5599,9 @@ function App() {
   const selectChatAgent = (agent: ChatAgent | null) => {
     const task = taskMode ? selectedTask : null;
     const current = task ?? reviewRef.current;
-    if (!current || (taskMode && !task) || JSON.stringify(current.chatAgent ?? null) === JSON.stringify(agent)) return;
-    if (task ? !!taskRunsRef.current[task.id] || taskStartingRef.current.has(task.id) : aiChatRunningRef.current) return;
-    const key = task && repository ? taskQueueKey(repository.rootPath, task.id) : reviewQueueKey(reviewRef.current!);
+    if (!repository || !current || (taskMode && !task) || JSON.stringify(current.chatAgent ?? null) === JSON.stringify(agent)) return;
+    if (task ? !!taskRunsRef.current[task.id] || taskStartingRef.current.has(task.id) : aiChatRunningRef.current || workspaceChatFinishingRef.current) return;
+    const key = task ? taskQueueKey(repository.rootPath, task.id) : reviewQueueKey(reviewRef.current!);
     if (queueBusyRef.current.has(key) || chatQueuesRef.current[key]?.some((item) => item.pipeline)) return;
     if (agent) void recordUsage({ id: crypto.randomUUID(), kind: "role", at: Date.now(), agent: { id: agent.id, title: agent.title } }).catch((reason) => setError(`Usage could not be saved: ${message(reason)}`));
     setApprovalReviewerOverrides((current) => {
@@ -5612,13 +5612,24 @@ function App() {
     for (const item of chatQueuesRef.current[key] ?? []) removeQueued(key, item.id, true);
     setVariablePrompt(null);
     setError("");
+    const model = agent?.modelConfig?.model ?? task?.chatModel ?? aiChatModel;
+    const effort = agent?.modelConfig?.effort ?? task?.chatEffort ?? aiChatEffort;
+    const queueSwitchMessage = () => {
+      if (!agent?.switchMessage) return;
+      const item: QueuedChatMessage = { id: crypto.randomUUID(), body: agent.switchMessage, context: { mode: "auto", attachments: [] }, selection: null, mode: task?.chatMode ?? aiChatMode, model, effort };
+      changeQueue(key, (items) => [...items, item]);
+      setQueuePaused(key, false);
+      queueDispatchRef.current(key);
+    };
     if (task) {
       void removeTaskImages(task);
       updateTask(task.id, (current) => ({ ...switchChatAgent(current, agent), attachments: [], planReady: false, unreadAgentResult: false }));
       setTaskDrafts((current) => ({ ...current, [task.id]: "" }));
       setTaskAssetSelections((current) => ({ ...current, [task.id]: [] }));
+      if (tasksRef.current.find((entry) => entry.id === task.id)?.chatAgent === agent) queueSwitchMessage();
     } else {
-      void persistReview({ ...switchChatAgent(reviewRef.current!, agent), chatConfig: agent?.modelConfig ?? { model: aiChatModel, effort: aiChatEffort } });
+      const next = { ...switchChatAgent(reviewRef.current!, agent), chatConfig: { model, effort } };
+      void persistReview(next).then((saved) => { if (saved && reviewRef.current === next) queueSwitchMessage(); });
       if (agent?.modelConfig) { setAiChatModel(agent.modelConfig.model); setAiChatEffort(agent.modelConfig.effort); }
       setAiChatDraft("");
       setAiChatPlan(null);
