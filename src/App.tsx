@@ -1,4 +1,5 @@
 import { isChatUpload } from "./chatAttachments";
+import { ChatAssetNames, ChatUploads } from "./components/ChatAttachments";
 import { useTelegram, type TelegramUpdate } from "./useTelegram";
 import { addTelegramEntry, changeTelegramPhase, readTelegramJournal, telegramJournalKey, updateTelegramJournal } from "./telegramJournal";
 import { formatTelegramMessage } from "./telegramFormat";
@@ -205,6 +206,7 @@ import { branchPrefixStorageKey, defaultBranchStartStorageKey, loadDefaultBranch
 
 const TelegramSettings = lazy(() => import("./components/TelegramSettings").then((module) => ({ default: module.TelegramSettings })));
 const CalendarWorkspace = lazy(() => import("./components/CalendarWorkspace"));
+const TaskArchive = lazy(() => import("./components/TaskArchive"));
 const workspaceModes = ["workspace", "tasks", "calendar", "memory"] as const;
 type WorkspaceMode = (typeof workspaceModes)[number];
 const AgentsSettings = lazy(() => import("./components/AgentsSettings").then((module) => ({ default: module.AgentsSettings })));
@@ -806,16 +808,6 @@ function TaskCommentMarkdown({ body, onChange }: { body: string; onChange: (body
       return <li {...props}><input type="checkbox" checked={Boolean(checkbox.props.checked)} onChange={() => onChangeRef.current(toggleTaskCommentCheckbox(body, offset))} aria-label="Toggle checklist item" />{items.slice(1)}</li>;
     },
   }}>{body}</ReactMarkdown>, [body]);
-}
-
-function ChatUploads({ images, removable, onRemove }: { images: ChatAttachment[]; removable?: boolean; onRemove?: (path: string) => void }) {
-  const attached = images.filter(isChatUpload);
-  return attached.length ? <div className="chat-images">{attached.map((image) => <div key={image.path} className="chat-image">{image.kind === "image" ? <img src={convertFileSrc(image.path)} alt={image.name} /> : <div className="chat-file-icon"><FileText size={28} aria-hidden="true" /></div>}<span title={image.name}>{image.name}</span>{removable && <button type="button" onClick={() => onRemove?.(image.path)} aria-label={`Remove ${image.name}`}><X size={12} /></button>}</div>)}</div> : null;
-}
-
-function ChatAssetNames({ attachments }: { attachments: ChatAttachment[] }) {
-  const assets = attachments.filter((attachment): attachment is Extract<ChatAttachment, { kind: "taskAsset" }> => attachment.kind === "taskAsset");
-  return assets.length ? <div className="flex flex-wrap gap-1.5">{assets.map((asset) => <span key={asset.id} className="rounded-md border border-[#294536] bg-[#111A15] px-2 py-1 text-xs text-[#7C9B88]">{asset.name}</span>)}</div> : null;
 }
 
 const taskImagePaths = (task: RepositoryTask) => [...task.attachments, ...task.chatMessages.flatMap((message) => message.attachments ?? [])].flatMap((attachment) => isChatUpload(attachment) ? [attachment.path] : []);
@@ -1764,33 +1756,6 @@ function TaskDescriptionImage({ src, alt, width, height, preview }: Pick<Compone
   return <img src={resolved || undefined} alt={alt ?? ""} width={width} height={height} />;
 }
 
-function TaskArchive({ tasks, onClose }: { tasks: RepositoryTask[]; onClose: () => void }) {
-  const [selectedId, setSelectedId] = useState<string>();
-  const [assetError, setAssetError] = useState("");
-  const task = tasks.find((entry) => entry.id === selectedId);
-  return <Dialog open onOpenChange={(open) => { if (!open) onClose(); }}>
-    <DialogContent className="w-[min(760px,94vw)] !max-w-none max-h-[85vh] overflow-y-auto">
-      <DialogTitle>Task archive</DialogTitle>
-      <DialogDescription>Archived tasks are read only and cannot be reopened.</DialogDescription>
-      {!task ? tasks.length ? <ul className="space-y-2">{tasks.map((entry) => <li key={entry.id}>
-        <button type="button" className="quiet-button w-full justify-between px-3 py-2 text-left" onClick={() => { setSelectedId(entry.id); setAssetError(""); }}>
-          <span>{entry.number ? `#${entry.number} · ` : ""}{entry.title}</span><span className="text-xs opacity-70">{new Date(entry.archivedAt!).toLocaleDateString()}</span>
-        </button>
-      </li>)}</ul> : <p>No archived tasks.</p> : <div className="space-y-4">
-        <button type="button" className="quiet-button px-2 py-1" onClick={() => setSelectedId(undefined)}>Back to archive</button>
-        <h3 className="text-lg font-semibold [overflow-wrap:anywhere]">{task.number ? `#${task.number} · ` : ""}{task.title}</h3>
-        {task.description && <div className="chat-markdown text-sm"><ReactMarkdown remarkPlugins={[remarkGfm]} rehypePlugins={[taskDescriptionImages]} urlTransform={taskDescriptionUrl}>{task.description}</ReactMarkdown></div>}
-        {task.comments.length > 0 && <section><h4 className="font-semibold">Comments</h4>{task.comments.map((comment) => <article key={comment.id} className="border-t border-[var(--ios-separator)] py-2"><p className="text-xs opacity-70">{comment.author === "agent" ? "Agent" : "You"} · {new Date(comment.createdAt).toLocaleString()}</p><div className="chat-markdown text-sm"><ReactMarkdown remarkPlugins={[remarkGfm]}>{comment.body}</ReactMarkdown></div></article>)}</section>}
-        {(task.assets.length > 0 || task.attachments.length > 0) && <section><h4 className="font-semibold">Attachments</h4>
-          <ChatUploads images={task.attachments} />
-          <div className="flex flex-wrap gap-2">{task.assets.map((asset) => <button type="button" key={asset.id} className="quiet-button px-2 py-1" onClick={() => { setAssetError(""); void invoke("download_task_asset", { taskId: task.id, assetId: asset.id, name: asset.name }).catch((reason) => setAssetError(message(reason))); }}><Download size={14} /> {asset.name}</button>)}</div>
-          {assetError && <p role="alert">{assetError}</p>}
-        </section>}
-        {task.chatMessages.length > 0 && <section><h4 className="font-semibold">Chat</h4>{task.chatMessages.map((entry) => <article key={entry.id} className="border-t border-[var(--ios-separator)] py-2"><p className="text-xs opacity-70">{entry.role === "user" ? "You" : "Agent"} · {new Date(entry.createdAt).toLocaleString()}</p><div className="chat-markdown text-sm"><ReactMarkdown remarkPlugins={[remarkGfm]}>{entry.body}</ReactMarkdown></div><ChatUploads images={entry.attachments ?? []} /><ChatAssetNames attachments={entry.attachments ?? []} /></article>)}</section>}
-      </div>}
-    </DialogContent>
-  </Dialog>;
-}
 
 function TaskDescriptionEditor({ value, onChange, github }: { value: string; onChange: (value: string) => void; github?: GitHubLink }) {
   const [imageError, setImageError] = useState("");
@@ -7736,7 +7701,7 @@ function App() {
         </AlertDialog>
       )}
 
-      {taskArchiveOpen && repositoryRoot && <TaskArchive tasks={loadArchivedTasks(repositoryRoot, chatDefaults)} onClose={() => setTaskArchiveOpen(false)} />}
+      {taskArchiveOpen && repositoryRoot && <Suspense fallback={null}><TaskArchive tasks={loadArchivedTasks(repositoryRoot, chatDefaults)} onClose={() => setTaskArchiveOpen(false)} /></Suspense>}
       {taskArchiveReport && taskArchiveReport.root === repositoryRoot && <Dialog open onOpenChange={(open) => { if (!open) setTaskArchiveReport(null); }}>
         <DialogContent className="max-h-[80vh] overflow-y-auto">
           <DialogTitle>Archive result</DialogTitle>
