@@ -133,6 +133,7 @@ import {
   Square,
   Terminal,
   Trash2,
+  Archive,
   Volume2,
   X,
 } from "lucide-react";
@@ -140,6 +141,7 @@ import "@xterm/xterm/css/xterm.css";
 import "@mdxeditor/editor/style.css";
 import "./App.css";
 import { fileStore } from "./fileStore";
+import { loadArchivedTasks } from "./tasks";
 import { agentChatConfig, agentsStorageKey, approvalForAgent, approvalReviewerLabels, defaultAgentStorageKey, newAgent, normalizeAgents, switchChatAgent, type ApprovalOverride, type ApprovalReviewer, type ChatAgent } from "./agents";
 import { ModelPicker } from "./components/ModelPicker";
 import { AgentAttentionStack, type AgentAttentionRequest } from "./components/AgentAttentionStack";
@@ -1762,6 +1764,34 @@ function TaskDescriptionImage({ src, alt, width, height, preview }: Pick<Compone
   return <img src={resolved || undefined} alt={alt ?? ""} width={width} height={height} />;
 }
 
+function TaskArchive({ tasks, onClose }: { tasks: RepositoryTask[]; onClose: () => void }) {
+  const [selectedId, setSelectedId] = useState<string>();
+  const [assetError, setAssetError] = useState("");
+  const task = tasks.find((entry) => entry.id === selectedId);
+  return <Dialog open onOpenChange={(open) => { if (!open) onClose(); }}>
+    <DialogContent className="w-[min(760px,94vw)] !max-w-none max-h-[85vh] overflow-y-auto">
+      <DialogTitle>Task archive</DialogTitle>
+      <DialogDescription>Archived tasks are read only and cannot be reopened.</DialogDescription>
+      {!task ? tasks.length ? <ul className="space-y-2">{tasks.map((entry) => <li key={entry.id}>
+        <button type="button" className="quiet-button w-full justify-between px-3 py-2 text-left" onClick={() => { setSelectedId(entry.id); setAssetError(""); }}>
+          <span>{entry.number ? `#${entry.number} · ` : ""}{entry.title}</span><span className="text-xs opacity-70">{new Date(entry.archivedAt!).toLocaleDateString()}</span>
+        </button>
+      </li>)}</ul> : <p>No archived tasks.</p> : <div className="space-y-4">
+        <button type="button" className="quiet-button px-2 py-1" onClick={() => setSelectedId(undefined)}>Back to archive</button>
+        <h3 className="text-lg font-semibold [overflow-wrap:anywhere]">{task.number ? `#${task.number} · ` : ""}{task.title}</h3>
+        {task.description && <div className="chat-markdown text-sm"><ReactMarkdown remarkPlugins={[remarkGfm]} rehypePlugins={[taskDescriptionImages]} urlTransform={taskDescriptionUrl}>{task.description}</ReactMarkdown></div>}
+        {task.comments.length > 0 && <section><h4 className="font-semibold">Comments</h4>{task.comments.map((comment) => <article key={comment.id} className="border-t border-[var(--ios-separator)] py-2"><p className="text-xs opacity-70">{comment.author === "agent" ? "Agent" : "You"} · {new Date(comment.createdAt).toLocaleString()}</p><div className="chat-markdown text-sm"><ReactMarkdown remarkPlugins={[remarkGfm]}>{comment.body}</ReactMarkdown></div></article>)}</section>}
+        {(task.assets.length > 0 || task.attachments.length > 0) && <section><h4 className="font-semibold">Attachments</h4>
+          <ChatUploads images={task.attachments} />
+          <div className="flex flex-wrap gap-2">{task.assets.map((asset) => <button type="button" key={asset.id} className="quiet-button px-2 py-1" onClick={() => { setAssetError(""); void invoke("download_task_asset", { taskId: task.id, assetId: asset.id, name: asset.name }).catch((reason) => setAssetError(message(reason))); }}><Download size={14} /> {asset.name}</button>)}</div>
+          {assetError && <p role="alert">{assetError}</p>}
+        </section>}
+        {task.chatMessages.length > 0 && <section><h4 className="font-semibold">Chat</h4>{task.chatMessages.map((entry) => <article key={entry.id} className="border-t border-[var(--ios-separator)] py-2"><p className="text-xs opacity-70">{entry.role === "user" ? "You" : "Agent"} · {new Date(entry.createdAt).toLocaleString()}</p><div className="chat-markdown text-sm"><ReactMarkdown remarkPlugins={[remarkGfm]}>{entry.body}</ReactMarkdown></div><ChatUploads images={entry.attachments ?? []} /><ChatAssetNames attachments={entry.attachments ?? []} /></article>)}</section>}
+      </div>}
+    </DialogContent>
+  </Dialog>;
+}
+
 function TaskDescriptionEditor({ value, onChange, github }: { value: string; onChange: (value: string) => void; github?: GitHubLink }) {
   const [imageError, setImageError] = useState("");
   const containerRef = useRef<HTMLDivElement>(null);
@@ -2558,6 +2588,9 @@ function App() {
   const syncMcpContextRef = useRef<() => Promise<void>>(async () => {});
   const mcpContextRootRef = useRef<string | null | undefined>(undefined);
   const taskDeletionBusyRef = useRef(false);
+  const [taskArchiveOpen, setTaskArchiveOpen] = useState(false);
+  const [taskArchiveBusy, setTaskArchiveBusy] = useState(false);
+  const [taskArchiveReport, setTaskArchiveReport] = useState<{ root: string; summary: string; skipped: string[] } | null>(null);
   const githubInbox = useGitHubInbox({
     rootPath: repository?.rootPath, ready: !!repository && taskStorageRoot === repository.rootPath, tasks, setTasks,
     makeTask: (item) => normalizeTask({ id: crypto.randomUUID(), title: item.title, ...taskLocationFields(taskLocationDefault, repository ? loadDefaultBranchStart(repository.rootPath) : null),
@@ -2966,6 +2999,8 @@ function App() {
     setApprovalReviewerOverrides({});
     setTaskView(root ? loadTaskView(root) : "list");
     setTaskFilter("");
+    setTaskArchiveOpen(false);
+    setTaskArchiveReport(null);
     setBoardDrawerOpen(false);
     setBoardAddingSubtaskId(null);
     tasksRef.current = root ? loadTasks(root, chatDefaults) : [];
@@ -4846,6 +4881,7 @@ function App() {
   };
 
   const sendTaskMessage = async (task: RepositoryTask, mode = task.chatMode, promptOverride?: string, queuedItem?: QueuedChatMessage, schedule?: PromptSchedule, playbook?: UsageItem): Promise<boolean> => {
+    if (taskDeletionBusyRef.current || !tasksRef.current.some((current) => current.id === task.id)) return false;
     if (taskGitAction) { setError("Wait for the task Git operation to finish before starting an agent."); return false; }
     const prompt = (promptOverride ?? taskDrafts[task.id] ?? "").trim();
     const selectedAssets = taskAssetAttachments(task, taskAssetSelections[task.id] ?? []);
@@ -6063,10 +6099,12 @@ function App() {
   const filteredBoardGroups = useMemo(() => boardGroups.map((group) => ({ ...group, tasks: group.tasks.filter((task) => filteredTasks.includes(task)) })), [boardGroups, filteredTasks]);
   const renderStatusOptions = (status: TaskBoardStatus, label: string) => {
     const ids = statusDeletionIds.get(status)!;
+    const columnTasks = boardGroups.find((group) => group.status === status)?.tasks ?? [];
     const deletionLocked = !!taskFilter.trim() || !ids.size || [...ids].some((id) => protectedTaskIds.has(id));
     return <DropdownMenu>
       <DropdownMenuTrigger aria-label={`Options for ${label} column`} className="flex h-7 items-center gap-1 px-1 text-[#7C9B88]"><Ellipsis size={15} /></DropdownMenuTrigger>
       <DropdownMenuContent align="end" className="min-w-44 whitespace-nowrap">
+        <DropdownMenuItem disabled={taskArchiveBusy || !!taskFilter.trim() || !columnTasks.length} onClick={() => { void confirmArchiveTasks(columnTasks, { status, label }); }}><Archive size={14} /> Archive all tasks</DropdownMenuItem>
         <DropdownMenuItem variant="destructive" disabled={deletionLocked} onClick={() => confirmDeleteTasks(ids)}><Trash2 size={14} /> Delete all cards</DropdownMenuItem>
       </DropdownMenuContent>
     </DropdownMenu>;
@@ -6397,6 +6435,58 @@ function App() {
     setBoardFolderError("");
     void invoke("open_task_folder", { taskId: selectedTask.worktree ? selectedTask.id : null, terminal }).catch((reason) => setBoardFolderError(message(reason)));
   };
+  const confirmArchiveTasks = async (candidates: RepositoryTask[], column?: { status: TaskBoardStatus; label: string }) => {
+    const root = repositoryRef.current?.rootPath;
+    if (!root || !candidates.length || taskArchiveBusy || taskDeletionBusyRef.current) return;
+    type ArchiveResult = { eligible: string[]; skipped: Record<string, string>; saved: { value: string; revision: number } | null };
+    const report = (summary: string, skipped: Record<string, string>) => {
+      if (repositoryRef.current?.rootPath !== root) return;
+      setTaskArchiveReport({ root, summary, skipped: candidates.flatMap((task) => skipped[task.id] ? [`${task.title}: ${skipped[task.id]}`] : []) });
+    };
+    const run = async (ids: string[], preview: boolean) => {
+      const skipped: Record<string, string> = {};
+      const taskIds = ids.filter((id) => {
+        if (taskRunsRef.current[id] || taskStartingRef.current.has(id)) skipped[id] = "Task is running.";
+        else if (chatQueuesRef.current[taskQueueKey(root, id)]?.length) skipped[id] = "Task has queued messages.";
+        return !skipped[id];
+      });
+      if (!taskIds.length) return { eligible: [], skipped, saved: null };
+      await fileStore.flush();
+      const result = await invoke<ArchiveResult>("archive_tasks", { repositoryRoot: root, taskIds, columnStatus: column?.status, preview });
+      return { ...result, skipped: { ...skipped, ...result.skipped } };
+    };
+    const apply = async (eligible: string[], skipped: Record<string, string>) => {
+      if (repositoryRef.current?.rootPath !== root || taskDeletionBusyRef.current) return;
+      taskDeletionBusyRef.current = true;
+      setTaskArchiveBusy(true);
+      try {
+        const result = await run(eligible, false);
+        if (result.saved) fileStore.acceptRepositoryTasks(taskStorageKey(root), result.saved);
+        if (repositoryRef.current?.rootPath === root && selectedTaskId && result.eligible.includes(selectedTaskId)) {
+          setSelectedTaskId(null);
+          setBoardDrawerOpen(false);
+        }
+        report(`Archived ${result.eligible.length} of ${candidates.length} tasks.`, { ...skipped, ...result.skipped });
+      } catch (reason) { report(`Could not finish archiving: ${message(reason)}`, skipped); }
+      finally { taskDeletionBusyRef.current = false; setTaskArchiveBusy(false); }
+    };
+    setTaskArchiveBusy(true);
+    try {
+      const { eligible, skipped } = await run(candidates.map((task) => task.id), true);
+      if (repositoryRef.current?.rootPath !== root) return;
+      if (!eligible.length) { report("No tasks can be archived.", skipped); return; }
+      const scope = column ? ` in ${column.label}` : "";
+      const skippedCount = candidates.length - eligible.length;
+      setConfirmation({
+        title: `Archive ${eligible.length === 1 ? "1 task" : `${eligible.length} tasks`}${scope}?`,
+        description: `Task history and attachments stay in the read-only archive. Local task worktrees and ignored files inside them are removed; Git branches stay. Archived tasks cannot be reopened.${skippedCount ? `\n\n${skippedCount} unavailable ${skippedCount === 1 ? "task will" : "tasks will"} be skipped.` : ""}`,
+        actionLabel: eligible.length === 1 ? "Archive task" : "Archive tasks",
+        action: () => { void apply(eligible, skipped); },
+      });
+    } catch (reason) { report(`Could not check tasks: ${message(reason)}`, {}); }
+    finally { setTaskArchiveBusy(false); }
+  };
+  const renderArchiveTaskOption = (task: RepositoryTask) => <DropdownMenuItem disabled={taskArchiveBusy} onClick={() => { void confirmArchiveTasks([task]); }}><Archive size={14} /> Archive task</DropdownMenuItem>;
   const renderTaskOptions = (task: RepositoryTask) => <DropdownMenu>
     <DropdownMenuTrigger aria-label={`Options for ${task.title}`} title="Task options" className="grid size-6 shrink-0 place-items-center rounded text-[#7C9B88] hover:bg-[#294536]"><Ellipsis size={14} /></DropdownMenuTrigger>
     <DropdownMenuContent align="end" className="min-w-44">
@@ -6405,6 +6495,7 @@ function App() {
       <DropdownMenuGroup><DropdownMenuLabel>Status</DropdownMenuLabel>{boardStatusColumns.map(({ id, label }) => <DropdownMenuItem key={id} onClick={() => setTaskStatus(task.id, id)}>{label}{taskBoardStatus(task) === id && <Check className="ml-auto" />}</DropdownMenuItem>)}</DropdownMenuGroup>
       <DropdownMenuGroup><DropdownMenuLabel>Color</DropdownMenuLabel>{taskColors.map((item) => <DropdownMenuItem key={item.value} onClick={() => updateTask(task.id, (current) => ({ ...current, color: item.value }))}><span className={`task-color-dot ${item.value === "clear" ? "task-color-dot-clear" : ""}`} style={{ backgroundColor: item.color }} />{item.label}{task.color === item.value && <Check className="ml-auto" />}</DropdownMenuItem>)}</DropdownMenuGroup>
       <DropdownMenuSeparator />
+      {renderArchiveTaskOption(task)}
       <DropdownMenuItem variant="destructive" disabled={protectedTaskIds.has(task.id)} onClick={() => confirmDeleteTasks(taskSubtreeIds(tasks, [task.id]))}><Trash2 size={14} /> Delete task</DropdownMenuItem>
     </DropdownMenuContent>
   </DropdownMenu>;
@@ -6517,6 +6608,7 @@ function App() {
               {!calendarMode && <DropdownMenuItem onClick={() => setZenMode(true)}><Maximize2 size={14} /> Enter Zen Mode</DropdownMenuItem>}
               <DropdownMenuItem disabled={!selectedTask?.chatMessages.length && !(activeQueueKey && chatQueues[activeQueueKey]?.length) || !!selectedTaskRun} onClick={() => { if (selectedTask) clearTaskChat(selectedTask); }}><RotateCcw size={14} /> Clear conversation</DropdownMenuItem>
               <DropdownMenuSeparator />
+              {selectedTask && renderArchiveTaskOption(selectedTask)}
               <DropdownMenuItem variant="destructive" disabled={!selectedTask || protectedTaskIds.has(selectedTask.id)} onClick={() => { if (selectedTask) confirmDeleteTasks(taskSubtreeIds(tasks, [selectedTask.id])); }}><Trash2 size={14} /> Delete task</DropdownMenuItem>
             </DropdownMenuContent>
           </DropdownMenu>
@@ -7110,7 +7202,7 @@ function App() {
           {tasksTabActive ? (
             <>
               <div className="ios-file-sidebar-header task-list-header flex shrink-0 items-center justify-between gap-3">
-                <div className="flex min-w-0 flex-1 flex-wrap items-center gap-3"><h2>Tasks</h2><div role="group" aria-label="Task view" className="task-view-switch"><button type="button" aria-pressed={taskView === "list"} onClick={() => { setTaskView("list"); setBoardDrawerOpen(false); setBoardAddingSubtaskId(null); }}><ListTodo size={14} /> List</button><button type="button" aria-pressed={taskView === "kanban"} onClick={() => { setTaskView("kanban"); setBoardDrawerOpen(false); }}><LayoutGrid size={14} /> Kanban</button><button type="button" aria-pressed={taskView === "gantt"} onClick={() => { setTaskView("gantt"); setBoardDrawerOpen(false); }}><ChartGantt size={14} /> Gantt</button></div><TaskFilter value={taskFilter} onChange={setTaskFilter} fields={taskFilterOptions} error={parsedTaskFilter.error} /></div>
+                <div className="flex min-w-0 flex-1 flex-wrap items-center gap-3"><h2>Tasks</h2><div role="group" aria-label="Task view" className="task-view-switch"><button type="button" aria-pressed={taskView === "list"} onClick={() => { setTaskView("list"); setBoardDrawerOpen(false); setBoardAddingSubtaskId(null); }}><ListTodo size={14} /> List</button><button type="button" aria-pressed={taskView === "kanban"} onClick={() => { setTaskView("kanban"); setBoardDrawerOpen(false); }}><LayoutGrid size={14} /> Kanban</button><button type="button" aria-pressed={taskView === "gantt"} onClick={() => { setTaskView("gantt"); setBoardDrawerOpen(false); }}><ChartGantt size={14} /> Gantt</button></div><TaskFilter value={taskFilter} onChange={setTaskFilter} fields={taskFilterOptions} error={parsedTaskFilter.error} /><button type="button" className="quiet-button px-2 py-1" onClick={() => setTaskArchiveOpen(true)}><Archive size={14} /> Archive</button></div>
                 <NewTaskButton key={repository?.rootPath} statuses={boardStatusColumns} defaultStatus={taskStatuses.defaultStatus} onCreate={({ status, ...draft }) => createTask(null, status, draft)} />
               </div>
               {taskView === "gantt" ? <TaskGantt tasks={filteredTasks} groups={filteredBoardGroups} onOpenTask={(task) => openBoardTask(task, "detail")} renderTaskOptions={renderTaskOptions} renderStatusOptions={(group) => renderStatusOptions(group.status, group.label)} renderAgentStatus={(task) => {
@@ -7196,6 +7288,7 @@ function App() {
                         {taskColors.map((item) => <DropdownMenuItem key={item.value} onClick={() => updateTask(task.id, (current) => ({ ...current, color: item.value }))}><span className={`task-color-dot ${item.value === "clear" ? "task-color-dot-clear" : ""}`} style={{ backgroundColor: item.color }} />{item.label}{task.color === item.value && <Check className="ml-auto" />}</DropdownMenuItem>)}
                       </DropdownMenuGroup>
                       <DropdownMenuSeparator />
+                      {renderArchiveTaskOption(task)}
                       <DropdownMenuItem variant="destructive" disabled={protectedTaskIds.has(task.id)} onClick={() => confirmDeleteTasks(taskSubtreeIds(tasks, [task.id]))}><Trash2 size={13} /> Delete task</DropdownMenuItem>
                     </DropdownMenuContent>
                   </DropdownMenu>
@@ -7643,6 +7736,14 @@ function App() {
         </AlertDialog>
       )}
 
+      {taskArchiveOpen && repositoryRoot && <TaskArchive tasks={loadArchivedTasks(repositoryRoot, chatDefaults)} onClose={() => setTaskArchiveOpen(false)} />}
+      {taskArchiveReport && taskArchiveReport.root === repositoryRoot && <Dialog open onOpenChange={(open) => { if (!open) setTaskArchiveReport(null); }}>
+        <DialogContent className="max-h-[80vh] overflow-y-auto">
+          <DialogTitle>Archive result</DialogTitle>
+          <DialogDescription>{taskArchiveReport.summary}</DialogDescription>
+          {taskArchiveReport.skipped.length > 0 && <ul className="list-disc space-y-1 pl-5 text-sm">{taskArchiveReport.skipped.map((reason, index) => <li key={index}>{reason}</li>)}</ul>}
+        </DialogContent>
+      </Dialog>}
       <Dialog open={!!searchArchive} onOpenChange={(open) => { if (!open) setSearchArchive(null); }}>
         <DialogContent className="spotlight-archive w-[min(760px,94vw)] !max-w-none max-h-[85vh] overflow-y-auto">
           <DialogTitle>Workspace chat</DialogTitle>

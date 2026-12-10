@@ -4,6 +4,7 @@ const values = new Map<string, string>();
 Object.assign(globalThis, { localStorage: { getItem: (name: string) => values.get(name) ?? null, setItem: (name: string, value: string) => values.set(name, value) } });
 const { fileStore } = await import("../src/fileStore.ts");
 const { loadTaskCommentSortDefault, saveTaskCommentSortDefault, sortTaskComments, taskCommentSortStorageKey } = await import("../src/tasks.ts");
+const { loadArchivedTasks } = await import("../src/tasks.ts");
 Object.assign(fileStore, { keys: () => [...values.keys()], setJSON: (key: string, value: unknown) => values.set(key, JSON.stringify(value)) });
 Object.assign(fileStore, globalThis.localStorage);
 
@@ -148,6 +149,9 @@ assert.equal(taskNewBranchName(task, ""), "plan-task");
 assert.equal(taskNewBranchName(task, "", true), "plan-task");
 saveTasks("/repo", [task]);
 assert.deepEqual(loadTasks("/repo"), [task]);
+saveTasks("/archive", [task, { ...task, id: "old", archivedAt: 10 }, { ...task, id: "new", archivedAt: 20 }]);
+assert.deepEqual(loadTasks("/archive"), [task]);
+assert.deepEqual(loadArchivedTasks("/archive").map(({ id, archivedAt }) => ({ id, archivedAt })), [{ id: "new", archivedAt: 20 }, { id: "old", archivedAt: 10 }]);
 const existingDefaultTask = normalizeTask({ ...task, ...taskLocationFields("existing") })!;
 assert.equal(existingDefaultTask.location, "worktree");
 assert.deepEqual(existingDefaultTask.worktreeStart, { kind: "existing", branch: "" });

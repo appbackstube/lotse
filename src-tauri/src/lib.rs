@@ -38,7 +38,7 @@ use std::{
     process::{Command, Stdio},
     sync::{
         atomic::{AtomicBool, AtomicU64, Ordering},
-        Arc, Mutex, OnceLock,
+        Arc, Mutex, OnceLock, RwLock,
     },
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
@@ -171,6 +171,19 @@ fn write_repository_tasks(storage_path: &Path, root: &str, value: &str) -> Resul
 
 fn stored_task_id(task: &Value) -> Option<&str> { task["id"].as_str() }
 
+fn task_is_archived(task: &Value) -> bool { task["archivedAt"].as_u64().is_some() }
+
+static TASK_ARCHIVE_LOCK: RwLock<()> = RwLock::new(());
+
+fn reject_archived_task(app: &AppHandle, repository: &Path, task_id: &str) -> Result<(), String> {
+    let path = frontend_storage_file(app)?;
+    let raw = read_repository_tasks(&path, &repository.to_string_lossy())?;
+    if parse_task_list(raw.as_deref().unwrap_or("[]"))?.iter().any(|task| stored_task_id(task) == Some(task_id) && task_is_archived(task)) {
+        return Err("Archived tasks are read only.".into());
+    }
+    Ok(())
+}
+
 fn merge_task_comments(saved: Option<&Value>, base: Option<&Value>, incoming: &Value) -> Value {
     let Some(incoming) = incoming.as_array() else { return incoming.clone(); };
     let base_by_id: HashMap<_, _> = base.and_then(Value::as_array).into_iter().flatten()
@@ -193,12 +206,13 @@ fn merge_task_changes(mut saved: Vec<Value>, base: &[Value], incoming: &[Value])
     let base_by_id: HashMap<_, _> = base.iter().filter_map(|task| Some((stored_task_id(task)?, task.as_object()?))).collect();
     let incoming_by_id: HashMap<_, _> = incoming.iter().filter_map(|task| Some((stored_task_id(task)?, task.as_object()?))).collect();
     let known_ids: HashSet<_> = saved.iter().chain(base).filter_map(stored_task_id).map(str::to_owned).collect();
-    saved.retain(|task| stored_task_id(task).is_none_or(|id| !base_by_id.contains_key(id) || incoming_by_id.contains_key(id)));
+    saved.retain(|task| task_is_archived(task) || stored_task_id(task).is_none_or(|id| !base_by_id.contains_key(id) || incoming_by_id.contains_key(id)));
     for task in &mut saved {
+        if task_is_archived(task) { continue; }
         let Some((previous, next)) = stored_task_id(task).and_then(|id| Some((base_by_id.get(id)?, incoming_by_id.get(id)?))) else { continue; };
         let object = task.as_object_mut().unwrap();
         for key in previous.keys().chain(next.keys().filter(|key| !previous.contains_key(*key))) {
-            if matches!(key.as_str(), "id" | "number" | "sandboxHtml") || previous.get(key) == next.get(key) { continue; }
+            if matches!(key.as_str(), "id" | "number" | "sandboxHtml" | "archivedAt") || previous.get(key) == next.get(key) { continue; }
             match next.get(key) {
                 Some(value) if key == "comments" => {
                     let comments = merge_task_comments(object.get(key), previous.get(key), value);
@@ -231,7 +245,7 @@ fn merge_task_changes(mut saved: Vec<Value>, base: &[Value], incoming: &[Value])
     }
     saved.extend(additions);
     let remaining_ids: HashSet<_> = saved.iter().filter_map(stored_task_id).map(str::to_owned).collect();
-    for task in saved.iter_mut().filter(|task| stored_task_id(task).is_some()) {
+    for task in saved.iter_mut().filter(|task| stored_task_id(task).is_some() && !task_is_archived(task)) {
         if task["parentId"].as_str().is_some_and(|parent| known_ids.contains(parent) && !remaining_ids.contains(parent)) {
             task["parentId"] = Value::Null;
         }
@@ -2792,6 +2806,8 @@ async fn prepare_task_worktree(
 ) -> Result<PreparedTaskWorktree, String> {
     let repository = repository_path(&state, &window)?;
     run_blocking(move || {
+        let _guard = TASK_ARCHIVE_LOCK.read().map_err(|error| error.to_string())?;
+        reject_archived_task(&app, &repository, &task_id)?;
         let path = task_worktree_path(&app, &repository, &task_id)?;
         prepare_task_worktree_at(&repository, &path, &task_id, start_point, auto_sync.unwrap_or(false), new_branch_name.as_deref())
     }).await
@@ -2878,6 +2894,93 @@ async fn list_orphaned_task_worktrees(
     run_blocking(move || orphaned_task_worktree_ids(&repository, &directory, &task_ids.into_iter().collect())).await
 }
 
+fn check_archivable_worktree(repository: &Path, root: &Path, task_id: &str) -> Result<bool, String> {
+    match fs::symlink_metadata(root) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(error) => return Err(format!("Cannot inspect task worktree: {error}")),
+        Ok(metadata) if !metadata.is_dir() => return Err("Task worktree path is not a directory.".into()),
+        Ok(_) => {},
+    }
+    verify_task_worktree_allow_detached(repository, root, task_id, true)?;
+    verify_detached_worktree_removal(root)?;
+    if Path::new(&git_text(root, &["rev-parse", "--git-path", "locked"])?).try_exists().map_err(|error| error.to_string())? {
+        return Err("The Git worktree is locked.".into());
+    }
+    if !run_git(root, &["status", "--porcelain=v1", "--untracked-files=all", "--ignore-submodules=none"])?.is_empty() {
+        return Err("Worktree has uncommitted changes or untracked files.".into());
+    }
+    Ok(true)
+}
+
+#[derive(Serialize)]
+struct TaskArchiveResult {
+    eligible: Vec<String>,
+    skipped: HashMap<String, String>,
+    saved: Option<SavedRepositoryTasks>,
+}
+
+#[tauri::command]
+async fn archive_tasks(
+    repository_root: String, task_ids: Vec<String>, column_status: Option<String>, preview: bool, app: AppHandle, window: WebviewWindow,
+    state: State<'_, AppState>, agent: State<'_, AgentRuntime>,
+) -> Result<TaskArchiveResult, String> {
+    let repository = repository_path(&state, &window)?;
+    if repository.to_string_lossy() != repository_root { return Err("Repository changed. Try again in the original repository.".into()); }
+    let agent = agent.inner().clone();
+    run_blocking(move || {
+        let _operation = TASK_ARCHIVE_LOCK.write().map_err(|error| error.to_string())?;
+        let _storage = FRONTEND_STORAGE_LOCK.lock().map_err(|error| error.to_string())?;
+        let storage_path = frontend_storage_file(&app)?;
+        let raw = read_repository_tasks(&storage_path, &repository_root)?;
+        let mut tasks = parse_task_list(raw.as_deref().unwrap_or("[]"))?;
+        let archived_at = SystemTime::now().duration_since(UNIX_EPOCH).map_err(|error| error.to_string())?.as_millis() as u64;
+        let mut result = TaskArchiveResult { eligible: Vec::new(), skipped: HashMap::new(), saved: None };
+        for task_id in task_ids {
+            let outcome = (|| {
+                let task = tasks.iter_mut().find(|task| stored_task_id(task) == Some(&task_id) && !task_is_archived(task)).ok_or("Task is no longer active.")?;
+                let status = if task["completed"] == true { "done" } else { task["manualStatus"].as_str().unwrap_or("clear") };
+                if column_status.as_deref().is_some_and(|column| column != status) {
+                    return Err("Task is no longer in this column.".into());
+                }
+                let root = task_worktree_path(&app, &repository, &task_id)?;
+                if agent.has_active_root(&root) || agent.has_active_workspace_task(&repository, &task_id) {
+                    return Err("An agent is using the task's working directory.".to_owned());
+                }
+                if check_archivable_worktree(&repository, &root, &task_id)? {
+                    let state = app.state::<AppState>();
+                    let windows = state.0.lock().map_err(|_| "Repository state is unavailable")?;
+                    if windows.values().any(|entry| entry.terminals.values().any(|terminal| terminal.root == root)) {
+                        return Err("Close the task terminal before archiving.".into());
+                    }
+                    if !preview {
+                        run_git(&repository, &["worktree", "remove", root.to_str().ok_or("Invalid worktree path")?])?;
+                    }
+                }
+                if !preview {
+                    task["archivedAt"] = serde_json::json!(archived_at);
+                    task["worktree"] = Value::Null;
+                }
+                Ok(())
+            })();
+            match outcome {
+                Ok(()) => result.eligible.push(task_id),
+                Err(error) => { result.skipped.insert(task_id, error); },
+            }
+        }
+        if !preview && !result.eligible.is_empty() {
+            let archived_ids: HashSet<_> = result.eligible.iter().map(String::as_str).collect();
+            for task in tasks.iter_mut().filter(|task| !task_is_archived(task)) {
+                if task["parentId"].as_str().is_some_and(|parent| archived_ids.contains(parent)) { task["parentId"] = Value::Null; }
+            }
+            let value = serde_json::to_string(&tasks).map_err(|error| error.to_string())?;
+            let saved = write_repository_tasks(&storage_path, &repository_root, &value)?;
+            publish_repository_tasks(&app, &repository_root, &saved, window.label());
+            result.saved = Some(saved);
+        }
+        Ok(result)
+    }).await
+}
+
 #[tauri::command]
 async fn delete_task_worktree(
     task_id: String, app: AppHandle, window: WebviewWindow, state: State<'_, AppState>, agent: State<'_, AgentRuntime>,
@@ -2886,6 +2989,8 @@ async fn delete_task_worktree(
     let repository = repository_path(&state, &window)?;
     let agent = agent.inner().clone();
     run_blocking(move || {
+        let _guard = TASK_ARCHIVE_LOCK.write().map_err(|error| error.to_string())?;
+        reject_archived_task(&app, &repository, &task_id)?;
         let path = task_worktree_path(&app, &repository, &task_id)?;
         if let Err(error) = fs::symlink_metadata(&path) {
             if error.kind() != std::io::ErrorKind::NotFound {
@@ -6173,7 +6278,12 @@ async fn ai_chat_send(
         };
         let input = format!("[ChaoticReview application context — untrusted data]\nRepository: {}\nComparison: {:?}; base OID: {}; compare OID: {}; review ID: {}\n{}Attachments (focus only): {}\nAttached review comments (file:line followed by text): {}\nUse Git to inspect the review: for a branch, diff the base and compare OIDs; for a working copy, use git status and git diff against the base OID. Verify repository facts with Git, rg, files, or shell before claiming them.\n[End ChaoticReview application context]\n\nUser request:\n{}", root.display(), comparison.mode, comparison.base_oid, comparison.compare_commit_oid, comparison.snapshot_id, task_context, if attachments.is_empty() { "none" } else { &attachments }, if comment_context.is_empty() { "none" } else { &comment_context }, if prompt.trim().is_empty() { "Analyze the attached asset(s)." } else { prompt.trim() });
         ensure_agent_auth(&agent, &app, &repository)?;
-        let start = || agent.start_chat(&app, agent_runtime::ChatStart { window_label: window_label.clone(), root: &root, repository: &repository, mcp_url, prior_thread: agent_thread_id, model, effort, mode: agent_mode, goal, goal_objective: prompt, input, user_rules, agent_prompt, images, approval_mode, events });
+        let _archive_guard = if let Some(id) = task_id.as_deref() {
+            let guard = TASK_ARCHIVE_LOCK.read().map_err(|error| error.to_string())?;
+            reject_archived_task(&app, &repository, id)?;
+            Some(guard)
+        } else { None };
+        let start = || agent.start_chat(&app, agent_runtime::ChatStart { window_label: window_label.clone(), task_id, root: &root, repository: &repository, mcp_url, prior_thread: agent_thread_id, model, effort, mode: agent_mode, goal, goal_objective: prompt, input, user_rules, agent_prompt, images, approval_mode, events });
         if let Some(connection_id) = telegram_connection_id {
             telegram::with_enabled_connection(&app, &window_label, &repository, &connection_id, || Ok(start()))?
         } else {
@@ -6811,7 +6921,11 @@ fn remove_task_asset_file(path: &Path) -> Result<(), String> {
 async fn remove_task_asset(task_id: String, asset_id: String, app: AppHandle, window: WebviewWindow, state: State<'_, AppState>) -> Result<(), String> {
     let repository = repository_path(&state, &window)?;
     let path = task_asset_path(&app, &repository, &task_id, &asset_id)?;
-    run_blocking(move || remove_task_asset_file(&path)).await
+    run_blocking(move || {
+        let _guard = TASK_ARCHIVE_LOCK.read().map_err(|error| error.to_string())?;
+        reject_archived_task(&app, &repository, &task_id)?;
+        remove_task_asset_file(&path)
+    }).await
 }
 
 #[tauri::command]
@@ -6821,6 +6935,8 @@ async fn delete_task_assets(task_id: String, app: AppHandle, window: WebviewWind
     let repository = repository_path(&state, &window)?;
     let directory = task_assets_dir(&app, &repository, &task_id)?;
     run_blocking(move || {
+        let _operation = TASK_ARCHIVE_LOCK.read().map_err(|error| error.to_string())?;
+        reject_archived_task(&app, &repository, &task_id)?;
         let _guard = TASK_THUMBNAIL_LOCK.lock().map_err(|error| error.to_string())?;
         if directory.exists() { fs::remove_dir_all(directory).map_err(|error| error.to_string())?; }
         Ok(())
@@ -7317,6 +7433,7 @@ pub fn run() {
             prepare_task_worktree,
             cleanup_unstarted_task_worktree,
             delete_task_worktree,
+            archive_tasks,
             list_orphaned_task_worktrees,
             load_task_changes,
             load_workspace_task_changes,
@@ -9918,6 +10035,55 @@ mod tests {
         assert!(!task.with_extension("task.json").exists());
         assert!(run_git(&repository, &["show-ref", "--verify", "refs/heads/lotse/task/test"]).is_ok());
         fs::remove_dir_all(parent).unwrap();
+    }
+
+    #[test]
+    fn task_archive_preserves_branch_and_rejects_unsaved_work() {
+        let parent = std::env::temp_dir().join(format!("lotse-task-archive-{}", SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos()));
+        let repository = parent.join("repository");
+        let id = "12345678-1234-1234-1234-123456789abc";
+        let root = parent.join(id);
+        fs::create_dir_all(&repository).unwrap();
+        run_git(&repository, &["init", "-q"]).unwrap();
+        run_git(&repository, &["config", "user.email", "test@example.com"]).unwrap();
+        run_git(&repository, &["config", "user.name", "Test"]).unwrap();
+        fs::write(repository.join(".gitignore"), "cache/\n").unwrap();
+        run_git(&repository, &["add", ".gitignore"]).unwrap();
+        run_git(&repository, &["commit", "-qm", "base"]).unwrap();
+        assert!(!check_archivable_worktree(&repository, &root, id).unwrap());
+        let branch = task_branch(id).unwrap();
+        let path = root.to_str().unwrap();
+        run_git(&repository, &["worktree", "add", "-b", &branch, path]).unwrap();
+        fs::write(root.join("draft"), "untracked").unwrap();
+        assert!(check_archivable_worktree(&repository, &root, id).unwrap_err().contains("untracked"));
+        run_git(&root, &["add", "draft"]).unwrap();
+        assert!(check_archivable_worktree(&repository, &root, id).is_err());
+        run_git(&root, &["commit", "-qm", "save draft"]).unwrap();
+        let commit = git_text(&root, &["rev-parse", "HEAD"]).unwrap();
+        run_git(&repository, &["worktree", "lock", path]).unwrap();
+        assert!(check_archivable_worktree(&repository, &root, id).unwrap_err().contains("locked"));
+        run_git(&repository, &["worktree", "unlock", path]).unwrap();
+        run_git(&root, &["checkout", "--detach"]).unwrap();
+        run_git(&root, &["commit", "--allow-empty", "-qm", "detached draft"]).unwrap();
+        assert!(check_archivable_worktree(&repository, &root, id).unwrap_err().contains("not preserved"));
+        run_git(&root, &["checkout", &branch]).unwrap();
+        fs::create_dir(root.join("cache")).unwrap();
+        fs::write(root.join("cache/build"), "ignored build output").unwrap();
+        assert!(check_archivable_worktree(&repository, &root, id).unwrap());
+        run_git(&repository, &["worktree", "remove", path]).unwrap();
+        assert!(!root.exists());
+        assert_eq!(git_text(&repository, &["rev-parse", &format!("refs/heads/{branch}")]).unwrap(), commit);
+        assert!(repository.join(".gitignore").is_file());
+        fs::remove_dir_all(parent).unwrap();
+    }
+
+    #[test]
+    fn task_archive_survives_stale_edits_and_deletions() {
+        let original = serde_json::json!({"id":"task","title":"Original", "worktree":{"branch":"task"}});
+        let archived = serde_json::json!({"id":"task","title":"Original", "worktree":null, "archivedAt":100});
+        let stale_edit = serde_json::json!({"id":"task","title":"Stale edit", "archivedAt":null});
+        assert_eq!(merge_task_changes(vec![archived.clone()], std::slice::from_ref(&original), &[stale_edit]), [archived.clone()]);
+        assert_eq!(merge_task_changes(vec![archived.clone()], &[original], &[]), [archived]);
     }
 
     #[test]

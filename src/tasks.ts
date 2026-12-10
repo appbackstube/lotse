@@ -403,6 +403,7 @@ export function normalizeTask(value: unknown, defaults: ChatDefaults = defaultCh
   const github = normalizeGitHubLink(task.github);
   return {
     id: task.id,
+    ...(typeof task.archivedAt === "number" && Number.isSafeInteger(task.archivedAt) && task.archivedAt >= 0 ? { archivedAt: task.archivedAt } : {}),
     ...(typeof task.number === "number" && Number.isSafeInteger(task.number) && task.number > 0 ? { number: task.number } : {}),
     // Legacy tasks have no reliable creation or modification time.
     createdAt: typeof task.createdAt === "number" && Number.isSafeInteger(task.createdAt) && task.createdAt >= 0 ? task.createdAt : null,
@@ -446,6 +447,14 @@ export function normalizeTask(value: unknown, defaults: ChatDefaults = defaultCh
 }
 
 export function loadTasks(rootPath: string, defaults: ChatDefaults = defaultChatDefaults): RepositoryTask[] {
+  return readStoredTasks(rootPath, defaults).filter((task) => task.archivedAt === undefined);
+}
+
+export function loadArchivedTasks(rootPath: string, defaults: ChatDefaults = defaultChatDefaults): RepositoryTask[] {
+  return readStoredTasks(rootPath, defaults).filter((task) => task.archivedAt !== undefined).sort((left, right) => right.archivedAt! - left.archivedAt!);
+}
+
+function readStoredTasks(rootPath: string, defaults: ChatDefaults): RepositoryTask[] {
   try {
     const value: unknown = JSON.parse(fileStore.getItem(taskStorageKey(rootPath)) ?? "[]");
     if (!Array.isArray(value)) return [];
