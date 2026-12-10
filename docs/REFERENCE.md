@@ -159,7 +159,7 @@ Ask an agent to schedule a prompt for a task, once or every N minutes, hours, or
 
 Schedules run only while their repository is open, including from Workspace or Memory view. Overdue occurrences catch up once when the repository opens or the app wakes. Busy tasks wait behind active work and queued messages. Fixed days mean 24 hours, including across daylight saving changes. Times display in the local timezone.
 
-Marking a task Done pauses its schedules; reopen the task before explicitly resuming them. Failed, cancelled, or interrupted runs also pause for inspection and manual retry. Pausing/deleting a schedule leaves an already running agent active. An app closure after dispatch can leave an uncertain run, which is paused rather than replayed automatically.
+Marking a task Done pauses its schedules; reopen the task before explicitly resuming them. Failed or cancelled runs and interrupted one-time runs pause for inspection. If the app or repository window closes during a recurring run, Lotse records that run as interrupted and keeps the schedule active. It does not replay the interrupted occurrence. The next occurrence follows the original cadence, with at most one catch-up run if overdue. Manually paused schedules stay paused. Pausing or deleting a schedule leaves an already running agent active.
 
 Schedules whose task no longer exists remain visible and paused until explicitly deleted. Deleting an already removed schedule is safe; schedules belonging to other repositories remain untouched.
 

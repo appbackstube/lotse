@@ -1440,8 +1440,8 @@ fn cleanup_window(app: &AppHandle, label: &str) {
     browser::close(app, label, None);
     app.state::<sandbox::SandboxState>().revoke_window(label);
     task_control::interrupt_window(app, label);
-    app.state::<AgentRuntime>().cancel_window(label);
     scheduler::interrupt_window(app, label);
+    app.state::<AgentRuntime>().cancel_window(label);
     let _ = app
         .state::<McpContextState>()
         .1
@@ -1694,8 +1694,8 @@ fn open_repository(
     if repository_path_for_label(&state, window.label()).ok().as_ref() != Some(&root) {
         browser::close(window.app_handle(), window.label(), None);
         task_control::interrupt_window(window.app_handle(), window.label());
-        window.app_handle().state::<AgentRuntime>().cancel_window(window.label());
         scheduler::interrupt_window(window.app_handle(), window.label());
+        window.app_handle().state::<AgentRuntime>().cancel_window(window.label());
     }
     let mut windows = state
         .0
