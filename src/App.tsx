@@ -1005,8 +1005,8 @@ function TaskCreateRow({ depth, value, parent, onChange, onSubmit }: { depth: nu
   </form>;
 }
 
-function SortableTask({ id, index, disabled, children }: { id: string; index: number; disabled?: boolean; children: (bindings: { ref: (element: Element | null) => void; handleRef: (element: Element | null) => void; isDragging: boolean }) => ReactNode }) {
-  const { ref, handleRef, isDragging } = useSortable({ id, index, disabled, group: "repository-tasks", type: "repository-task", transition: { duration: 180, easing: "cubic-bezier(.2,.8,.2,1)", idle: true } });
+function SortableTask({ id, index, children }: { id: string; index: number; children: (bindings: { ref: (element: Element | null) => void; handleRef: (element: Element | null) => void; isDragging: boolean }) => ReactNode }) {
+  const { ref, handleRef, isDragging } = useSortable({ id, index, group: "repository-tasks", type: "repository-task", transition: { duration: 180, easing: "cubic-bezier(.2,.8,.2,1)", idle: true } });
   return children({ ref, handleRef, isDragging });
 }
 
@@ -6059,6 +6059,7 @@ function App() {
   const parsedTaskFilter = useMemo(() => parseTaskFilter(taskFilter, taskFilterOptions), [taskFilter, taskFilterOptions]);
   const isTaskFilterActive = !!taskFilter.trim();
   const filteredTasks = useMemo(() => parsedTaskFilter.error ? [] : tasks.filter((task) => matchesTaskFilter(task, parsedTaskFilter.conditions, boardStatusColumns)), [tasks, parsedTaskFilter, boardStatusColumns]);
+  const filteredTaskIds = useMemo(() => isTaskFilterActive ? new Set(filteredTasks.map((task) => task.id)) : undefined, [filteredTasks, isTaskFilterActive]);
   const filteredBoardGroups = useMemo(() => boardGroups.map((group) => ({ ...group, tasks: group.tasks.filter((task) => filteredTasks.includes(task)) })), [boardGroups, filteredTasks]);
   const renderStatusOptions = (status: TaskBoardStatus, label: string) => {
     const ids = statusDeletionIds.get(status)!;
@@ -6408,7 +6409,6 @@ function App() {
     </DropdownMenuContent>
   </DropdownMenu>;
   const endTaskDrag = (event: DragEndEvent) => {
-    if (taskFilter.trim()) return;
     const { source, target, position } = event.operation;
     if (event.canceled || !source || !target) return;
     const task = tasks.find((item) => item.id === String(source.id));
@@ -6436,7 +6436,7 @@ function App() {
     if (!sourceTask) return null;
     if (source.id === target.id) return { status: taskBoardStatus(sourceTask), taskId: null, position: "after" as const };
     let targetTask = tasks.find((task) => task.id === String(target.id));
-    const group = boardGroups.find((group) => group.key === target.id);
+    const group = filteredBoardGroups.find((group) => group.key === target.id);
     const status = group?.status ?? (targetTask ? taskBoardStatus(targetTask) : null);
     if (!status) return null;
     let dropPosition: "before" | "after" = "before";
@@ -6468,7 +6468,6 @@ function App() {
   const endBoardDrag = (event: DragEndEvent) => {
     const { source, target } = event.operation;
     setBoardDropTarget(null);
-    if (taskFilter.trim()) return;
     if (event.canceled || !source || !target) return;
     if (source.id === target.id) {
       if (!isSortable(source) || source.index === source.initialIndex && source.group === source.initialGroup) return;
@@ -6476,7 +6475,7 @@ function App() {
       if (!group) return;
       const status = group.status;
       if (tasks.find((task) => task.id === String(source.id) && taskBoardStatus(task) !== status)) setTaskStatus(String(source.id), status);
-      setTasks((current) => moveTaskToBoardIndex(current, String(source.id), { status }, source.index));
+      setTasks((current) => moveTaskToBoardIndex(current, String(source.id), { status }, source.index, filteredTaskIds));
       return;
     }
     const destination = boardDragTarget(event.operation);
@@ -7139,7 +7138,7 @@ function App() {
                       const attention = taskAttention(task, run);
                       const color = taskColors.find((item) => item.value === task.color)!;
                       const visibleCustomFields = customFields.filter((field) => field.showOnCards && taskCustomFieldLabel(task, field));
-                      return <SortableBoardTask key={task.id} id={task.id} index={index} group={group.key}>{({ ref, isDragging }) => <div ref={taskFilter.trim() ? undefined : ref} tabIndex={0} role="group" data-drop-position={boardDropTarget?.taskId === task.id ? boardDropTarget.position : undefined} aria-label={taskFilter.trim() ? task.title : `Drag ${task.title}`} onClick={(event) => { if (event.currentTarget.contains(event.target as Node) && !event.defaultPrevented && !(event.target as HTMLElement).closest("button, input, textarea")) openBoardTask(task); }} className={`task-board-card rounded-lg border bg-[#0B110E] p-3 ${isDragging ? "task-row-dragging" : ""}`} style={{ borderLeftColor: task.color === "clear" ? undefined : color.color, borderLeftWidth: task.color === "clear" ? undefined : 3, cursor: taskFilter.trim() ? "default" : undefined }}>
+                      return <SortableBoardTask key={task.id} id={task.id} index={index} group={group.key}>{({ ref, isDragging }) => <div ref={ref} tabIndex={0} role="group" data-drop-position={boardDropTarget?.taskId === task.id ? boardDropTarget.position : undefined} aria-label={`Drag ${task.title}`} onClick={(event) => { if (event.currentTarget.contains(event.target as Node) && !event.defaultPrevented && !(event.target as HTMLElement).closest("button, input, textarea")) openBoardTask(task); }} className={`task-board-card rounded-lg border bg-[#0B110E] p-3 ${isDragging ? "task-row-dragging" : ""}`} style={{ borderLeftColor: task.color === "clear" ? undefined : color.color, borderLeftWidth: task.color === "clear" ? undefined : 3 }}>
                         <div className="flex items-start gap-2"><button type="button" onClick={() => openBoardTask(task)} className="pointer-events-none min-w-0 flex-1 break-words text-left text-sm font-medium text-[#E8FFF0] hover:underline">{task.title}<TaskNumber number={task.number} /></button>{renderTaskOptions(task)}</div>
                         {parent && <p className="mt-1 truncate text-[11px] text-[#7C9B88]" title={parent.title}>↳ {parent.title}</p>}
                         {(visibleCustomFields.length > 0 || attention || run && !run.input && !run.approval) && <div className="mt-2 flex flex-wrap items-start gap-x-3 gap-y-1">{visibleCustomFields.map((field, fieldIndex) => <span key={field.id} className={`min-w-0 max-w-full text-xs text-[#7C9B88] ${fieldIndex > 0 ? "border-l border-[#7C9B88]/35 pl-3" : ""} ${field.multiline ? "whitespace-pre-wrap [overflow-wrap:anywhere]" : "truncate"}`} title={`${field.name}: ${taskCustomFieldLabel(task, field)}`}>{field.name}: <TaskCustomFieldValue task={task} field={field} /></span>)}{attention && <span role="status" className={`task-attention ${run?.input || run?.approval ? "task-attention-waiting" : ""}`}><CircleAlert size={12} />{attention}</span>}{run && !run.input && !run.approval && <LoaderCircle size={13} className="shrink-0 animate-spin" aria-label="Task running" />}</div>}
@@ -7172,7 +7171,7 @@ function App() {
                   const status = run?.input ? "Awaiting input" : run && !task.completed ? "Working…" : boardStatusColumns.find((item) => item.id === taskBoardStatus(task))?.label;
                   const readyToPlan = !task.completed && (task.manualStatus === null || task.manualStatus === "inbox") && !run && !task.planReady;
                   const closingParents = taskLayout.closingParents.get(task.id) ?? [];
-                  return <SortableTask key={task.id} id={task.id} index={index} disabled={!!taskFilter.trim()}>{({ ref, handleRef, isDragging }) => <Fragment><div ref={ref} onClick={(event) => { if (!(event.target as HTMLElement).closest("button, input, textarea")) openBoardTask(task); }} style={{ paddingLeft: `${12 + taskLayout.depths.get(task.id)! * 16}px` }} className={`task-row grid gap-2 py-2 pr-3 ${isDragging ? "task-row-dragging" : ""} ${selectedTaskId === task.id ? "bg-[#183522]" : "hover:bg-[#111A15]"}`}>
+                  return <SortableTask key={task.id} id={task.id} index={index}>{({ ref, handleRef, isDragging }) => <Fragment><div ref={ref} onClick={(event) => { if (!(event.target as HTMLElement).closest("button, input, textarea")) openBoardTask(task); }} style={{ paddingLeft: `${12 + taskLayout.depths.get(task.id)! * 16}px` }} className={`task-row grid gap-2 py-2 pr-3 ${isDragging ? "task-row-dragging" : ""} ${selectedTaskId === task.id ? "bg-[#183522]" : "hover:bg-[#111A15]"}`}>
                   <button ref={handleRef} type="button" className="task-drag-handle mt-[2px] self-start" aria-label={`Drag ${task.title}`}><GripVertical size={16} /></button>
                   <button type="button" role="checkbox" aria-checked={task.completed} onClick={() => setTaskStatus(task.id, task.completed ? taskStatuses.defaultStatus === "done" ? boardStatusColumns.find((status) => status.id !== "done")!.id : taskStatuses.defaultStatus : "done")} style={{ borderColor: task.color === "clear" ? undefined : color.color, borderWidth: task.color === "clear" ? 1 : 2, backgroundColor: task.completed && task.color !== "clear" ? color.color : undefined, color: task.completed && task.color !== "clear" ? "white" : undefined }} className="task-check mt-[3px] grid size-6 shrink-0 self-start place-items-center rounded-full border text-[#39FF88]">{task.completed && <Check size={13} />}</button>
                   <div className="task-row-content min-w-0">

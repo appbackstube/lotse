@@ -269,9 +269,9 @@ export function reparentTask(tasks: RepositoryTask[], taskId: string, parentId: 
   return moveTask(tasks, taskId, parentId, parent ? "inside" : "after");
 }
 
-export function moveTaskToBoardIndex(tasks: RepositoryTask[], taskId: string, column: { status: TaskBoardStatus }, index: number): RepositoryTask[] {
+export function moveTaskToBoardIndex(tasks: RepositoryTask[], taskId: string, column: { status: TaskBoardStatus }, index: number, visibleIds?: ReadonlySet<string>): RepositoryTask[] {
   const movingIds = descendants(tasks, taskId);
-  const remaining = tasks.filter((task) => !movingIds.has(task.id) && taskBoardStatus(task) === column.status);
+  const remaining = tasks.filter((task) => !movingIds.has(task.id) && taskBoardStatus(task) === column.status && (!visibleIds || visibleIds.has(task.id)));
   const target = remaining[index] ?? remaining[remaining.length - 1];
   const position = index >= remaining.length ? "after" : "before";
   return target ? moveTaskWithinStatus(tasks, taskId, target.id, position) : tasks;

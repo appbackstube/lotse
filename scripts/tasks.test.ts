@@ -281,6 +281,12 @@ assert.deepEqual(moveTaskWithinStatus([task, child, sibling], "task-1", "sibling
 assert.deepEqual(moveTaskWithinStatus([task, child, sibling], "child", "sibling", "after"), [task, child, sibling]);
 const boardOrdered = moveTaskToBoardIndex([task, sibling, { ...task, id: "third" }], "task-1", { status: "clear" }, 1);
 assert.deepEqual(boardOrdered.map((item) => item.id), ["sibling", "task-1", "third"]);
+const hiddenBefore = { ...task, id: "hidden-before" };
+const hiddenAfter = { ...task, id: "hidden-after" };
+const filteredOrder = [task, child, hiddenBefore, sibling, hiddenAfter];
+const visibleCards = new Set([task.id, sibling.id]);
+assert.deepEqual(moveTaskToBoardIndex(filteredOrder, task.id, { status: "clear" }, 1, visibleCards).map((item) => item.id), [hiddenBefore.id, sibling.id, task.id, child.id, hiddenAfter.id]);
+assert.equal(moveTaskToBoardIndex(filteredOrder, task.id, { status: "clear" }, 0, new Set([task.id])), filteredOrder);
 saveTasks("/kanban-order", boardOrdered);
 assert.deepEqual(loadTasks("/kanban-order").map((item) => item.id), ["sibling", "task-1", "third"]);
 assert.deepEqual(moveTaskToBoardIndex([task, child, sibling], "task-1", { status: "clear" }, 1).map((item) => item.id), ["sibling", "task-1", "child"]);
