@@ -295,6 +295,11 @@ struct Runtime {
     state: &'static str,
     generation: u64,
 }
+impl Runtime {
+    fn take_user_inputs(&mut self, turn_request_id: &str) -> Vec<(u64, PendingUserInput)> {
+        self.user_inputs.extract_if(|_, pending| pending.turn_request_id == turn_request_id).collect()
+    }
+}
 #[derive(Clone)]
 struct PendingMcpLogin {
     name: String,
@@ -324,7 +329,7 @@ struct PendingApproval {
     turn_request_id: String,
 }
 struct PendingUserInput {
-    turn_id: String,
+    turn_request_id: String,
     question_ids: Vec<String>,
     generation: u64,
     events: Channel<AgentTurnEvent>,
@@ -390,6 +395,22 @@ struct ActiveTurn {
     cancel_requested: bool,
     goal_enabled: bool,
     goal_initializing: bool,
+    watchdog: Option<mpsc::Sender<()>>,
+}
+impl ActiveTurn {
+    fn route_event(&mut self, method: &str, source_turn: Option<&str>) -> bool {
+        if let Some(turn_id) = source_turn {
+            if method == "turn/started" && (self.turn_id.is_none() || self.goal_enabled || self.retry_pending) {
+                if self.turn_id.as_deref() != Some(turn_id) {
+                    self.watchdog.take();
+                    self.turn_id = Some(turn_id.into());
+                }
+            }
+            self.turn_id.as_deref() == Some(turn_id)
+        } else {
+            method != "turn/completed" && self.turn_id.is_some()
+        }
+    }
 }
 #[derive(Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -1320,7 +1341,7 @@ impl AgentRuntime {
         Ok(settings)
     }
     pub fn shutdown(&self) -> Result<(), String> {
-        let (stdin, mut child, reader) = {
+        let (stdin, child, reader) = {
             let mut runtime = self.0.lock().map_err(|_| "Cannot stop App Server")?;
             runtime.state = "stopping";
             (
@@ -1330,10 +1351,7 @@ impl AgentRuntime {
             )
         };
         drop(stdin);
-        if let Some(child) = child.as_mut() {
-            let _ = child.kill();
-            let _ = child.wait();
-        }
+        stop_and_reap(child);
         if let Some(reader) = reader {
             let _ = reader.join();
         }
@@ -1384,9 +1402,16 @@ impl AgentRuntime {
         let developer_instructions = developer_instructions(&user_rules, &agent_prompt);
         let provider = self.active_provider(app, Some(repository))?;
         let input = chat_input(input, images);
-        self.ensure_started(app)?;
+        let startup = self.2.lock().map_err(|_| "Cannot start App Server")?;
+        self.ensure_started_locked(app)?;
+        let generation = {
+            let runtime = self.0.lock().map_err(|_| "Cannot track App Server turn")?;
+            if let Some(id) = prior_thread.as_deref().filter(|id| !id.is_empty()) {
+                ensure_thread_idle(&runtime.active, id)?;
+            }
+            runtime.generation
+        };
         if let Some(id) = prior_thread.as_deref().filter(|id| !id.is_empty()) {
-            ensure_thread_idle(&self.0.lock().map_err(|_| "Cannot track App Server turn")?.active, id)?;
             // Resuming a persisted active goal must not launch work before this request is tracked.
             if let Ok(existing) = self.request("thread/goal/get", json!({"threadId":id}), Duration::from_secs(20)) {
                 if existing.pointer("/goal/status").and_then(Value::as_str) == Some("active") {
@@ -1404,19 +1429,12 @@ impl AgentRuntime {
             },
             None => self.start_thread(&options)?,
         };
-        if goal.enabled || resuming {
-            let existing = self.request("thread/goal/get", json!({"threadId":thread_id}), Duration::from_secs(20));
-            // Normal chats also work when the server's optional Goals feature is disabled.
-            let existing = if goal.enabled { existing? } else { existing.unwrap_or(Value::Null) };
-            if goal.enabled {
-                self.setup_goal(&thread_id, &goal, &goal_objective, &existing["goal"])?;
-            } else if !existing["goal"].is_null() {
-                self.request("thread/goal/clear", json!({"threadId":thread_id,"origin":"user"}), Duration::from_secs(20))?;
-            }
-        }
         let request_id = nonce();
         {
             let mut r = self.0.lock().map_err(|_| "Cannot track App Server turn")?;
+            if r.generation != generation || r.stdin.is_none() {
+                return Err("Bundled Codex App Server stopped.".into());
+            }
             ensure_thread_idle(&r.active, &thread_id)?;
             r.active.insert(
                 request_id.clone(),
@@ -1438,13 +1456,17 @@ impl AgentRuntime {
                     cancel_requested: false,
                     goal_enabled: goal.enabled,
                     goal_initializing: goal.enabled,
+                    watchdog: None,
                 },
             );
         }
+        self.prepare_chat_goal(&request_id, &thread_id, &goal, &goal_objective, resuming)?;
+        drop(startup);
         let response = match self.request_with_status(
             "turn/start",
             turn_config(&thread_id, input, &request_id, &model, &effort, mode, approval_mode),
             Duration::from_secs(30),
+            Some(generation),
         ) {
             Ok(v) => v,
             Err(e) => {
@@ -1488,6 +1510,7 @@ impl AgentRuntime {
         let mut runtime = self.0.lock().map_err(|_| "Cannot access App Server turn")?;
         if let Some(turn) = runtime.active.get_mut(request_id) {
             turn.cancel_requested = true;
+            turn.watchdog.take();
         }
         let goal_thread = runtime.active.get(request_id).filter(|turn| turn.goal_enabled).map(|turn| turn.thread_id.clone());
         drop(runtime);
@@ -1507,9 +1530,12 @@ impl AgentRuntime {
         Ok(true)
     }
     fn start_watchdog(&self, app: AppHandle, request_id: String, turn_id: String) {
+        let Some(stopped) = self.arm_watchdog(&request_id, &turn_id) else { return; };
         let runtime = self.clone();
         thread::spawn(move || {
-            thread::sleep(Duration::from_secs(30));
+            if !matches!(stopped.recv_timeout(Duration::from_secs(30)), Err(mpsc::RecvTimeoutError::Timeout)) {
+                return;
+            }
             let action = runtime.0.lock().ok().and_then(|mut state| {
                 let turn = state.active.get_mut(&request_id)?;
                 if turn.turn_id.as_deref() != Some(&turn_id) {
@@ -1574,6 +1600,17 @@ impl AgentRuntime {
                 );
             }
         });
+    }
+    fn arm_watchdog(&self, request_id: &str, turn_id: &str) -> Option<mpsc::Receiver<()>> {
+        let mut state = self.0.lock().ok()?;
+        let turn = state.active.get_mut(request_id)?;
+        if turn.turn_id.as_deref() != Some(turn_id) {
+            return None;
+        }
+        watchdog_action(turn.attempt, turn.meaningful_activity, turn.retry_pending, turn.cancel_requested)?;
+        let (sender, receiver) = mpsc::channel();
+        turn.watchdog = Some(sender);
+        Some(receiver)
     }
     fn fail_request(&self, request_id: &str, message: &str) {
         let active = self.clear_request(request_id);
@@ -1653,7 +1690,14 @@ impl AgentRuntime {
         });
     }
     pub fn cancel_turn(&self, thread_id: &str, turn_id: &str) -> Result<(), String> {
-        let request_id = self.0.lock().ok().and_then(|state| state.active.values().find(|turn| turn.thread_id == thread_id).map(|turn| turn.request_id.clone()));
+        let request_id = {
+            let state = self.0.lock().map_err(|_| "Cannot access App Server turn")?;
+            match state.active.values().find(|turn| turn.thread_id == thread_id) {
+                Some(turn) if turn.turn_id.as_deref() == Some(turn_id) => Some(turn.request_id.clone()),
+                Some(_) => return Err("The agent turn is no longer active".into()),
+                None => None,
+            }
+        };
         if let Some(request_id) = request_id { self.cancel(&request_id)?; return Ok(()); }
         self.request(
             "turn/interrupt",
@@ -1717,7 +1761,13 @@ impl AgentRuntime {
             pending.generation,
             json!({"jsonrpc":"2.0","id":request_id,"result":user_input_response(answers.clone())}),
         ) {
-            self.0.lock().map_err(|_| "Cannot restore user input request")?.user_inputs.insert(request_id, pending);
+            let mut runtime = self.0.lock().map_err(|_| "Cannot restore user input request")?;
+            if runtime.generation == pending.generation && runtime.active.contains_key(&pending.turn_request_id) {
+                runtime.user_inputs.insert(request_id, pending);
+            } else {
+                drop(runtime);
+                resolve_user_inputs([(request_id, pending)]);
+            }
             return Err(error);
         }
         let _ = pending.events.send(AgentTurnEvent::UserInputResolved(AgentUserInputResolved { request_id }));
@@ -1728,6 +1778,11 @@ impl AgentRuntime {
             .lock()
             .map(|runtime| !runtime.active.is_empty())
             .unwrap_or(true)
+    }
+    pub(crate) fn performance_state(&self) -> Option<(Option<(u32, u64)>, usize)> {
+        let runtime = self.0.try_lock().ok()?;
+        let server = runtime.child.as_ref().map(|child| (child.id(), runtime.generation));
+        Some((server, runtime.active.len()))
     }
     pub fn has_active_root(&self, root: &Path) -> bool {
         self.0.lock().map(|runtime| runtime.active.values().any(|turn| turn.root == root)).unwrap_or(true)
@@ -1767,9 +1822,15 @@ impl AgentRuntime {
             .ok_or("App Server did not return a thread ID".into())
     }
     fn clear_request(&self, request_id: &str) -> Option<ActiveTurn> {
+        self.clear_request_if(request_id, |_| true)
+    }
+    fn clear_request_if(&self, request_id: &str, matches: impl FnOnce(&ActiveTurn) -> bool) -> Option<ActiveTurn> {
         let mut r = self.0.lock().ok()?;
-        let active = r.active.remove(request_id)?;
+        if !matches(r.active.get(request_id)?) { return None; }
+        let mut active = r.active.remove(request_id)?;
+        active.watchdog.take();
         r.approvals.retain(|_, approval| approval.turn_request_id != request_id);
+        let user_inputs = r.take_user_inputs(request_id);
         if !r.active.values().any(|turn| turn.thread_id == active.thread_id) {
             let id = r.next_id;
             r.next_id += 1;
@@ -1781,6 +1842,8 @@ impl AgentRuntime {
                 }
             }
         }
+        drop(r);
+        resolve_user_inputs(user_inputs);
         Some(active)
     }
 
@@ -1798,6 +1861,7 @@ impl AgentRuntime {
         {
             return Ok(());
         }
+        self.shutdown()?;
         let home = agent_home(app)?;
         fs::create_dir_all(&home).map_err(|e| format!("Cannot create app agent data: {e}"))?;
         let (servers, oauth_env) = resolve_mcp_secrets(read_mcp_servers(&home)?, |key| load_provider_secret(app, key));
@@ -1850,12 +1914,15 @@ impl AgentRuntime {
         Ok(())
     }
     fn request(&self, method: &str, params: Value, timeout: Duration) -> Result<Value, String> {
-        self.request_with_status(method, params, timeout).map_err(AppServerRequestError::into_message)
+        self.request_with_status(method, params, timeout, None).map_err(AppServerRequestError::into_message)
     }
-    fn request_with_status(&self, method: &str, params: Value, timeout: Duration) -> Result<Value, AppServerRequestError> {
+    fn request_with_status(&self, method: &str, params: Value, timeout: Duration, generation: Option<u64>) -> Result<Value, AppServerRequestError> {
         let (sender, receiver) = mpsc::channel();
         let (id, write_result) = {
             let mut r = self.0.lock().map_err(|_| AppServerRequestError::Transport("Cannot access App Server".into()))?;
+            if generation.is_some_and(|generation| generation != r.generation) {
+                return Err(AppServerRequestError::Transport("Bundled Codex App Server stopped.".into()));
+            }
             let id = r.next_id;
             r.next_id += 1;
             r.pending.insert(id, sender);
@@ -1977,44 +2044,46 @@ impl AgentRuntime {
             }
             self.handle_event(&app, method, params);
         }
-        let (active, user_inputs, approvals, intentional_shutdown) =
+        if let Some(pending) = self.handle_disconnect(generation) {
+            let _ = app.emit("mcp-oauth-completed", json!({
+                "name":pending.name, "loginId":pending.login_id, "success":false,
+                "error":"The Agent runtime stopped. Start sign-in again.",
+            }));
+        }
+    }
+    fn handle_disconnect(&self, generation: u64) -> Option<PendingMcpLogin> {
+        let (active, user_inputs, approvals, child, pending_mcp_login, intentional_shutdown) =
             if let Ok(mut r) = self.0.lock() {
                 if r.generation != generation {
-                    return;
+                    return None;
                 }
                 let intentional_shutdown = r.state == "stopping";
                 r.stdin = None;
                 r.mcp_oauth_bindings.clear();
-                r.child = None;
+                let child = r.child.take();
                 r.state = "failed";
-                if let Some(pending) = r.pending_mcp_login.take() {
-                    let _ = app.emit("mcp-oauth-completed", json!({
-                        "name":pending.name, "loginId":pending.login_id, "success":false,
-                        "error":"The Agent runtime stopped. Start sign-in again.",
-                    }));
-                }
                 for (_, tx) in r.pending.drain() {
                     let _ = tx.send(Err(AppServerRequestError::Transport("Bundled Codex App Server stopped.".into())));
                 }
                 let user_inputs = r.user_inputs.drain().collect::<Vec<_>>();
                 let approvals = r.approvals.drain().collect::<Vec<_>>();
+                let active = r.active.drain().map(|(_, mut turn)| {
+                    turn.watchdog.take();
+                    turn
+                }).collect::<Vec<_>>();
                 (
-                    r.active.drain().map(|(_, a)| a).collect::<Vec<_>>(),
+                    active,
                     user_inputs,
                     approvals,
+                    child,
+                    r.pending_mcp_login.take(),
                     intentional_shutdown,
                 )
             } else {
-                (Vec::new(), Vec::new(), Vec::new(), false)
+                return None;
             };
-        for (request_id, pending) in user_inputs {
-            let _ =
-                pending
-                    .events
-                    .send(AgentTurnEvent::UserInputResolved(AgentUserInputResolved {
-                        request_id,
-                    }));
-        }
+        stop_and_reap(child);
+        resolve_user_inputs(user_inputs);
         for (request_id, pending) in approvals {
             let _ = pending
                 .events
@@ -2042,6 +2111,7 @@ impl AgentRuntime {
                 }));
             }
         }
+        pending_mcp_login
     }
     fn request_approval(
         &self,
@@ -2079,7 +2149,8 @@ impl AgentRuntime {
             return;
         };
         let (sender, receiver) = mpsc::channel();
-        if let Ok(mut runtime) = self.0.lock() {
+        let inserted = self.0.lock().ok().is_some_and(|mut runtime| {
+            if runtime.generation != generation || !runtime.active.contains_key(&turn_request_id) { return false; }
             runtime.approvals.insert(
                 approval_request_id,
                 PendingApproval {
@@ -2089,7 +2160,10 @@ impl AgentRuntime {
                     turn_request_id,
                 },
             );
-        } else {
+            true
+        });
+        if !inserted {
+            let _ = self.write_for_generation(generation, json!({"jsonrpc":"2.0","id":id,"result":approval_result(method, false, None)}));
             return;
         }
         let command = params
@@ -2122,7 +2196,6 @@ impl AgentRuntime {
             .is_err()
         {
             let _ = self.approve(approval_request_id, false);
-            return;
         }
         let runtime = self.clone();
         let permissions = method.contains("permissions/").then(|| {
@@ -2137,10 +2210,8 @@ impl AgentRuntime {
                 .recv_timeout(Duration::from_secs(120))
                 .unwrap_or(false);
             let current = runtime.0.lock().ok().is_some_and(|mut state| {
-                state
-                    .approvals
-                    .remove(&approval_request_id)
-                    .is_some_and(|pending| pending.generation == generation)
+                state.approvals.get(&approval_request_id).is_some_and(|pending| pending.generation == generation)
+                    && state.approvals.remove(&approval_request_id).is_some()
             });
             let _ = events.send(AgentTurnEvent::ApprovalResolved(AgentApprovalResolved {
                 request_id: approval_request_id,
@@ -2170,7 +2241,7 @@ impl AgentRuntime {
         };
         let inserted = self.0.lock().ok().is_some_and(|mut runtime| {
             if runtime.generation != generation || !runtime.active.contains_key(&request) { return false; }
-            runtime.user_inputs.insert(request_id, PendingUserInput { turn_id: turn_id.clone(), question_ids: questions.iter().map(|q| q.id.clone()).collect(), generation, events: events.clone() });
+            runtime.user_inputs.insert(request_id, PendingUserInput { turn_request_id: request, question_ids: questions.iter().map(|q| q.id.clone()).collect(), generation, events: events.clone() });
             true
         });
         if !inserted { return; }
@@ -2226,13 +2297,10 @@ impl AgentRuntime {
         let active = self.0.lock().ok().and_then(|mut r| {
             let request_id = matching_request_id(&r.active, source_thread, source_turn)?;
             let a = r.active.get_mut(&request_id)?;
-            if let Some(id) = source_turn {
-                if method == "turn/started" && a.goal_enabled {
-                    a.turn_id = Some(id.into());
-                } else { a.turn_id.get_or_insert_with(|| id.into()); }
-            }
+            if !a.route_event(method, source_turn) { return None; }
             if meaningful {
                 a.meaningful_activity = true;
+                a.watchdog.take();
             }
             a.turn_id.as_ref().map(|id| {
                 (
@@ -2260,9 +2328,6 @@ impl AgentRuntime {
         else {
             return;
         };
-        if goal_enabled && method == "turn/completed" && source_turn.is_some_and(|id| id != turn_id) {
-            return;
-        }
         let status = p
             .pointer("/turn/status")
             .and_then(Value::as_str)
@@ -2305,13 +2370,14 @@ impl AgentRuntime {
             && is_recoverable_interruption(status)
         {
             self.clear_approvals_for_turn(&request_id);
+            self.resolve_turn_user_inputs(&request_id);
             self.retry_after_interrupt(app.clone(), request_id);
             return;
         }
         if method == "turn/completed" {
             self.clear_approvals_for_turn(&request_id);
             if goal_enabled && matches!(status, "completed" | "interrupted" | "cancelled") && !cancel_requested {
-                self.resolve_turn_user_inputs(app, &turn_id);
+                self.resolve_turn_user_inputs(&request_id);
                 self.finish_goal_turn(request_id, thread_id, turn_id, events);
                 return;
             }
@@ -2517,10 +2583,27 @@ impl AgentRuntime {
         if method == "turn/completed"
             || (method == "error" && !p.get("willRetry").and_then(Value::as_bool).unwrap_or(false))
         {
-            self.resolve_turn_user_inputs(app, &event.turn_id);
-            let _ = self.clear_request(&event.request_id);
+            if self.clear_request_if(&event.request_id, |turn| turn.turn_id.as_deref() == Some(&event.turn_id)).is_none() {
+                return;
+            }
         }
         let _ = events.send(AgentTurnEvent::Chat(event));
+    }
+
+    fn prepare_chat_goal(&self, request_id: &str, thread_id: &str, goal: &ChatGoalSettings, objective: &str, resuming: bool) -> Result<(), String> {
+        let result = (|| {
+            if !goal.enabled && !resuming { return Ok(()); }
+            let existing = self.request("thread/goal/get", json!({"threadId":thread_id}), Duration::from_secs(20));
+            let existing = if goal.enabled { existing? } else { existing.unwrap_or(Value::Null) };
+            if goal.enabled {
+                self.setup_goal(thread_id, goal, objective, &existing["goal"])?;
+            } else if !existing["goal"].is_null() {
+                self.request("thread/goal/clear", json!({"threadId":thread_id,"origin":"user"}), Duration::from_secs(20))?;
+            }
+            Ok(())
+        })();
+        if result.is_err() { self.clear_request(request_id); }
+        result
     }
 
     fn setup_goal(&self, thread_id: &str, settings: &ChatGoalSettings, objective: &str, existing: &Value) -> Result<(), String> {
@@ -2550,45 +2633,34 @@ impl AgentRuntime {
                 Ok(value) => value,
                 Err(error) => { runtime.fail_request(&request_id, &error); return; }
             };
-            let finished = runtime.0.lock().ok().and_then(|state| {
-                let turn = state.active.get(&request_id)?;
-                if turn.turn_id.as_deref() != Some(&turn_id) { return None; }
-                if goal.pointer("/goal/status").and_then(Value::as_str) == Some("active") && !turn.cancel_requested { return None; }
-                Some(turn.cancel_requested)
+            let goal_active = goal.pointer("/goal/status").and_then(Value::as_str) == Some("active");
+            let finished = runtime.clear_request_if(&request_id, |turn| {
+                turn.turn_id.as_deref() == Some(&turn_id) && (!goal_active || turn.cancel_requested)
             });
-            if let Some(cancelled) = finished {
-                let _ = runtime.clear_request(&request_id);
+            if let Some(turn) = finished {
                 let _ = events.send(AgentTurnEvent::Chat(ChatEvent {
-                    request_id, thread_id, turn_id, kind: if cancelled { "cancelled" } else { "completed" },
+                    request_id, thread_id, turn_id, kind: if turn.cancel_requested { "cancelled" } else { "completed" },
                     message: None, delta: None, final_text: None, label: None, changes: None, explanation: None, plan: None,
                 }));
             }
         });
     }
-    fn resolve_turn_user_inputs(&self, _app: &AppHandle, turn_id: &str) {
-        let pending = self
-            .0
-            .lock()
-            .ok()
-            .map(|mut runtime| {
-                let ids = runtime
-                    .user_inputs
-                    .iter()
-                    .filter_map(|(id, pending)| (pending.turn_id == turn_id).then_some(*id))
-                    .collect::<Vec<_>>();
-                ids.into_iter()
-                    .filter_map(|id| runtime.user_inputs.remove(&id).map(|pending| (id, pending)))
-                    .collect::<Vec<_>>()
-            })
-            .unwrap_or_default();
-        for (request_id, pending) in pending {
-            let _ =
-                pending
-                    .events
-                    .send(AgentTurnEvent::UserInputResolved(AgentUserInputResolved {
-                        request_id,
-                    }));
-        }
+    fn resolve_turn_user_inputs(&self, request_id: &str) {
+        let pending = self.0.lock().map(|mut runtime| runtime.take_user_inputs(request_id)).unwrap_or_default();
+        resolve_user_inputs(pending);
+    }
+}
+
+fn stop_and_reap(child: Option<Child>) {
+    if let Some(mut child) = child {
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+}
+
+fn resolve_user_inputs(pending: impl IntoIterator<Item = (u64, PendingUserInput)>) {
+    for (request_id, pending) in pending {
+        let _ = pending.events.send(AgentTurnEvent::UserInputResolved(AgentUserInputResolved { request_id }));
     }
 }
 
@@ -2682,7 +2754,7 @@ for line in sys.stdin:
             window_label: "main".into(), root: PathBuf::from("/tmp/goal"), events: events.clone(),
             input: Vec::new(), model: String::new(), effort: String::new(), mode: ChatMode::Default,
             approval_mode: ApprovalMode::User, attempt: 0, meaningful_activity: true, retry_pending: false,
-            cancel_requested: false, goal_enabled: true, goal_initializing: false,
+            cancel_requested: false, goal_enabled: true, goal_initializing: false, watchdog: None,
         };
         let mut server = Command::new("python3").args(["-u", "-c", "import json,sys\ncount=0\nfor line in sys.stdin:\n r=json.loads(line); count+=1\n print(json.dumps({'id':r['id'],'method':r['method'],'params':r['params'],'result':{'goal':{'status':'active' if count==1 else 'complete'}}}),flush=True)"])
             .stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
@@ -3821,6 +3893,7 @@ mod tests {
                 cancel_requested: false,
                 goal_enabled: false,
                 goal_initializing: false,
+                watchdog: None,
             },
         );
         active.insert(
@@ -3843,6 +3916,7 @@ mod tests {
                 cancel_requested: false,
                 goal_enabled: false,
                 goal_initializing: false,
+                watchdog: None,
             },
         );
         assert_eq!(
@@ -3892,6 +3966,158 @@ mod tests {
             json!({"jsonrpc":"2.0","id":2,"method":"thread/unsubscribe","params":{"threadId":"thread-other"}}),
         ]);
     }
+
+    fn track_turn(runtime: &AgentRuntime, request_id: &str, thread_id: &str, turn_id: Option<&str>) {
+        runtime.0.lock().unwrap().active.insert(request_id.into(), ActiveTurn {
+            request_id: request_id.into(), thread_id: thread_id.into(), turn_id: turn_id.map(str::to_owned),
+            window_label: "main".into(), root: PathBuf::from("/tmp").join(thread_id),
+            events: Channel::new(|_| Ok(())), input: Vec::new(), model: String::new(), effort: String::new(),
+            mode: ChatMode::Default, approval_mode: ApprovalMode::User, attempt: 0, meaningful_activity: false,
+            retry_pending: false, cancel_requested: false, goal_enabled: false, goal_initializing: false, watchdog: None,
+        });
+    }
+
+    fn attach_cleanup_test_server(runtime: &AgentRuntime, mut command: Command) -> (u64, u32, mpsc::Receiver<Value>) {
+        let mut child = command.stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+        let pid = child.id();
+        let stdout = child.stdout.take().unwrap();
+        let mut state = runtime.0.lock().unwrap();
+        state.generation += 1;
+        let generation = state.generation;
+        state.stdin = child.stdin.take();
+        state.child = Some(child);
+        state.state = "ready";
+        let runtime = runtime.clone();
+        let (sender, receiver) = mpsc::channel();
+        state.reader = Some(thread::spawn(move || {
+            for line in BufReader::new(stdout).lines().map_while(Result::ok) {
+                let request: Value = serde_json::from_str(&line).unwrap();
+                let mut state = runtime.0.lock().unwrap();
+                if let Some(reply) = state.pending.remove(&request["id"].as_u64().unwrap()) {
+                    if request["method"] == "thread/goal/set" {
+                        let _ = reply.send(Err(AppServerRequestError::Response { code: Some(-32602), message: "Goal setup failed".into() }));
+                    } else if request["method"] != "test/timeout" {
+                        let _ = reply.send(Ok(json!({})));
+                    } else {
+                        state.pending.insert(request["id"].as_u64().unwrap(), reply);
+                    }
+                }
+                let _ = sender.send(request);
+            }
+            runtime.handle_disconnect(generation);
+        }));
+        (generation, pid, receiver)
+    }
+
+    fn assert_process_reaped(pid: u32) {
+        let result = Command::new("/bin/ps").args(["-p", &pid.to_string(), "-o", "pid="]).output().unwrap();
+        assert_eq!(result.status.code(), Some(1), "Process {pid} is still running or is a zombie");
+        assert!(result.stdout.is_empty());
+    }
+
+    #[test]
+    fn resumed_thread_history_cannot_bind_or_complete_a_new_turn() {
+        let runtime = AgentRuntime::new("test".into());
+        track_turn(&runtime, "run", "thread", None);
+        {
+            let mut state = runtime.0.lock().unwrap();
+            let run = state.active.get_mut("run").unwrap();
+            assert!(!run.route_event("thread/tokenUsage/updated", Some("previous")));
+            assert!(!run.route_event("turn/completed", Some("previous")));
+            assert!(run.route_event("turn/started", Some("current")));
+            assert!(!run.route_event("turn/completed", Some("previous")));
+            assert!(run.route_event("turn/completed", Some("current")));
+        }
+        assert!(runtime.clear_request_if("run", |turn| turn.turn_id.as_deref() == Some("current")).is_some());
+    }
+
+    #[test]
+    fn goal_setup_failure_releases_only_the_starting_thread() {
+        let runtime = AgentRuntime::new("test".into());
+        let (_, pid, requests) = attach_cleanup_test_server(&runtime, Command::new("/bin/cat"));
+        track_turn(&runtime, "other", "thread-other", Some("other-turn"));
+        for resuming in [false, true] {
+            track_turn(&runtime, "starting", "thread-goal", None);
+            let goal = ChatGoalSettings { enabled: true, token_budget: None };
+            assert_eq!(runtime.prepare_chat_goal("starting", "thread-goal", &goal, "Test goal", resuming).unwrap_err(), "Goal setup failed");
+            assert!(!runtime.0.lock().unwrap().active.contains_key("starting"));
+            assert!(runtime.0.lock().unwrap().active.contains_key("other"));
+            for method in ["thread/goal/get", "thread/goal/set", "thread/unsubscribe"] {
+                let request = requests.recv_timeout(Duration::from_secs(2)).unwrap();
+                assert_eq!(request["method"], method);
+                assert_eq!(request["params"]["threadId"], "thread-goal");
+            }
+        }
+        runtime.shutdown().unwrap();
+        assert_process_reaped(pid);
+    }
+
+    #[test]
+    fn disconnected_server_is_reaped_without_touching_a_replacement() {
+        let runtime = AgentRuntime::new("test".into());
+        let mut command = Command::new("/bin/sh");
+        command.args(["-c", "read -r request; exec 1>&-; exec /bin/sleep 5"]);
+        let (generation, pid, _) = attach_cleanup_test_server(&runtime, command);
+        track_turn(&runtime, "interrupted", "thread-first", Some("first-turn"));
+        let watchdog = runtime.arm_watchdog("interrupted", "first-turn").unwrap();
+        let result = runtime.request("test/disconnect", json!({}), Duration::from_secs(2));
+        assert_eq!(result.unwrap_err(), "Bundled Codex App Server stopped.");
+        let reader = runtime.0.lock().unwrap().reader.take().unwrap();
+        reader.join().unwrap();
+        assert_process_reaped(pid);
+        assert_eq!(watchdog.try_recv(), Err(mpsc::TryRecvError::Disconnected));
+        let (_, replacement, _) = attach_cleanup_test_server(&runtime, Command::new("/bin/cat"));
+        runtime.handle_disconnect(generation);
+        assert_eq!(runtime.request("test/alive", json!({}), Duration::from_secs(2)), Ok(json!({})));
+        runtime.shutdown().unwrap();
+        assert_process_reaped(replacement);
+    }
+
+    #[test]
+    fn repeated_turn_cleanup_preserves_other_turns_and_reuses_the_server() {
+        let runtime = AgentRuntime::new("test".into());
+        let (_, pid, requests) = attach_cleanup_test_server(&runtime, Command::new("/bin/cat"));
+        for (index, thread_id) in ["thread-a", "thread-a", "thread-b", "thread-a"].into_iter().enumerate() {
+            let request_id = format!("request-{index}");
+            track_turn(&runtime, &request_id, thread_id, Some("current-turn"));
+            let watchdog = runtime.arm_watchdog(&request_id, "current-turn").unwrap();
+            assert!(runtime.clear_request_if(&request_id, |turn| turn.turn_id.as_deref() == Some("old-turn")).is_none());
+            track_turn(&runtime, "parallel", "thread-parallel", Some("parallel-turn"));
+            let parallel_watchdog = runtime.arm_watchdog("parallel", "parallel-turn").unwrap();
+            for (id, owner) in [(7, request_id.as_str()), (8, "parallel")] {
+                let mut state = runtime.0.lock().unwrap();
+                let generation = state.generation;
+                let events = state.active[owner].events.clone();
+                let (sender, _) = mpsc::channel();
+                state.approvals.insert(id, PendingApproval { sender, generation, events: events.clone(), turn_request_id: owner.into() });
+                state.user_inputs.insert(id, PendingUserInput { turn_request_id: owner.into(), question_ids: vec!["question".into()], generation, events });
+            }
+            assert!(runtime.cancel(&request_id).unwrap());
+            assert_eq!(watchdog.try_recv(), Err(mpsc::TryRecvError::Disconnected));
+            assert_eq!(requests.recv_timeout(Duration::from_secs(2)).unwrap()["method"], "turn/interrupt");
+            assert!(runtime.clear_request(&request_id).is_some());
+            assert!(runtime.clear_request(&request_id).is_none());
+            assert_eq!(requests.recv_timeout(Duration::from_secs(2)).unwrap()["params"]["threadId"], thread_id);
+            assert_eq!(parallel_watchdog.try_recv(), Err(mpsc::TryRecvError::Empty));
+            {
+                let state = runtime.0.lock().unwrap();
+                assert_eq!(state.active.len(), 1);
+                assert!(state.approvals.contains_key(&8));
+                assert!(state.user_inputs.contains_key(&8));
+            }
+            assert!(runtime.clear_request("parallel").is_some());
+            assert_eq!(parallel_watchdog.try_recv(), Err(mpsc::TryRecvError::Disconnected));
+            assert_eq!(requests.recv_timeout(Duration::from_secs(2)).unwrap()["params"]["threadId"], "thread-parallel");
+            let state = runtime.0.lock().unwrap();
+            assert!(state.active.is_empty() && state.pending.is_empty() && state.approvals.is_empty() && state.user_inputs.is_empty());
+            assert_eq!(state.child.as_ref().unwrap().id(), pid);
+        }
+        assert!(runtime.request("test/timeout", json!({}), Duration::from_millis(100)).unwrap_err().contains("timed out"));
+        assert!(runtime.0.lock().unwrap().pending.is_empty());
+        runtime.shutdown().unwrap();
+        assert_process_reaped(pid);
+    }
+
     #[test]
     fn sends_local_images_with_text() {
         let input = chat_input("look".into(), vec![PathBuf::from("/tmp/a.png")]);

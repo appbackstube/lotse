@@ -40,6 +40,8 @@ import { getPipeline, pipelineMetadata, pipelineToolKeys } from "./pipelineContr
 import { loadPipelineRuns, newPipelineRun, observePipelineRun, removePipelineRuns, savePipelineRun, updatePipelineMessage } from "./pipelineRuns";
 import { handoffDispatchError, handoffQueueItem, loadPipelines, pipelineChatConfig, pipelineError, pipelineQueue, pipelinesStorageKey, pipelineTurn, taskHistoryWithPrompt, type Pipeline } from "./pipelines";
 import { SettingsLayout, type SettingsPage } from "./components/SettingsLayout";
+import { PerformanceDiagnostics } from "./components/PerformanceDiagnostics";
+import { measureCodexResponse, measureUiFrame } from "./performance";
 import { TaskBrowser, hideTaskBrowsers } from "./components/TaskBrowser";
 import { TaskDrawingPanel, TaskSandboxPanel } from "./components/TaskVisualPanel";
 import { Channel, convertFileSrc, invoke } from "@tauri-apps/api/core";
@@ -4534,7 +4536,7 @@ function App() {
     await syncMcpContextRef.current();
     if (request.prepareStart) await request.prepareStart();
     if (request.beforeStart && !request.beforeStart()) throw new Error("The request was not started because the conversation or workspace changed.");
-    const accepted = await invoke<AiChatAccepted>("ai_chat_send", { input: { baseOid: comparison!.baseOid, mode: comparison!.mode, baseRef: comparison!.baseRef, compareRef: comparison!.compareRef, snapshotId: comparison!.snapshotId, agentThreadId: request.threadId, model: request.model, effort: request.effort, collaborationMode: request.mode, goal: request.mode === "default" ? request.goalSettings ?? defaultChatGoal : defaultChatGoal, prompt: request.prompt, userRules, agentPrompt: request.chatAgent?.prompt ?? "", chatContext: request.context, comments: review!.comments, allowLongPrompt: request.allowLongPrompt, taskId: request.taskId, taskLocation: request.taskLocation, taskTitle: request.taskTitle, taskDescription: request.taskDescription, approvalMode: approvalForAgent(request.chatAgent, approvalReviewerOverrides[request.taskId ?? "review"], approvalReviewerDefault, request.pipeline), telegramConnectionId: request.telegramConnectionId }, events: new Channel<AgentTurnEvent>(onEvent) }).catch((reason: unknown) => {
+    const accepted = await invoke<AiChatAccepted>("ai_chat_send", { input: { baseOid: comparison!.baseOid, mode: comparison!.mode, baseRef: comparison!.baseRef, compareRef: comparison!.compareRef, snapshotId: comparison!.snapshotId, agentThreadId: request.threadId, model: request.model, effort: request.effort, collaborationMode: request.mode, goal: request.mode === "default" ? request.goalSettings ?? defaultChatGoal : defaultChatGoal, prompt: request.prompt, userRules, agentPrompt: request.chatAgent?.prompt ?? "", chatContext: request.context, comments: review!.comments, allowLongPrompt: request.allowLongPrompt, taskId: request.taskId, taskLocation: request.taskLocation, taskTitle: request.taskTitle, taskDescription: request.taskDescription, approvalMode: approvalForAgent(request.chatAgent, approvalReviewerOverrides[request.taskId ?? "review"], approvalReviewerDefault, request.pipeline), telegramConnectionId: request.telegramConnectionId }, events: new Channel<AgentTurnEvent>(measureCodexResponse(onEvent)) }).catch((reason: unknown) => {
       if (typeof reason === "object" && reason !== null && "message" in reason && typeof reason.message === "string" && "kind" in reason) {
         if (reason.kind === "notStarted") throw new ChatNotStartedError(reason.message);
         if (reason.kind === "startUncertain") throw new Error(reason.message);
@@ -4749,11 +4751,16 @@ function App() {
   };
 
   const selectTask = (task: RepositoryTask, markRead = true) => {
+    if (selectedTaskId !== task.id) {
+      measureUiFrame("taskSwitch");
+      if (inlineTaskMode || boardDrawerOpen || zenMode) measureUiFrame("chatOpen");
+    }
     setSelectedTaskId(task.id);
     if (inlineTaskMode && repository) setBoardTab(storedBoardTab(repository.rootPath, task.id, sandboxSupported === true, browserSupported));
     if (markRead && task.unreadAgentResult) updateTask(task.id, (current) => ({ ...current, unreadAgentResult: false }));
   };
   const openBoardTask = (task: RepositoryTask, tab: BoardTab = repository ? storedBoardTab(repository.rootPath, task.id, sandboxSupported === true, browserSupported) : "detail") => {
+    if (!inlineTaskMode && !boardDrawerOpen && !zenMode) measureUiFrame("chatOpen");
     selectTask(task);
     setBoardTab(tab);
     setBoardFolderError("");
@@ -6977,6 +6984,7 @@ function App() {
                 <div><h3 className="font-semibold text-[#E8FFF0]">Agent diagnostics</h3><p className="mt-1 text-sm text-[#7C9B88]">View troubleshooting information for the bundled Codex agent.</p></div>
                 <button type="button" onClick={() => void invoke("agent_open_diagnostics")} className="secondary-button mt-4 sm:mt-0">Open diagnostics</button>
               </div>
+              <PerformanceDiagnostics />
             </section>
           </div>
         </SettingsLayout>

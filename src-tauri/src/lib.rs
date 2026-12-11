@@ -2,6 +2,7 @@
 compile_error!("browser-qa must never be enabled in a release build");
 
 mod agent_runtime;
+mod performance;
 mod credentials;
 mod memory;
 mod spotlight;
@@ -6066,6 +6067,25 @@ fn agent_open_diagnostics(app: AppHandle, agent: State<'_, AgentRuntime>) -> Res
     agent.open_diagnostics(&app)
 }
 
+#[tauri::command]
+fn record_performance(operation: performance::Operation, elapsed_ms: f64, diagnostics: State<'_, performance::Performance>) {
+    diagnostics.record(operation, elapsed_ms);
+}
+
+#[tauri::command]
+async fn save_performance_report(app: AppHandle, window: WebviewWindow) -> Result<bool, String> {
+    run_blocking(move || {
+        let report = app.state::<performance::Performance>().report()?;
+        let Some(destination) = app.dialog().file().set_parent(&window)
+            .set_file_name("lotse-performance.json").add_filter("JSON", &["json"]).blocking_save_file()
+        else { return Ok(false); };
+        let destination = destination.into_path().map_err(|error| error.to_string())?;
+        let data = serde_json::to_vec_pretty(&report).map_err(|error| error.to_string())?;
+        fs::write(destination, data).map_err(|error| format!("Cannot save performance report: {error}"))?;
+        Ok(true)
+    }).await
+}
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct AiChatInput {
@@ -7189,6 +7209,7 @@ pub fn run() {
         .manage(sandbox::SandboxState::default())
         .manage(browser::BrowserState::default())
         .manage(website_credentials::Privacy::default())
+        .manage(performance::Performance::default())
         .manage(agent)
         .setup(move |app| {
             migrate_legacy_data(app.handle())?;
@@ -7199,6 +7220,7 @@ pub fn run() {
                 }
             }
             start_mcp_server(app.handle().clone(), mcp_context.clone(), mcp_token.clone(), mcp_address.clone());
+            performance::start_sampling(app.handle().clone());
             let menu = Menu::default(app.handle())?;
             let new_window = MenuItem::with_id(
                 app.handle(),
@@ -7383,6 +7405,8 @@ pub fn run() {
             release_chat_image_reference,
             agent_models,
             agent_open_diagnostics,
+            record_performance,
+            save_performance_report,
             ai_chat_send,
             ai_chat_steer,
             ai_chat_cancel,
