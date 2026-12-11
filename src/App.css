@@ -1790,6 +1790,16 @@ button.task-asset-thumbnail:hover, button.task-asset-thumbnail:focus-visible { b
   background: var(--ios-background);
 }
 
+.chat-mermaid {
+  overflow: auto;
+  border: 1px solid var(--ios-separator);
+  border-radius: 10px;
+  background: #fff;
+  padding: 12px;
+}
+
+.chat-mermaid img { max-width: 100%; height: auto; }
+
 .chat-markdown blockquote {
   border-left: 3px solid var(--ios-separator);
   padding-left: 10px;
