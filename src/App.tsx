@@ -1,6 +1,7 @@
 import { isChatUpload } from "./chatAttachments";
 import { ChatAssetNames, ChatUploads } from "./components/ChatAttachments";
 import { ChatMermaid } from "./components/ChatMermaid";
+import { useChatPagination } from "./useChatPagination";
 import { useTelegram, type TelegramUpdate } from "./useTelegram";
 import { addTelegramEntry, changeTelegramPhase, readTelegramJournal, telegramJournalKey, updateTelegramJournal } from "./telegramJournal";
 import { formatTelegramMessage } from "./telegramFormat";
@@ -1198,6 +1199,7 @@ function AiChatPanel({
 }) {
   const scrollRef = useRef<HTMLDivElement>(null);
   const followChatRef = useRef(true);
+  const { startIndex, loadEarlierMessages } = useChatPagination(messages, searchMessage?.id, scrollRef, followChatRef);
   useEffect(() => {
     if (!active || !searchMessage) return;
     followChatRef.current = false;
@@ -1384,17 +1386,19 @@ function AiChatPanel({
         onScroll={(event) => {
           const scroll = event.currentTarget;
           followChatRef.current = scroll.scrollHeight - scroll.scrollTop - scroll.clientHeight < 2;
+          if (scroll.scrollTop < 40 && startIndex > 0) loadEarlierMessages();
         }}
         className={`ios-chat-scroll min-h-[96px] flex-1 overflow-y-auto ${emptyCenteredChat ? "invisible" : ""}`}
       >
         <div className="ios-chat-thread mx-auto w-full max-w-[960px]">
+          {startIndex > 0 && <button type="button" className="quiet-button mx-auto my-2 block text-xs" onClick={loadEarlierMessages}>Load earlier messages</button>}
           {!messages.length && !running && !variablePrompt && <div className="ios-chat-intro">
             <Sparkles size={16} className="shrink-0 text-[#A3FF12]" />
             <p className="whitespace-pre-wrap text-sm leading-5 text-[#7C9B88]">
               {taskMode ? taskSelected ? "Send a message to start working on this task." : "Select a task to continue planning." : "I can inspect the repository, investigate selected lines, and make precise changes."}
             </p>
           </div>}
-          {messages.map((entry) => entry.role === "user" ? (
+          {messages.slice(startIndex).map((entry) => entry.role === "user" ? (
               <div key={entry.id} data-search-message={entry.id} className="ios-chat-user-turn">
                 <article className="ios-chat-user">
                   <ChatUploads images={entry.attachments ?? []} />
