@@ -35,6 +35,7 @@ pub enum Operation {
     ChatOpen,
     CodexFirstText,
     CodexNoText,
+    CodexStartFailed,
 }
 
 impl Operation {
@@ -44,6 +45,7 @@ impl Operation {
             Self::ChatOpen => "lotse.ui.task_chat_open.frame",
             Self::CodexFirstText => "lotse.codex.first_text_event",
             Self::CodexNoText => "lotse.codex.finished_without_text",
+            Self::CodexStartFailed => "lotse.codex.start_failed",
         }
     }
 }
@@ -187,7 +189,19 @@ struct ProcessSample {
     lotse: Option<ProcessValues>,
     codex: Option<ProcessValues>,
     codex_generation: Option<u64>,
-    active_runs: usize,
+    active_runs: Option<usize>,
+}
+
+impl ProcessSample {
+    fn local() -> Self {
+        Self {
+            at_unix_ms: unix_ms(SystemTime::now()),
+            lotse: process_values(std::process::id()),
+            codex: None,
+            codex_generation: None,
+            active_runs: None,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Serialize)]
@@ -239,21 +253,19 @@ pub fn start_sampling(app: AppHandle) {
         interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         loop {
             interval.tick().await;
+            let mut sample = ProcessSample::local();
             let agent = app.state::<crate::agent_runtime::AgentRuntime>();
-            let Some((server, active_runs)) = agent.performance_state() else {
-                continue;
-            };
-            let codex = server.and_then(|(pid, _)| process_values(pid));
-            let server = server.filter(|server| {
-                agent.performance_state().and_then(|state| state.0) == Some(*server)
-            });
-            app.state::<Performance>().add_sample(ProcessSample {
-                at_unix_ms: unix_ms(SystemTime::now()),
-                lotse: process_values(std::process::id()),
-                codex: server.and(codex),
-                codex_generation: server.map(|(_, generation)| generation),
-                active_runs,
-            });
+            if let Some((server, active_runs)) = agent.performance_state() {
+                sample.active_runs = Some(active_runs);
+                if let Some((pid, generation)) = server {
+                    let codex = process_values(pid);
+                    if agent.performance_state().and_then(|state| state.0) == server {
+                        sample.codex = codex;
+                        sample.codex_generation = Some(generation);
+                    }
+                }
+            }
+            app.state::<Performance>().add_sample(sample);
         }
     });
 }
@@ -315,14 +327,14 @@ mod tests {
             lotse: None,
             codex: None,
             codex_generation: None,
-            active_runs: 0,
+            active_runs: None,
         };
         performance.add_sample(sample);
         assert!(performance.report().unwrap().process_samples.is_empty());
         for index in 0..=SAMPLE_LIMIT {
             performance.add_sample(ProcessSample {
                 at_unix_ms: unix_ms(SystemTime::now()),
-                active_runs: index,
+                active_runs: Some(index),
                 ..sample
             });
         }
@@ -332,13 +344,18 @@ mod tests {
             .iter()
             .all(|scope| scope.spans.is_empty())));
         assert_eq!(report.process_samples.len(), SAMPLE_LIMIT);
-        assert_eq!(report.process_samples[0].active_runs, 1);
+        assert_eq!(report.process_samples[0].active_runs, Some(1));
     }
 
     #[cfg(target_os = "macos")]
     #[test]
     fn reads_current_process_values() {
-        let sample = process_values(std::process::id()).unwrap();
+        let local = ProcessSample::local();
+        let json = serde_json::to_value(local).unwrap();
+        assert!(json["activeRuns"].is_null());
+        assert!(json["codexGeneration"].is_null());
+        assert!(json["codex"].is_null());
+        let sample = local.lotse.unwrap();
         assert!(sample.resident_bytes > 0);
         assert!(sample.cpu_time_nanos > 0);
         assert!(sample.threads > 0);

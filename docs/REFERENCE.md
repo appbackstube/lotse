@@ -109,8 +109,8 @@ Run `npm test` and `cargo test --manifest-path src-tauri/Cargo.toml --lib` for d
 
 When Lotse feels slow, open **Settings → Diagnostics → Save performance report** before restarting. You can attach the JSON file to the affected Lotse task. The report covers up to the last 10 minutes, from an in-memory buffer capped at 2,048 completed spans and 120 process samples. Lotse writes the report only when you choose a destination. There is no collector or upload.
 
-- `traces` contains OpenTelemetry trace data: task selection and task chat opening through the next frame opportunity, and time from sending the agent request to the first text event (or termination without text). Frame timing is an approximation, not a paint or full-load guarantee. First text measures the whole wait seen by Lotse, not provider-only latency or rendering.
-- `processSamples` contains a sample every five seconds: resident bytes, cumulative CPU nanoseconds and thread count for Lotse and the bundled Codex App Server on macOS, plus the active-run count and a server generation to distinguish restarts. It does not include WebKit helper processes. Missing process values are `null`.
+- `traces` contains OpenTelemetry trace data: task selection and task chat opening through the next frame opportunity, and time from sending the agent request to the first text event, termination without text, or a start error. Frame timing is an approximation, not a paint or full-load guarantee. First text measures the whole wait seen by Lotse, not provider-only latency or rendering.
+- `processSamples` contains a sample every five seconds: resident bytes, cumulative CPU nanoseconds and thread count for Lotse and the bundled Codex App Server on macOS, plus the active-run count and a server generation to distinguish restarts. It does not include WebKit helper processes. Unavailable values are `null`; Lotse is still sampled when Codex runtime state is unavailable.
 - The report includes the Lotse version, platform, architecture, and timestamps. It does not capture prompts, responses, repository paths, task names, credentials, or raw diagnostic logs.
 
 ## Task changes

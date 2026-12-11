@@ -2,7 +2,7 @@ import { invoke } from "@tauri-apps/api/core";
 import type { AgentTurnEvent } from "./types";
 
 type UiOperation = "taskSwitch" | "chatOpen";
-type Operation = UiOperation | "codexFirstText" | "codexNoText";
+type Operation = UiOperation | "codexFirstText" | "codexNoText" | "codexStartFailed";
 
 function record(operation: Operation, started: number) {
   void invoke("record_performance", { operation, elapsedMs: performance.now() - started }).catch(() => {});
@@ -27,15 +27,22 @@ export function measureUiFrame(operation: UiOperation) {
 export function measureCodexResponse(onEvent: (event: AgentTurnEvent) => void) {
   const started = performance.now();
   let recorded = false;
-  return (event: AgentTurnEvent) => {
-    if (!recorded && event.type === "chat") {
-      const { kind, delta, finalText } = event.payload;
-      const hasText = (kind === "assistantDelta" && !!delta) || (kind === "assistantMessageCompleted" && !!finalText);
-      if (hasText || kind === "completed" || kind === "cancelled" || kind === "failed") {
-        recorded = true;
-        record(hasText ? "codexFirstText" : "codexNoText", started);
+  const recordOnce = (operation: Operation) => {
+    if (recorded) return;
+    recorded = true;
+    record(operation, started);
+  };
+  return {
+    onEvent(event: AgentTurnEvent) {
+      if (!recorded && event.type === "chat") {
+        const { kind, delta, finalText } = event.payload;
+        const hasText = (kind === "assistantDelta" && !!delta) || (kind === "assistantMessageCompleted" && !!finalText);
+        if (hasText || kind === "completed" || kind === "cancelled" || kind === "failed") {
+          recordOnce(hasText ? "codexFirstText" : "codexNoText");
+        }
       }
-    }
-    onEvent(event);
+      onEvent(event);
+    },
+    startFailed: () => recordOnce("codexStartFailed"),
   };
 }

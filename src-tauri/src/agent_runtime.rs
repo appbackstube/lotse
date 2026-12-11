@@ -9,7 +9,7 @@ use std::{
     os::unix::fs::OpenOptionsExt,
     path::{Path, PathBuf},
     process::{Child, ChildStdin, Command, Stdio},
-    sync::{mpsc, Arc, Mutex},
+    sync::{atomic::{AtomicU64, Ordering}, mpsc, Arc, Mutex},
     thread,
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
@@ -291,14 +291,39 @@ struct Runtime {
     user_inputs: HashMap<u64, PendingUserInput>,
     next_id: u64,
     active: HashMap<String, ActiveTurn>,
+    starting: HashMap<String, StartingChat>,
     pending_mcp_login: Option<PendingMcpLogin>,
     mcp_oauth_bindings: std::collections::HashSet<String>,
     state: &'static str,
     generation: u64,
 }
 impl Runtime {
+    fn ensure_chat_thread_idle(&self, thread_id: &str, request_id: &str) -> Result<(), String> {
+        ensure_thread_idle(&self.active, thread_id)?;
+        if self.starting.iter().any(|(id, chat)| id != request_id && chat.thread_id.as_deref() == Some(thread_id)) {
+            return Err("The agent thread already has a chat starting.".into());
+        }
+        Ok(())
+    }
+
     fn take_user_inputs(&mut self, turn_request_id: &str) -> Vec<(u64, PendingUserInput)> {
         self.user_inputs.extract_if(|_, pending| pending.turn_request_id == turn_request_id).collect()
+    }
+}
+struct StartingChat {
+    root: PathBuf,
+    thread_id: Option<String>,
+}
+struct ChatStartReservation<'a> {
+    runtime: &'a Mutex<Runtime>,
+    request_id: &'a str,
+    generation: u64,
+}
+impl Drop for ChatStartReservation<'_> {
+    fn drop(&mut self) {
+        if let Ok(mut runtime) = self.runtime.lock() {
+            runtime.starting.remove(self.request_id);
+        }
     }
 }
 #[derive(Clone)]
@@ -1159,6 +1184,7 @@ impl AgentRuntime {
                 user_inputs: HashMap::new(),
                 next_id: 1,
                 active: HashMap::new(),
+                starting: HashMap::new(),
                 pending_mcp_login: None,
                 mcp_oauth_bindings: std::collections::HashSet::new(),
                 state: "starting",
@@ -1404,40 +1430,38 @@ impl AgentRuntime {
         let developer_instructions = developer_instructions(&user_rules, &agent_prompt);
         let provider = self.active_provider(app, Some(repository))?;
         let input = chat_input(input, images);
-        let startup = self.2.lock().map_err(|_| "Cannot start App Server")?;
-        self.ensure_started_locked(app)?;
-        let generation = {
-            let runtime = self.0.lock().map_err(|_| "Cannot track App Server turn")?;
-            if let Some(id) = prior_thread.as_deref().filter(|id| !id.is_empty()) {
-                ensure_thread_idle(&runtime.active, id)?;
-            }
-            runtime.generation
+        let prior_thread = prior_thread.filter(|id| !id.is_empty());
+        let request_id = nonce();
+        let reservation = {
+            let _startup = self.2.lock().map_err(|_| "Cannot start App Server")?;
+            self.ensure_started_locked(app)?;
+            self.reserve_chat_start(&request_id, root, prior_thread.as_deref())?
         };
-        if let Some(id) = prior_thread.as_deref().filter(|id| !id.is_empty()) {
+        let generation = reservation.generation;
+        if let Some(id) = prior_thread.as_deref() {
             // Resuming a persisted active goal must not launch work before this request is tracked.
-            if let Ok(existing) = self.request("thread/goal/get", json!({"threadId":id}), Duration::from_secs(20)) {
+            if let Ok(existing) = self.request_for_generation(generation, "thread/goal/get", json!({"threadId":id}), Duration::from_secs(20)) {
                 if existing.pointer("/goal/status").and_then(Value::as_str) == Some("active") {
-                    self.request("thread/goal/set", json!({"threadId":id,"status":"paused","origin":"user"}), Duration::from_secs(20))?;
+                    self.request_for_generation(generation, "thread/goal/set", json!({"threadId":id,"status":"paused","origin":"user"}), Duration::from_secs(20))?;
                 }
             }
         }
         let mcp_servers = effective_mcp_servers(self.mcp_servers(app)?);
         let options = ThreadOptions { root, provider: &provider, model: &model, effort: &effort, mcp_url: &mcp_url, developer_instructions: &developer_instructions, mode, approval_mode, user_mcp_servers: &mcp_servers };
-        let resuming = prior_thread.as_ref().is_some_and(|id| !id.is_empty());
-        let thread_id = match prior_thread.filter(|id| !id.is_empty()) {
-            Some(id) => match self.request("thread/resume", thread_config(&options, Some(&id)), Duration::from_secs(20)) {
+        let resuming = prior_thread.is_some();
+        let thread_id = match prior_thread {
+            Some(id) => match self.request_for_generation(generation, "thread/resume", thread_config(&options, Some(&id)), Duration::from_secs(20)) {
                 Ok(value) => value.pointer("/thread/id").and_then(Value::as_str).unwrap_or(&id).to_owned(),
-                Err(_) => self.start_thread(&options)?,
+                Err(_) => self.start_thread(&options, generation)?,
             },
-            None => self.start_thread(&options)?,
+            None => self.start_thread(&options, generation)?,
         };
-        let request_id = nonce();
         {
             let mut r = self.0.lock().map_err(|_| "Cannot track App Server turn")?;
             if r.generation != generation || r.stdin.is_none() {
                 return Err("Bundled Codex App Server stopped.".into());
             }
-            ensure_thread_idle(&r.active, &thread_id)?;
+            r.ensure_chat_thread_idle(&thread_id, &request_id)?;
             r.active.insert(
                 request_id.clone(),
                 ActiveTurn {
@@ -1463,8 +1487,8 @@ impl AgentRuntime {
                 },
             );
         }
-        self.prepare_chat_goal(&request_id, &thread_id, &goal, &goal_objective, resuming)?;
-        drop(startup);
+        drop(reservation);
+        self.prepare_chat_goal(&request_id, generation, &goal, &goal_objective, resuming)?;
         let response = match self.request_with_status(
             "turn/start",
             turn_config(&thread_id, input, &request_id, &model, &effort, mode, approval_mode),
@@ -1492,7 +1516,7 @@ impl AgentRuntime {
             }
         }
         if goal.enabled {
-            let activation = self.request("thread/goal/set", json!({"threadId":thread_id,"status":"active","origin":"user"}), Duration::from_secs(20));
+            let activation = self.request_for_generation(generation, "thread/goal/set", json!({"threadId":thread_id,"status":"active","origin":"user"}), Duration::from_secs(20));
             if let Ok(mut runtime) = self.0.lock() {
                 if let Some(active) = runtime.active.get_mut(&request_id) { active.goal_initializing = false; }
             }
@@ -1779,7 +1803,7 @@ impl AgentRuntime {
     pub fn has_active_turns(&self) -> bool {
         self.0
             .lock()
-            .map(|runtime| !runtime.active.is_empty())
+            .map(|runtime| !runtime.active.is_empty() || !runtime.starting.is_empty())
             .unwrap_or(true)
     }
     pub(crate) fn performance_state(&self) -> Option<(Option<(u32, u64)>, usize)> {
@@ -1788,7 +1812,10 @@ impl AgentRuntime {
         Some((server, runtime.active.len()))
     }
     pub fn has_active_root(&self, root: &Path) -> bool {
-        self.0.lock().map(|runtime| runtime.active.values().any(|turn| turn.root == root)).unwrap_or(true)
+        self.0.lock().map(|runtime| {
+            runtime.active.values().any(|turn| turn.root == root)
+                || runtime.starting.values().any(|chat| chat.root == root)
+        }).unwrap_or(true)
     }
     pub fn has_active_workspace_task(&self, root: &Path, task_id: &str) -> bool {
         self.0.lock().map(|runtime| runtime.active.values().any(|turn| turn.root == root && turn.task_id.as_deref() == Some(task_id))).unwrap_or(true)
@@ -1819,8 +1846,20 @@ impl AgentRuntime {
             let _ = self.clear_request(&request_id);
         }
     }
-    fn start_thread(&self, options: &ThreadOptions<'_>) -> Result<String, String> {
-        let v = self.request("thread/start", thread_config(options, None), Duration::from_secs(30))?;
+    fn reserve_chat_start<'a>(&'a self, request_id: &'a str, root: &Path, thread_id: Option<&str>) -> Result<ChatStartReservation<'a>, String> {
+        let mut runtime = self.0.lock().map_err(|_| "Cannot track App Server turn")?;
+        if runtime.stdin.is_none() {
+            return Err("Bundled Codex App Server stopped.".into());
+        }
+        if let Some(thread_id) = thread_id {
+            runtime.ensure_chat_thread_idle(thread_id, request_id)?;
+        }
+        runtime.starting.insert(request_id.into(), StartingChat { root: root.to_path_buf(), thread_id: thread_id.map(str::to_owned) });
+        Ok(ChatStartReservation { runtime: &self.0, request_id, generation: runtime.generation })
+    }
+
+    fn start_thread(&self, options: &ThreadOptions<'_>, generation: u64) -> Result<String, String> {
+        let v = self.request_for_generation(generation, "thread/start", thread_config(options, None), Duration::from_secs(30))?;
         v.pointer("/thread/id")
             .and_then(Value::as_str)
             .filter(|id| !id.is_empty())
@@ -1921,6 +1960,9 @@ impl AgentRuntime {
     }
     fn request(&self, method: &str, params: Value, timeout: Duration) -> Result<Value, String> {
         self.request_with_status(method, params, timeout, None).map_err(AppServerRequestError::into_message)
+    }
+    fn request_for_generation(&self, generation: u64, method: &str, params: Value, timeout: Duration) -> Result<Value, String> {
+        self.request_with_status(method, params, timeout, Some(generation)).map_err(AppServerRequestError::into_message)
     }
     fn request_with_status(&self, method: &str, params: Value, timeout: Duration, generation: Option<u64>) -> Result<Value, AppServerRequestError> {
         let (sender, receiver) = mpsc::channel();
@@ -2068,6 +2110,7 @@ impl AgentRuntime {
                 r.mcp_oauth_bindings.clear();
                 let child = r.child.take();
                 r.state = "failed";
+                r.starting.clear();
                 for (_, tx) in r.pending.drain() {
                     let _ = tx.send(Err(AppServerRequestError::Transport("Bundled Codex App Server stopped.".into())));
                 }
@@ -2596,15 +2639,17 @@ impl AgentRuntime {
         let _ = events.send(AgentTurnEvent::Chat(event));
     }
 
-    fn prepare_chat_goal(&self, request_id: &str, thread_id: &str, goal: &ChatGoalSettings, objective: &str, resuming: bool) -> Result<(), String> {
+    fn prepare_chat_goal(&self, request_id: &str, generation: u64, goal: &ChatGoalSettings, objective: &str, resuming: bool) -> Result<(), String> {
         let result = (|| {
             if !goal.enabled && !resuming { return Ok(()); }
-            let existing = self.request("thread/goal/get", json!({"threadId":thread_id}), Duration::from_secs(20));
+            let thread_id = self.0.lock().ok().and_then(|runtime| runtime.active.get(request_id).map(|turn| turn.thread_id.clone()))
+                .ok_or("The agent turn is no longer active")?;
+            let existing = self.request_for_generation(generation, "thread/goal/get", json!({"threadId":thread_id}), Duration::from_secs(20));
             let existing = if goal.enabled { existing? } else { existing.unwrap_or(Value::Null) };
             if goal.enabled {
-                self.setup_goal(thread_id, goal, objective, &existing["goal"])?;
+                self.setup_goal(&thread_id, generation, goal, objective, &existing["goal"])?;
             } else if !existing["goal"].is_null() {
-                self.request("thread/goal/clear", json!({"threadId":thread_id,"origin":"user"}), Duration::from_secs(20))?;
+                self.request_for_generation(generation, "thread/goal/clear", json!({"threadId":thread_id,"origin":"user"}), Duration::from_secs(20))?;
             }
             Ok(())
         })();
@@ -2612,13 +2657,13 @@ impl AgentRuntime {
         result
     }
 
-    fn setup_goal(&self, thread_id: &str, settings: &ChatGoalSettings, objective: &str, existing: &Value) -> Result<(), String> {
+    fn setup_goal(&self, thread_id: &str, generation: u64, settings: &ChatGoalSettings, objective: &str, existing: &Value) -> Result<(), String> {
         let params = goal_setup_params(thread_id, settings, objective, existing)?;
         if existing["status"].as_str() == Some("complete") {
             // Updating an existing goal preserves its token usage. A new objective needs fresh accounting.
-            self.request("thread/goal/clear", json!({"threadId":thread_id,"origin":"user"}), Duration::from_secs(20))?;
+            self.request_for_generation(generation, "thread/goal/clear", json!({"threadId":thread_id,"origin":"user"}), Duration::from_secs(20))?;
         }
-        self.request("thread/goal/set", params, Duration::from_secs(20))?;
+        self.request_for_generation(generation, "thread/goal/set", params, Duration::from_secs(20))?;
         Ok(())
     }
 
@@ -2726,9 +2771,9 @@ for line in sys.stdin:
         let settings = ChatGoalSettings { enabled: true, token_budget: Some(50_000) };
         let get_goal = || runtime.request("thread/goal/get", json!({"threadId":"thread"}), Duration::from_secs(2)).unwrap()["goal"].clone();
         let completed = get_goal();
-        assert!(runtime.setup_goal("thread", &settings, "", &completed).is_err());
+        assert!(runtime.setup_goal("thread", 0, &settings, "", &completed).is_err());
         assert_eq!(get_goal()["tokensUsed"], 49_000, "Invalid input must not clear the previous goal");
-        runtime.setup_goal("thread", &settings, "New goal", &completed).unwrap();
+        runtime.setup_goal("thread", 0, &settings, "New goal", &completed).unwrap();
         let replacement = get_goal();
         assert_eq!(replacement["objective"], "New goal");
         assert_eq!(replacement["tokensUsed"], 0);
@@ -2737,7 +2782,7 @@ for line in sys.stdin:
         for status in ["paused", "budgetLimited"] {
             runtime.request("thread/goal/set", json!({"objective":"In progress","status":status}), Duration::from_secs(2)).unwrap();
             let existing = get_goal();
-            runtime.setup_goal("thread", &settings, "Follow-up", &existing).unwrap();
+            runtime.setup_goal("thread", 0, &settings, "Follow-up", &existing).unwrap();
             assert_eq!(get_goal()["objective"], "In progress");
             assert_eq!(get_goal()["tokensUsed"], 49_000, "Resuming must preserve accounting");
         }
@@ -3419,13 +3464,15 @@ fn sidecar_path(app: &AppHandle) -> Result<PathBuf, String> {
     ))
 }
 fn nonce() -> String {
+    static NEXT_NONCE: AtomicU64 = AtomicU64::new(0);
     format!(
-        "chat-{}-{}",
+        "chat-{}-{}-{}",
         std::process::id(),
         SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap_or_default()
-            .as_nanos()
+            .as_nanos(),
+        NEXT_NONCE.fetch_add(1, Ordering::Relaxed)
     )
 }
 #[cfg(test)]
@@ -4043,14 +4090,42 @@ mod tests {
     }
 
     #[test]
+    fn chat_start_reservations_only_exclude_the_same_thread() {
+        let runtime = AgentRuntime::new("test".into());
+        let (generation, _, requests) = attach_cleanup_test_server(&runtime, Command::new("/bin/cat"));
+        let root = Path::new("/tmp/lotse-chat-start");
+        let other_root = Path::new("/tmp/lotse-other-chat");
+        let first = runtime.reserve_chat_start("first", root, Some("shared")).unwrap();
+        assert_eq!(first.generation, generation);
+        thread::scope(|scope| {
+            let waiting = scope.spawn(|| runtime.request_for_generation(generation, "test/timeout", json!({}), Duration::from_secs(2)));
+            assert_eq!(requests.recv_timeout(Duration::from_secs(2)).unwrap()["method"], "test/timeout");
+            assert!(runtime.reserve_chat_start("same", root, Some("shared")).is_err());
+            let other = runtime.reserve_chat_start("other", other_root, Some("independent")).unwrap();
+            assert!(runtime.request_for_generation(other.generation, "thread/resume", json!({}), Duration::from_secs(2)).is_ok());
+            assert!(runtime.has_active_root(root));
+            assert!(runtime.has_active_root(other_root));
+            assert!(!waiting.is_finished());
+            drop(first);
+            assert!(!runtime.has_active_root(root));
+            assert!(runtime.reserve_chat_start("same", root, Some("shared")).is_ok());
+            assert!(runtime.has_active_turns());
+            runtime.shutdown().unwrap();
+            assert!(waiting.join().unwrap().is_err());
+            assert!(!runtime.has_active_turns());
+            drop(other);
+        });
+    }
+
+    #[test]
     fn goal_setup_failure_releases_only_the_starting_thread() {
         let runtime = AgentRuntime::new("test".into());
-        let (_, pid, requests) = attach_cleanup_test_server(&runtime, Command::new("/bin/cat"));
+        let (generation, pid, requests) = attach_cleanup_test_server(&runtime, Command::new("/bin/cat"));
         track_turn(&runtime, "other", "thread-other", Some("other-turn"));
         for resuming in [false, true] {
             track_turn(&runtime, "starting", "thread-goal", None);
             let goal = ChatGoalSettings { enabled: true, token_budget: None };
-            assert_eq!(runtime.prepare_chat_goal("starting", "thread-goal", &goal, "Test goal", resuming).unwrap_err(), "Goal setup failed");
+            assert_eq!(runtime.prepare_chat_goal("starting", generation, &goal, "Test goal", resuming).unwrap_err(), "Goal setup failed");
             assert!(!runtime.0.lock().unwrap().active.contains_key("starting"));
             assert!(runtime.0.lock().unwrap().active.contains_key("other"));
             for method in ["thread/goal/get", "thread/goal/set", "thread/unsubscribe"] {
