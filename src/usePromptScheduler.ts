@@ -56,7 +56,7 @@ export function usePromptScheduler(options: Options) {
         const current = latest.current;
         const currentTask = current.tasks.find((task) => task.id === schedule.taskId);
         if (!active() || !currentTask || scheduleBlockReason(currentTask, current.busy(currentTask), current.queued(currentTask))) {
-          await finishSchedule(claimed, "interrupted", "Task or repository changed before dispatch. Inspect and resume the schedule.");
+          await finishSchedule(claimed, "interrupted", "Task or repository changed before dispatch.");
           continue;
         }
         try {

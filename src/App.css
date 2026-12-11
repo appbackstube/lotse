@@ -669,8 +669,8 @@ textarea:focus-visible {
 @media (max-width: 800px) { .task-modal-toolbar { gap: 10px; padding: 12px 10px; } .task-modal-title { max-width: 140px; } }
 .task-board-modal-panel { position: absolute; inset: 0; min-height: 0; overflow: hidden; background: var(--ios-background); --ios-grouped-background: var(--ios-background); }
 /* Keep retained iframe viewports stable while Base UI hides inactive tabs. */
-.task-board-modal-panel[data-hidden], .task-board-modal-panel[inert] { visibility: hidden; pointer-events: none; }
-.task-board-modal-panel:not([data-hidden]), .task-tab-panel[data-active="true"], .task-panel-ready { animation: task-panel-reveal 100ms ease-out; }
+.task-board-modal-panel[data-hidden], .task-board-modal-panel[inert] { visibility: hidden; opacity: 0; pointer-events: none; }
+.task-board-modal-panel:not([data-hidden]):not([inert]), .task-tab-panel[data-active="true"], .task-panel-ready { animation: task-panel-reveal 100ms ease-out; }
 .task-panel-placeholder { background: var(--ios-background); }
 .task-sandbox-frame { transition: opacity 100ms ease-out; }
 @keyframes task-panel-reveal { from { opacity: 0; } to { opacity: 1; } }

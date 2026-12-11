@@ -287,6 +287,52 @@ try {
     check(taskFocusPreserved && focusDuringFallback && retainsFocus(workspaceField, workspaceDraft),
       `Composer focus: task dialog ${taskFocusPreserved ? "preserved" : "lost"}; fallback ${focusDuringFallback ? "preserved" : "lost"}; after fallback ${retainsFocus(workspaceField, workspaceDraft) ? "preserved" : "lost"}`);
     result.textContent = "PASS: task dialog and Workspace composer keep focus, draft and cursor; Send waits for the new comparison.";
+  } else if (new URLSearchParams(location.search).has("drawing-tab-visibility")) {
+    await click(button("Tasks"));
+    await click(document.querySelector<HTMLElement>(`[aria-label="Drag ${task.title}"]`)!);
+    await click(tab("Draw"));
+    const zoomActions = () => dialog().querySelector<HTMLElement>('[aria-label="Task drawing"] .zoom-actions');
+    const isZoomVisible = () => zoomActions()?.checkVisibility({ opacityProperty: true, visibilityProperty: true });
+    await waitFor(() => isZoomVisible() === true, "Draw must show the zoom controls");
+    const drawingCanvas = dialog().querySelector('[aria-label="Task drawing"] canvas');
+    check(drawingCanvas, "Draw must mount the canvas");
+    await click(tab("Detail"));
+    dialog().querySelector('[aria-label="Task comments"]')?.scrollIntoView({ block: "start" });
+    check(!isZoomVisible(), "Detail must not show the Draw zoom controls");
+    await click(tab("Draw"));
+    await waitFor(() => isZoomVisible() === true, "Returning to Draw must show the zoom controls again");
+    check(dialog().querySelector('[aria-label="Task drawing"] canvas') === drawingCanvas, "Tab switches must retain the drawing canvas");
+    await click(tab("Detail"));
+    dialog().querySelector('[aria-label="Task comments"]')?.scrollIntoView({ block: "start" });
+    document.getElementById("result")!.textContent = "PASS: Draw zoom controls appear only in Draw and the canvas stays mounted.";
+  } else if (new URLSearchParams(location.search).has("comment-order")) {
+    await click(button("Tasks"));
+    await click(document.querySelector<HTMLElement>(`[aria-label="Drag ${task.title}"]`)!);
+    await click(tab("Detail"));
+    const scrollForm = dialog().querySelector<HTMLElement>(".task-details-form")!;
+    const commentSection = scrollForm.querySelector<HTMLElement>('[aria-label="Task comments"]')!;
+    const commentSortTrigger = commentSection.querySelector<HTMLButtonElement>('[aria-label="Sort task comments"]')!;
+    const selectCommentOrder = async (label: string) => {
+      if (commentSortTrigger.textContent?.trim() === label) return;
+      await click(commentSortTrigger);
+      await click([...document.querySelectorAll<HTMLElement>('[role="option"]')].find((option) => option.textContent?.trim() === label)!);
+    };
+    const commentInput = commentSection.querySelector<HTMLTextAreaElement>('[aria-label="Write a task comment"]')!;
+    const commentList = commentSection.querySelector("ol")!;
+    await selectCommentOrder("Oldest first");
+    check(commentList.compareDocumentPosition(commentInput) & Node.DOCUMENT_POSITION_FOLLOWING, "Oldest first must place the comment form after the list");
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(commentInput, "Unsent draft");
+      commentInput.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    check(!commentSection.querySelector<HTMLButtonElement>('button[type="submit"]')!.disabled, "The comment form must capture the draft");
+    await selectCommentOrder("Newest first");
+    check(commentInput.compareDocumentPosition(commentList) & Node.DOCUMENT_POSITION_FOLLOWING, "Newest first must place the comment form before the list");
+    await selectCommentOrder("Oldest first");
+    check(commentList.compareDocumentPosition(commentInput) & Node.DOCUMENT_POSITION_FOLLOWING && commentInput.value === "Unsent draft", "Switching comment order must keep the same form and its draft");
+    await selectCommentOrder("Newest first");
+    commentSection.scrollIntoView({ block: "start" });
+    document.getElementById("result")!.textContent = "PASS: The comment field follows the sort order and preserves the unsent draft.";
   } else if (agentsCheck) {
     const manager = () => document.querySelector<HTMLElement>('[data-settings-page="agents"] [aria-label="Agent manager"]')!;
     const savedAgent = (name: string) => [...manager().querySelectorAll<HTMLButtonElement>("aside button")].find((item) => item.textContent?.trim() === name)!;

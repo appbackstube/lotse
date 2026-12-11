@@ -59,6 +59,8 @@ Scheduled prompts run once or at an interval while the repository is open.
 
 ### Review the result
 
+Use **Archive task** on an individual task or **Archive all tasks** in a board column menu. Archiving removes clean local task worktrees, including ignored files inside them, without deleting their branches. Tasks with unsaved Git changes or running agents are skipped. The **Archive** in the Tasks toolbar keeps task history and attachments available to read, but does not restore tasks to the board.
+
 Read the diff alongside the agent's explanation. Task changes compare against the merge base with your chosen base branch and include uncommitted work. Use the Workspace view for repository review and follow-up changes.
 
 ![Lotse Workspace showing code changes beside the agent conversation](docs/assets/workspace.png)

@@ -111,6 +111,7 @@ fn replace_html(tasks: &mut Value, task_id: &str, html: &str, expected: Option<&
     }
     let task = tasks.as_array_mut().ok_or("Task storage is invalid")?.iter_mut()
         .find(|task| task["id"].as_str() == Some(task_id)).ok_or("The task no longer exists.")?;
+    if super::task_is_archived(task) { return Err("Archived tasks are read only.".into()); }
     let updated_at = task_timestamp()?.max(task["updatedAt"].as_u64().unwrap_or(0));
     let task = task.as_object_mut().ok_or("Task storage is invalid")?;
     task.insert("sandboxHtml".into(), Value::String(html.into()));

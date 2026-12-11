@@ -149,10 +149,15 @@ impl PromptSchedule {
         run.status = status.into();
         run.finished_at = Some(timestamp);
         run.error = error;
-        if status == "completed" {
+        if status == "completed" || (status == "interrupted" && self.interval_minutes.is_some()) {
+            let advance_from = if status == "interrupted" { run.started_at } else { timestamp };
             self.next_run_at = self.interval_minutes.and_then(|minutes| {
                 let interval = minutes.checked_mul(60_000)?;
-                let steps = timestamp.saturating_sub(run.scheduled_at) / interval + 1;
+                let steps = if status == "interrupted" && advance_from < run.scheduled_at {
+                    0
+                } else {
+                    advance_from.saturating_sub(run.scheduled_at) / interval + 1
+                };
                 run.scheduled_at
                     .checked_add(steps.checked_mul(interval)?)
                     .filter(|at| *at <= 8_640_000_000_000_000)
@@ -165,6 +170,15 @@ impl PromptSchedule {
             self.pause_reason = Some(format!("Run {status}. Inspect the task before retrying."));
         }
         Ok(())
+    }
+
+    fn interrupt(&mut self, occurrence_id: &str, reason: &str, timestamp: u64) -> Result<(), String> {
+        let detail = if self.interval_minutes.is_some() {
+            " This occurrence will not be replayed automatically."
+        } else {
+            " Inspect the task before retrying."
+        };
+        self.finish(occurrence_id, "interrupted", Some(format!("{reason}{detail}")), timestamp)
     }
 }
 
@@ -217,7 +231,7 @@ impl Scheduler {
                     .clone()
                     .filter(|r| r.status == "running")
                 {
-                    schedule.finish(&run.id, "interrupted", Some("The app closed before this run finished. Inspect the task before retrying.".into()), now())?;
+                    schedule.interrupt(&run.id, "The app closed before this run finished.", now())?;
                     recovered = true;
                 }
             }
@@ -551,7 +565,7 @@ pub fn interrupt_window(app: &AppHandle, label: &str) {
                 .clone()
                 .filter(|r| r.window_label == label && r.status == "running")
             {
-                schedule.finish(&run.id, "interrupted", Some("The repository window closed or changed before the run finished. Inspect the task before retrying.".into()), now())?;
+                schedule.interrupt(&run.id, "The repository window closed or changed before the run finished.", now())?;
             }
         }
         Ok(())
@@ -744,6 +758,33 @@ mod tests {
     }
 
     #[test]
+    fn interrupted_run_preserves_manual_pause_and_one_time_review() {
+        let mut recurring = schedule();
+        recurring.run_now_requested = true;
+        let early = recurring.claim(95_000, "main").unwrap();
+        recurring.interrupt(&early.id, "Window closed.", 96_000).unwrap();
+        assert!(recurring.enabled);
+        assert_eq!(recurring.next_run_at, Some(100_000));
+
+        let run = recurring.claim(100_000, "main").unwrap();
+        recurring.enabled = false;
+        recurring.pause_reason = Some("Paused".into());
+        recurring.interrupt(&run.id, "Window closed.", 101_000).unwrap();
+        recurring.finish(&run.id, "cancelled", None, 102_000).unwrap();
+        assert_eq!(recurring.latest_run.unwrap().status, "interrupted");
+        assert!(!recurring.enabled);
+        assert_eq!(recurring.pause_reason.as_deref(), Some("Paused"));
+        assert_eq!(recurring.next_run_at, Some(160_000));
+
+        let mut one_time = schedule();
+        one_time.interval_minutes = None;
+        let run = one_time.claim(100_000, "main").unwrap();
+        one_time.interrupt(&run.id, "App closed.", 101_000).unwrap();
+        assert!(!one_time.enabled);
+        assert!(one_time.pause_reason.unwrap().contains("Inspect"));
+    }
+
+    #[test]
     fn one_time_failure_cancellation_and_manual_run() {
         let mut schedule = schedule();
         schedule.interval_minutes = None;
@@ -913,7 +954,9 @@ mod tests {
         let recovered = restarted
             .access(&path, false, |schedules| Ok(schedules[0].clone()))
             .unwrap();
-        assert!(!recovered.enabled);
+        assert!(recovered.enabled);
+        assert_eq!(recovered.pause_reason, None);
+        assert_eq!(recovered.next_run_at, Some(160_000));
         assert_eq!(recovered.latest_run.unwrap().status, "interrupted");
         let persisted: Vec<PromptSchedule> =
             serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
@@ -921,6 +964,15 @@ mod tests {
             persisted[0].latest_run.as_ref().unwrap().status,
             "interrupted"
         );
+        restarted.access(&path, true, |entries| {
+            let recurring = &mut entries[0];
+            assert!(recurring.claim(159_999, "main").is_none());
+            let catch_up = recurring.claim(310_000, "main").unwrap();
+            assert_eq!(catch_up.scheduled_at, 160_000);
+            recurring.finish(&catch_up.id, "completed", None, 320_000)?;
+            assert_eq!(recurring.next_run_at, Some(340_000));
+            Ok(())
+        }).unwrap();
         fs::remove_dir_all(path.parent().unwrap()).unwrap();
     }
 

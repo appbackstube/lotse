@@ -17,6 +17,7 @@ use tauri::{ipc::Channel, AppHandle, Emitter, Manager};
 
 pub struct ChatStart<'a> {
     pub window_label: String,
+    pub task_id: Option<String>,
     pub root: &'a Path,
     pub repository: &'a Path,
     pub mcp_url: String,
@@ -382,6 +383,7 @@ struct ActiveTurn {
     thread_id: String,
     turn_id: Option<String>,
     window_label: String,
+    task_id: Option<String>,
     root: PathBuf,
     events: Channel<AgentTurnEvent>,
     input: Vec<Value>,
@@ -1398,7 +1400,7 @@ impl AgentRuntime {
         custom_provider_completion(app, provider, &model, &instructions, &format!("<working_copy_diff>\n{diff}\n</working_copy_diff>"), &[])
     }
     pub fn start_chat(&self, app: &AppHandle, request: ChatStart<'_>) -> Result<ChatAccepted, ChatStartError> {
-        let ChatStart { window_label, root, repository, mcp_url, prior_thread, model, effort, mode, goal, goal_objective, input, user_rules, agent_prompt, images, approval_mode, events } = request;
+        let ChatStart { window_label, task_id, root, repository, mcp_url, prior_thread, model, effort, mode, goal, goal_objective, input, user_rules, agent_prompt, images, approval_mode, events } = request;
         let developer_instructions = developer_instructions(&user_rules, &agent_prompt);
         let provider = self.active_provider(app, Some(repository))?;
         let input = chat_input(input, images);
@@ -1443,6 +1445,7 @@ impl AgentRuntime {
                     thread_id: thread_id.clone(),
                     turn_id: None,
                     window_label,
+                    task_id,
                     root: root.to_path_buf(),
                     events,
                     input: input.clone(),
@@ -1786,6 +1789,9 @@ impl AgentRuntime {
     }
     pub fn has_active_root(&self, root: &Path) -> bool {
         self.0.lock().map(|runtime| runtime.active.values().any(|turn| turn.root == root)).unwrap_or(true)
+    }
+    pub fn has_active_workspace_task(&self, root: &Path, task_id: &str) -> bool {
+        self.0.lock().map(|runtime| runtime.active.values().any(|turn| turn.root == root && turn.task_id.as_deref() == Some(task_id))).unwrap_or(true)
     }
     pub fn cancel_window(&self, window_label: &str) {
         let turns = self
@@ -2751,7 +2757,7 @@ for line in sys.stdin:
         });
         let turn = ActiveTurn {
             request_id: "goal".into(), thread_id: "thread".into(), turn_id: Some("first".into()),
-            window_label: "main".into(), root: PathBuf::from("/tmp/goal"), events: events.clone(),
+            window_label: "main".into(), task_id: None, root: PathBuf::from("/tmp/goal"), events: events.clone(),
             input: Vec::new(), model: String::new(), effort: String::new(), mode: ChatMode::Default,
             approval_mode: ApprovalMode::User, attempt: 0, meaningful_activity: true, retry_pending: false,
             cancel_requested: false, goal_enabled: true, goal_initializing: false, watchdog: None,
@@ -3880,6 +3886,7 @@ mod tests {
                 thread_id: "thread-chat".into(),
                 turn_id: Some("turn-chat".into()),
                 window_label: "main".into(),
+                task_id: Some("first-task".into()),
                 root: PathBuf::from("/tmp/main"),
                 events: events.clone(),
                 input: Vec::new(),
@@ -3903,6 +3910,7 @@ mod tests {
                 thread_id: "thread-other".into(),
                 turn_id: Some("turn-other".into()),
                 window_label: "review-2".into(),
+                task_id: None,
                 root: PathBuf::from("/tmp/main"),
                 events,
                 input: Vec::new(),
@@ -3947,10 +3955,13 @@ mod tests {
             state.active.insert("same-thread".into(), same_thread);
         }
         assert!(runtime.has_active_root(Path::new("/tmp/main")));
+        assert!(runtime.has_active_workspace_task(Path::new("/tmp/main"), "first-task"));
+        assert!(!runtime.has_active_workspace_task(Path::new("/tmp/main"), "other-task"));
         assert!(runtime.clear_request("chat").is_some());
         assert_eq!(runtime.0.lock().unwrap().next_id, 1);
         assert!(runtime.clear_request("same-thread").is_some());
         assert!(runtime.has_active_root(Path::new("/tmp/main")));
+        assert!(!runtime.has_active_workspace_task(Path::new("/tmp/main"), "first-task"));
         runtime.fail_request("other", "test failure");
         assert!(runtime.clear_request("other").is_none());
         assert!(!runtime.has_active_root(Path::new("/tmp/main")));
@@ -3970,7 +3981,7 @@ mod tests {
     fn track_turn(runtime: &AgentRuntime, request_id: &str, thread_id: &str, turn_id: Option<&str>) {
         runtime.0.lock().unwrap().active.insert(request_id.into(), ActiveTurn {
             request_id: request_id.into(), thread_id: thread_id.into(), turn_id: turn_id.map(str::to_owned),
-            window_label: "main".into(), root: PathBuf::from("/tmp").join(thread_id),
+            window_label: "main".into(), task_id: None, root: PathBuf::from("/tmp").join(thread_id),
             events: Channel::new(|_| Ok(())), input: Vec::new(), model: String::new(), effort: String::new(),
             mode: ChatMode::Default, approval_mode: ApprovalMode::User, attempt: 0, meaningful_activity: false,
             retry_pending: false, cancel_requested: false, goal_enabled: false, goal_initializing: false, watchdog: None,

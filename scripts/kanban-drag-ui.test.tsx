@@ -75,6 +75,45 @@ try {
   await act(async () => (fixtureRoot = createRoot(document.getElementById("root")!)).render(<App />)); await settle();
   const tasksButton = [...document.querySelectorAll<HTMLButtonElement>("button")].find((button) => button.textContent?.trim() === "Tasks")!;
   await act(async () => tasksButton.click()); await settle();
+  if (new URLSearchParams(location.search).has("filtered")) {
+    const search = document.querySelector<HTMLInputElement>('[aria-label="Search tasks"]')!;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(search, '"Card 1"');
+      search.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await settle();
+    check(!card("task-5") && card("task-13"), "Filter must hide cards between the visible drop targets");
+    const reorder = async () => {
+      const handle = card("task-1");
+      await scrollTo(handle);
+      handle.focus();
+      await key("Space", handle);
+      await key("ArrowDown");
+      await key("Space");
+    };
+    const orderOf = (id: string) => stored().findIndex((task) => task.id === id);
+    await reorder();
+    check(orderOf("task-13") < orderOf("task-1"), "Filtered Kanban must reorder against the next visible card");
+    const kanbanHandle = card("task-1");
+    kanbanHandle.focus();
+    await key("Space", kanbanHandle);
+    await key("ArrowRight");
+    await key("Space");
+    check(taskBoardStatus(stored().find((task) => task.id === "task-1")!) === "inProgress", "Filtered Kanban must allow status changes");
+    const view = document.querySelector('[aria-label="Task view"]')!;
+    const list = [...view.querySelectorAll("button")].find((item) => item.textContent?.trim() === "List")!;
+    await act(async () => list.click()); await settle();
+    const listHandle = card("task-1");
+    await scrollTo(listHandle);
+    listHandle.focus();
+    const before = orderOf("task-1");
+    await key("Space", listHandle);
+    await key("ArrowDown");
+    await key("Space");
+    check(orderOf("task-1") > before, "Filtered List must allow moving a task down");
+    check(stored().length === tasks.length && search.value === '"Card 1"', "Dragging must retain hidden tasks and the active filter");
+    document.getElementById("result")!.textContent = "PASS: Filtered Kanban and List drag-and-drop.";
+  } else {
   check(document.querySelectorAll(".task-board-card").length === tasks.length, "Render all 200 cards");
   check(!card().textContent?.includes("Inbox"), "Cards must not repeat the column status");
   const priority = card().querySelector<HTMLElement>('[title="Priority: High"]');
@@ -191,6 +230,7 @@ try {
   check(writes === blankWrites + 1, "Cancel must not persist task changes");
   check(new Set(stored().map((task) => task.id)).size === tasks.length, "All task IDs must survive");
   document.getElementById("result")!.textContent = "PASS: 200 cards, no hover writes, Escape cancels, final status saved once with chat settings preserved, 12 repeated lane drops, keyboard reorder, mouse crossing 8 lanes, empty/populated lane drops, readable dragged card, pointer-based highlighting, insertion markers, blank-space append, no missing or duplicate tasks.";
+  }
 } catch (error) {
   document.getElementById("result")!.textContent = `FAIL: ${error instanceof Error ? error.stack : error}`;
   throw error;

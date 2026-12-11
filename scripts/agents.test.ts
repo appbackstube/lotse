@@ -13,6 +13,11 @@ assert.deepEqual(normalizeAgents(null), []);
 assert.equal(normalizeAgent({ ...agent, prompt: "x".repeat(20_000) })?.prompt.length, 20_000);
 assert.equal(newAgent().prompt, "");
 assert.notEqual(newAgent().id, newAgent().id);
+const agentWithMessage = { ...agent, switchMessage: "Review the changes.\nReport findings." };
+assert.deepEqual(normalizeAgent(JSON.parse(JSON.stringify(agentWithMessage))), agentWithMessage);
+assert.deepEqual(normalizeAgent({ ...agent, switchMessage: " \n " }), agent);
+assert.equal(normalizeAgent({ ...agent, switchMessage: "x".repeat(20_001) }), null);
+assert.equal(normalizeAgent({ ...agent, switchMessage: 123 }), null);
 
 const task = normalizeTask({ id: "task", title: "Plan", chatAgent: agent, chatMessages: [{ body: "Old chat" }], agentThreadId: "old-thread" })!;
 assert.deepEqual(task.chatAgent, agent);

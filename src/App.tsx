@@ -1,4 +1,5 @@
 import { isChatUpload } from "./chatAttachments";
+import { ChatAssetNames, ChatUploads } from "./components/ChatAttachments";
 import { useTelegram, type TelegramUpdate } from "./useTelegram";
 import { addTelegramEntry, changeTelegramPhase, readTelegramJournal, telegramJournalKey, updateTelegramJournal } from "./telegramJournal";
 import { formatTelegramMessage } from "./telegramFormat";
@@ -97,6 +98,7 @@ import {
   Route,
   Pause,
   Bot,
+  CalendarDays,
   Check,
   CircleAlert,
   ChevronDown,
@@ -134,6 +136,7 @@ import {
   Square,
   Terminal,
   Trash2,
+  Archive,
   Volume2,
   X,
 } from "lucide-react";
@@ -141,6 +144,7 @@ import "@xterm/xterm/css/xterm.css";
 import "@mdxeditor/editor/style.css";
 import "./App.css";
 import { fileStore } from "./fileStore";
+import { loadArchivedTasks } from "./tasks";
 import { agentChatConfig, agentsStorageKey, approvalForAgent, approvalReviewerLabels, defaultAgentStorageKey, newAgent, normalizeAgents, switchChatAgent, type ApprovalOverride, type ApprovalReviewer, type ChatAgent } from "./agents";
 import { ModelPicker } from "./components/ModelPicker";
 import { AgentAttentionStack, type AgentAttentionRequest } from "./components/AgentAttentionStack";
@@ -203,6 +207,10 @@ import type {
 import { branchPrefixStorageKey, defaultBranchStartStorageKey, loadDefaultBranchStart, saveDefaultBranchStart, loadBranchPrefix, saveBranchPrefix, taskNewBranchName, taskColors, taskStorageKey, customFieldsStorageKey, filterVisibleTasks, hasTaskCustomFieldLineBreaks, loadCloseKanbanModalOnOutsideClick, loadCollapsedTaskIds, loadOpenNewTaskInDrawer, loadTaskCustomFields, loadTaskLocationDefault, loadTaskView, loadTasks, mergeMcpTaskUpdates, moveTask, moveTaskCustomField, moveTaskProjected, moveTaskToBoardIndex, moveTaskWithinStatus, normalizeTask, removeTaskCustomFieldValues, saveCloseKanbanModalOnOutsideClick, saveCollapsedTaskIds, saveOpenNewTaskInDrawer, saveTaskCustomFields, saveTaskLocationDefault, saveTaskView, saveTasks, timestampTaskUpdates, taskAssetAttachments, taskBoardStatus, taskCustomFieldUrl, taskListMetadata, taskMcpContext, taskLocationFields, taskStartEditable, taskStartSelected, taskSubtreeIds, toggleTaskCommentCheckbox, type TaskBoardStatus, type TaskLocation, type TaskView } from "./tasks";
 
 const TelegramSettings = lazy(() => import("./components/TelegramSettings").then((module) => ({ default: module.TelegramSettings })));
+const CalendarWorkspace = lazy(() => import("./components/CalendarWorkspace"));
+const TaskArchive = lazy(() => import("./components/TaskArchive"));
+const workspaceModes = ["workspace", "tasks", "calendar", "memory"] as const;
+type WorkspaceMode = (typeof workspaceModes)[number];
 const AgentsSettings = lazy(() => import("./components/AgentsSettings").then((module) => ({ default: module.AgentsSettings })));
 const PlaybooksSettings = lazy(() => import("./components/PlaybooksSettings").then((module) => ({ default: module.PlaybooksSettings })));
 const message = (reason: unknown) =>
@@ -804,16 +812,6 @@ function TaskCommentMarkdown({ body, onChange }: { body: string; onChange: (body
   }}>{body}</ReactMarkdown>, [body]);
 }
 
-function ChatUploads({ images, removable, onRemove }: { images: ChatAttachment[]; removable?: boolean; onRemove?: (path: string) => void }) {
-  const attached = images.filter(isChatUpload);
-  return attached.length ? <div className="chat-images">{attached.map((image) => <div key={image.path} className="chat-image">{image.kind === "image" ? <img src={convertFileSrc(image.path)} alt={image.name} /> : <div className="chat-file-icon"><FileText size={28} aria-hidden="true" /></div>}<span title={image.name}>{image.name}</span>{removable && <button type="button" onClick={() => onRemove?.(image.path)} aria-label={`Remove ${image.name}`}><X size={12} /></button>}</div>)}</div> : null;
-}
-
-function ChatAssetNames({ attachments }: { attachments: ChatAttachment[] }) {
-  const assets = attachments.filter((attachment): attachment is Extract<ChatAttachment, { kind: "taskAsset" }> => attachment.kind === "taskAsset");
-  return assets.length ? <div className="flex flex-wrap gap-1.5">{assets.map((asset) => <span key={asset.id} className="rounded-md border border-[#294536] bg-[#111A15] px-2 py-1 text-xs text-[#7C9B88]">{asset.name}</span>)}</div> : null;
-}
-
 const taskImagePaths = (task: RepositoryTask) => [...task.attachments, ...task.chatMessages.flatMap((message) => message.attachments ?? [])].flatMap((attachment) => isChatUpload(attachment) ? [attachment.path] : []);
 const taskQueueKey = (root: string, taskId: string) => JSON.stringify([root, "task", taskId]);
 const reviewQueueKey = (review: ReviewSession) => JSON.stringify([review.repoPath, review.mode, review.baseRef, review.compareRef, ...(review.mode === "workingCopy" ? [review.baseOid] : [])]);
@@ -1003,8 +1001,8 @@ function TaskCreateRow({ depth, value, parent, onChange, onSubmit }: { depth: nu
   </form>;
 }
 
-function SortableTask({ id, index, disabled, children }: { id: string; index: number; disabled?: boolean; children: (bindings: { ref: (element: Element | null) => void; handleRef: (element: Element | null) => void; isDragging: boolean }) => ReactNode }) {
-  const { ref, handleRef, isDragging } = useSortable({ id, index, disabled, group: "repository-tasks", type: "repository-task", transition: { duration: 180, easing: "cubic-bezier(.2,.8,.2,1)", idle: true } });
+function SortableTask({ id, index, children }: { id: string; index: number; children: (bindings: { ref: (element: Element | null) => void; handleRef: (element: Element | null) => void; isDragging: boolean }) => ReactNode }) {
+  const { ref, handleRef, isDragging } = useSortable({ id, index, group: "repository-tasks", type: "repository-task", transition: { duration: 180, easing: "cubic-bezier(.2,.8,.2,1)", idle: true } });
   return children({ ref, handleRef, isDragging });
 }
 
@@ -1760,6 +1758,7 @@ function TaskDescriptionImage({ src, alt, width, height, preview }: Pick<Compone
   return <img src={resolved || undefined} alt={alt ?? ""} width={width} height={height} />;
 }
 
+
 function TaskDescriptionEditor({ value, onChange, github }: { value: string; onChange: (value: string) => void; github?: GitHubLink }) {
   const [imageError, setImageError] = useState("");
   const containerRef = useRef<HTMLDivElement>(null);
@@ -1976,6 +1975,8 @@ function TaskDetailsPanel({ task, commentDrafts, commentSortDefault, active, bra
     if ((value.startsWith("remote:") || value.startsWith("existing-remote:")) && branches.includes(branch)) return `${branch} (remote)`;
     return branch;
   };
+  const commentForm = task && <TaskCommentForm key={`comment-form-${task.id}`} taskId={task.id} drafts={commentDrafts} onAdd={onAddComment} />;
+  const commentList = task && <Fragment key="comment-list">{task.comments.length === 0 ? <p className="text-xs text-[#7C9B88]">No comments yet.</p> : <ol className="space-y-2">{sortTaskComments(task.comments, commentSort).map((comment) => <li key={comment.id} data-search-comment={comment.id} className="task-details-control px-3 py-2.5"><div className="mb-2 flex items-center justify-between gap-2 text-xs text-[#7C9B88]"><span className="font-semibold">{comment.author === "agent" ? "Agent" : "You"}</span><div className="flex items-center gap-2"><time dateTime={new Date(comment.createdAt).toISOString()}>{new Date(comment.createdAt).toLocaleString()}</time><button type="button" onClick={() => onDeleteComment(comment.id)} aria-label={`Delete ${comment.author} comment`} title="Delete comment" className="grid size-6 place-items-center rounded-md text-[#7C9B88] hover:bg-[#294536] hover:text-[#FB7185]"><Trash2 size={13} /></button></div></div><div className="chat-markdown task-comment-markdown text-sm text-[#E8FFF0]"><TaskCommentMarkdown body={comment.body} onChange={(body) => onUpdateComment(comment.id, body)} /></div></li>)}</ol>}</Fragment>;
   return <section className="relative flex h-full min-h-0 min-w-0 flex-col border-l border-[#294536] bg-[var(--ios-grouped-background)]" aria-label="Task details">
     {!task ? <p className="p-5 text-sm text-[#7C9B88]">Select a task to see its details.</p> : <div data-search-task={task.id} className="task-details-form min-h-0 flex-1 overflow-y-auto">
       <label className="task-details-title"><span className="sr-only">Task title</span><TaskDetailsTitleInput key={task.id} value={task.title} onChange={onTitleChange} /></label>
@@ -2028,8 +2029,7 @@ function TaskDetailsPanel({ task, commentDrafts, commentSortDefault, active, bra
       </div>
       <section className="space-y-3" aria-label="Task comments">
         <div className="flex items-center justify-between gap-2"><h3 className="task-details-heading">Comments</h3><Select value={commentSort} onValueChange={(value) => { if (value === "oldest" || value === "newest") setCommentSort(value); }}><SelectTrigger className="h-9 w-40" aria-label="Sort task comments"><SelectValue>{(value) => value === "newest" ? "Newest first" : "Oldest first"}</SelectValue></SelectTrigger><SelectContent><SelectItem value="newest">Newest first</SelectItem><SelectItem value="oldest">Oldest first</SelectItem></SelectContent></Select></div>
-        {task.comments.length === 0 ? <p className="text-xs text-[#7C9B88]">No comments yet.</p> : <ol className="space-y-2">{sortTaskComments(task.comments, commentSort).map((comment) => <li key={comment.id} data-search-comment={comment.id} className="task-details-control px-3 py-2.5"><div className="mb-2 flex items-center justify-between gap-2 text-xs text-[#7C9B88]"><span className="font-semibold">{comment.author === "agent" ? "Agent" : "You"}</span><div className="flex items-center gap-2"><time dateTime={new Date(comment.createdAt).toISOString()}>{new Date(comment.createdAt).toLocaleString()}</time><button type="button" onClick={() => onDeleteComment(comment.id)} aria-label={`Delete ${comment.author} comment`} title="Delete comment" className="grid size-6 place-items-center rounded-md text-[#7C9B88] hover:bg-[#294536] hover:text-[#FB7185]"><Trash2 size={13} /></button></div></div><div className="chat-markdown task-comment-markdown text-sm text-[#E8FFF0]"><TaskCommentMarkdown body={comment.body} onChange={(body) => onUpdateComment(comment.id, body)} /></div></li>)}</ol>}
-        <TaskCommentForm key={task.id} taskId={task.id} drafts={commentDrafts} onAdd={onAddComment} />
+        {commentSort === "newest" ? [commentForm, commentList] : [commentList, commentForm]}
       </section>
     </div>}
     <Dialog open={!!expandedAsset} onOpenChange={(open) => { if (!open) setPreviewAsset(null); }}>
@@ -2495,9 +2495,10 @@ function App() {
   const [aiChatPlan, setAiChatPlan] = useState<AiChatPlan | null>(null);
   const [agentUserInput, setAgentUserInput] = useState<AgentUserInput | null>(null);
   const [zenMode, setZenMode] = useState(false);
-  const [workspaceMode, setWorkspaceMode] = useState<"workspace" | "tasks" | "memory">("workspace");
+  const [workspaceMode, setWorkspaceMode] = useState<WorkspaceMode>("workspace");
+  const calendarMode = workspaceMode === "calendar";
   const tasksTabActive = workspaceMode === "tasks";
-  const taskMode = tasksTabActive || (workspaceMode === "workspace" && boardDrawerOpen);
+  const taskMode = tasksTabActive || ((workspaceMode === "workspace" || calendarMode) && boardDrawerOpen);
   const inlineTaskMode = tasksTabActive && taskView === "list" && !zenMode;
   const boardMode = taskMode && !zenMode;
   const memoryMode = workspaceMode === "memory";
@@ -2520,7 +2521,7 @@ function App() {
     if (!searchArchive) return;
     return revealSearchSource(() => document.querySelector<HTMLElement>(`[data-archive-message="${CSS.escape(searchArchive.messageId)}"]`), searchArchive.query);
   }, [searchArchive]);
-  const modeSwitchRef = useRef<(mode: "workspace" | "tasks" | "memory") => void>(() => {});
+  const modeSwitchRef = useRef<(mode: WorkspaceMode) => void>(() => {});
   const [branchPrefix, setBranchPrefix] = useState(() => repository ? loadBranchPrefix(repository.rootPath) : "feature/");
   useEffect(() => { setBranchPrefix(repositoryRoot ? loadBranchPrefix(repositoryRoot) : "feature/"); }, [repositoryRoot]);
   const [defaultBranchStart, setDefaultBranchStart] = useState(() => repository ? loadDefaultBranchStart(repository.rootPath) : null);
@@ -2554,6 +2555,9 @@ function App() {
   const syncMcpContextRef = useRef<() => Promise<void>>(async () => {});
   const mcpContextRootRef = useRef<string | null | undefined>(undefined);
   const taskDeletionBusyRef = useRef(false);
+  const [taskArchiveOpen, setTaskArchiveOpen] = useState(false);
+  const [taskArchiveBusy, setTaskArchiveBusy] = useState(false);
+  const [taskArchiveReport, setTaskArchiveReport] = useState<{ root: string; summary: string; skipped: string[] } | null>(null);
   const githubInbox = useGitHubInbox({
     rootPath: repository?.rootPath, ready: !!repository && taskStorageRoot === repository.rootPath, tasks, setTasks,
     makeTask: (item) => normalizeTask({ id: crypto.randomUUID(), title: item.title, ...taskLocationFields(taskLocationDefault, repository ? loadDefaultBranchStart(repository.rootPath) : null),
@@ -2696,7 +2700,7 @@ function App() {
     return { mode: "auto", attachments: [...attachments, ...aiChatUploads] };
   }, [selectedFile, selection, aiChatUploads]);
   const activeQueueKey = taskMode ? selectedTaskId && repository ? taskQueueKey(repository.rootPath, selectedTaskId) : null : review ? reviewQueueKey(review) : null;
-  const visibleSpeechChat = repository && !settingsOpen && !memoryMode
+  const visibleSpeechChat = repository && !settingsOpen && !memoryMode && !calendarMode
     && (!taskMode || (selectedTaskId && (!boardMode || ((inlineTaskMode || boardDrawerOpen) && boardChatHost)))) ? activeQueueKey : null;
   const visibleSpeechChatRef = useRef(visibleSpeechChat);
   useLayoutEffect(() => {
@@ -2962,6 +2966,8 @@ function App() {
     setApprovalReviewerOverrides({});
     setTaskView(root ? loadTaskView(root) : "list");
     setTaskFilter("");
+    setTaskArchiveOpen(false);
+    setTaskArchiveReport(null);
     setBoardDrawerOpen(false);
     setBoardAddingSubtaskId(null);
     tasksRef.current = root ? loadTasks(root, chatDefaults) : [];
@@ -3105,9 +3111,10 @@ function App() {
   useEffect(() => {
     const switchWorkspace = (event: KeyboardEvent) => {
       if (!repository || settingsOpen || !(event.metaKey || event.ctrlKey)) return;
-      if (event.key !== "1" && event.key !== "2" && event.key !== "3") return;
+      const mode = /^[1-4]$/.test(event.key) ? workspaceModes[Number(event.key) - 1] : undefined;
+      if (!mode) return;
       event.preventDefault();
-      modeSwitchRef.current(event.key === "1" ? "workspace" : event.key === "2" ? "tasks" : "memory");
+      modeSwitchRef.current(mode);
     };
     window.addEventListener("keydown", switchWorkspace);
     return () => window.removeEventListener("keydown", switchWorkspace);
@@ -3669,7 +3676,7 @@ function App() {
       });
     })();
   };
-  const selectWorkspaceMode = (mode: "workspace" | "tasks" | "memory") => {
+  const selectWorkspaceMode = (mode: WorkspaceMode) => {
     if (mode === workspaceMode) return;
     discardFileEdit(() => { setZenMode(false); setBoardDrawerOpen(false); setWorkspaceMode(mode); });
   };
@@ -4849,6 +4856,7 @@ function App() {
   };
 
   const sendTaskMessage = async (task: RepositoryTask, mode = task.chatMode, promptOverride?: string, queuedItem?: QueuedChatMessage, schedule?: PromptSchedule, playbook?: UsageItem): Promise<boolean> => {
+    if (taskDeletionBusyRef.current || !tasksRef.current.some((current) => current.id === task.id)) return false;
     if (taskGitAction) { setError("Wait for the task Git operation to finish before starting an agent."); return false; }
     const prompt = (promptOverride ?? taskDrafts[task.id] ?? "").trim();
     const selectedAssets = taskAssetAttachments(task, taskAssetSelections[task.id] ?? []);
@@ -5601,9 +5609,9 @@ function App() {
   const selectChatAgent = (agent: ChatAgent | null) => {
     const task = taskMode ? selectedTask : null;
     const current = task ?? reviewRef.current;
-    if (!current || (taskMode && !task) || JSON.stringify(current.chatAgent ?? null) === JSON.stringify(agent)) return;
-    if (task ? !!taskRunsRef.current[task.id] || taskStartingRef.current.has(task.id) : aiChatRunningRef.current) return;
-    const key = task && repository ? taskQueueKey(repository.rootPath, task.id) : reviewQueueKey(reviewRef.current!);
+    if (!repository || !current || (taskMode && !task) || JSON.stringify(current.chatAgent ?? null) === JSON.stringify(agent)) return;
+    if (task ? !!taskRunsRef.current[task.id] || taskStartingRef.current.has(task.id) : aiChatRunningRef.current || workspaceChatFinishingRef.current) return;
+    const key = task ? taskQueueKey(repository.rootPath, task.id) : reviewQueueKey(reviewRef.current!);
     if (queueBusyRef.current.has(key) || chatQueuesRef.current[key]?.some((item) => item.pipeline)) return;
     if (agent) void recordUsage({ id: crypto.randomUUID(), kind: "role", at: Date.now(), agent: { id: agent.id, title: agent.title } }).catch((reason) => setError(`Usage could not be saved: ${message(reason)}`));
     setApprovalReviewerOverrides((current) => {
@@ -5614,13 +5622,24 @@ function App() {
     for (const item of chatQueuesRef.current[key] ?? []) removeQueued(key, item.id, true);
     setVariablePrompt(null);
     setError("");
+    const model = agent?.modelConfig?.model ?? task?.chatModel ?? aiChatModel;
+    const effort = agent?.modelConfig?.effort ?? task?.chatEffort ?? aiChatEffort;
+    const queueSwitchMessage = () => {
+      if (!agent?.switchMessage) return;
+      const item: QueuedChatMessage = { id: crypto.randomUUID(), body: agent.switchMessage, context: { mode: "auto", attachments: [] }, selection: null, mode: task?.chatMode ?? aiChatMode, model, effort };
+      changeQueue(key, (items) => [...items, item]);
+      setQueuePaused(key, false);
+      queueDispatchRef.current(key);
+    };
     if (task) {
       void removeTaskImages(task);
       updateTask(task.id, (current) => ({ ...switchChatAgent(current, agent), attachments: [], planReady: false, unreadAgentResult: false }));
       setTaskDrafts((current) => ({ ...current, [task.id]: "" }));
       setTaskAssetSelections((current) => ({ ...current, [task.id]: [] }));
+      if (tasksRef.current.find((entry) => entry.id === task.id)?.chatAgent === agent) queueSwitchMessage();
     } else {
-      void persistReview({ ...switchChatAgent(reviewRef.current!, agent), chatConfig: agent?.modelConfig ?? { model: aiChatModel, effort: aiChatEffort } });
+      const next = { ...switchChatAgent(reviewRef.current!, agent), chatConfig: { model, effort } };
+      void persistReview(next).then((saved) => { if (saved && reviewRef.current === next) queueSwitchMessage(); });
       if (agent?.modelConfig) { setAiChatModel(agent.modelConfig.model); setAiChatEffort(agent.modelConfig.effort); }
       setAiChatDraft("");
       setAiChatPlan(null);
@@ -6062,13 +6081,16 @@ function App() {
   const parsedTaskFilter = useMemo(() => parseTaskFilter(taskFilter, taskFilterOptions), [taskFilter, taskFilterOptions]);
   const isTaskFilterActive = !!taskFilter.trim();
   const filteredTasks = useMemo(() => parsedTaskFilter.error ? [] : tasks.filter((task) => matchesTaskFilter(task, parsedTaskFilter.conditions, boardStatusColumns)), [tasks, parsedTaskFilter, boardStatusColumns]);
+  const filteredTaskIds = useMemo(() => isTaskFilterActive ? new Set(filteredTasks.map((task) => task.id)) : undefined, [filteredTasks, isTaskFilterActive]);
   const filteredBoardGroups = useMemo(() => boardGroups.map((group) => ({ ...group, tasks: group.tasks.filter((task) => filteredTasks.includes(task)) })), [boardGroups, filteredTasks]);
   const renderStatusOptions = (status: TaskBoardStatus, label: string) => {
     const ids = statusDeletionIds.get(status)!;
+    const columnTasks = boardGroups.find((group) => group.status === status)?.tasks ?? [];
     const deletionLocked = !!taskFilter.trim() || !ids.size || [...ids].some((id) => protectedTaskIds.has(id));
     return <DropdownMenu>
       <DropdownMenuTrigger aria-label={`Options for ${label} column`} className="flex h-7 items-center gap-1 px-1 text-[#7C9B88]"><Ellipsis size={15} /></DropdownMenuTrigger>
       <DropdownMenuContent align="end" className="min-w-44 whitespace-nowrap">
+        <DropdownMenuItem disabled={taskArchiveBusy || !!taskFilter.trim() || !columnTasks.length} onClick={() => { void confirmArchiveTasks(columnTasks, { status, label }); }}><Archive size={14} /> Archive all tasks</DropdownMenuItem>
         <DropdownMenuItem variant="destructive" disabled={deletionLocked} onClick={() => confirmDeleteTasks(ids)}><Trash2 size={14} /> Delete all cards</DropdownMenuItem>
       </DropdownMenuContent>
     </DropdownMenu>;
@@ -6399,6 +6421,58 @@ function App() {
     setBoardFolderError("");
     void invoke("open_task_folder", { taskId: selectedTask.worktree ? selectedTask.id : null, terminal }).catch((reason) => setBoardFolderError(message(reason)));
   };
+  const confirmArchiveTasks = async (candidates: RepositoryTask[], column?: { status: TaskBoardStatus; label: string }) => {
+    const root = repositoryRef.current?.rootPath;
+    if (!root || !candidates.length || taskArchiveBusy || taskDeletionBusyRef.current) return;
+    type ArchiveResult = { eligible: string[]; skipped: Record<string, string>; saved: { value: string; revision: number } | null };
+    const report = (summary: string, skipped: Record<string, string>) => {
+      if (repositoryRef.current?.rootPath !== root) return;
+      setTaskArchiveReport({ root, summary, skipped: candidates.flatMap((task) => skipped[task.id] ? [`${task.title}: ${skipped[task.id]}`] : []) });
+    };
+    const run = async (ids: string[], preview: boolean) => {
+      const skipped: Record<string, string> = {};
+      const taskIds = ids.filter((id) => {
+        if (taskRunsRef.current[id] || taskStartingRef.current.has(id)) skipped[id] = "Task is running.";
+        else if (chatQueuesRef.current[taskQueueKey(root, id)]?.length) skipped[id] = "Task has queued messages.";
+        return !skipped[id];
+      });
+      if (!taskIds.length) return { eligible: [], skipped, saved: null };
+      await fileStore.flush();
+      const result = await invoke<ArchiveResult>("archive_tasks", { repositoryRoot: root, taskIds, columnStatus: column?.status, preview });
+      return { ...result, skipped: { ...skipped, ...result.skipped } };
+    };
+    const apply = async (eligible: string[], skipped: Record<string, string>) => {
+      if (repositoryRef.current?.rootPath !== root || taskDeletionBusyRef.current) return;
+      taskDeletionBusyRef.current = true;
+      setTaskArchiveBusy(true);
+      try {
+        const result = await run(eligible, false);
+        if (result.saved) fileStore.acceptRepositoryTasks(taskStorageKey(root), result.saved);
+        if (repositoryRef.current?.rootPath === root && selectedTaskId && result.eligible.includes(selectedTaskId)) {
+          setSelectedTaskId(null);
+          setBoardDrawerOpen(false);
+        }
+        report(`Archived ${result.eligible.length} of ${candidates.length} tasks.`, { ...skipped, ...result.skipped });
+      } catch (reason) { report(`Could not finish archiving: ${message(reason)}`, skipped); }
+      finally { taskDeletionBusyRef.current = false; setTaskArchiveBusy(false); }
+    };
+    setTaskArchiveBusy(true);
+    try {
+      const { eligible, skipped } = await run(candidates.map((task) => task.id), true);
+      if (repositoryRef.current?.rootPath !== root) return;
+      if (!eligible.length) { report("No tasks can be archived.", skipped); return; }
+      const scope = column ? ` in ${column.label}` : "";
+      const skippedCount = candidates.length - eligible.length;
+      setConfirmation({
+        title: `Archive ${eligible.length === 1 ? "1 task" : `${eligible.length} tasks`}${scope}?`,
+        description: `Task history and attachments stay in the read-only archive. Local task worktrees and ignored files inside them are removed; Git branches stay. Archived tasks cannot be reopened.${skippedCount ? `\n\n${skippedCount} unavailable ${skippedCount === 1 ? "task will" : "tasks will"} be skipped.` : ""}`,
+        actionLabel: eligible.length === 1 ? "Archive task" : "Archive tasks",
+        action: () => { void apply(eligible, skipped); },
+      });
+    } catch (reason) { report(`Could not check tasks: ${message(reason)}`, {}); }
+    finally { setTaskArchiveBusy(false); }
+  };
+  const renderArchiveTaskOption = (task: RepositoryTask) => <DropdownMenuItem disabled={taskArchiveBusy} onClick={() => { void confirmArchiveTasks([task]); }}><Archive size={14} /> Archive task</DropdownMenuItem>;
   const renderTaskOptions = (task: RepositoryTask) => <DropdownMenu>
     <DropdownMenuTrigger aria-label={`Options for ${task.title}`} title="Task options" className="grid size-6 shrink-0 place-items-center rounded text-[#7C9B88] hover:bg-[#294536]"><Ellipsis size={14} /></DropdownMenuTrigger>
     <DropdownMenuContent align="end" className="min-w-44">
@@ -6407,11 +6481,11 @@ function App() {
       <DropdownMenuGroup><DropdownMenuLabel>Status</DropdownMenuLabel>{boardStatusColumns.map(({ id, label }) => <DropdownMenuItem key={id} onClick={() => setTaskStatus(task.id, id)}>{label}{taskBoardStatus(task) === id && <Check className="ml-auto" />}</DropdownMenuItem>)}</DropdownMenuGroup>
       <DropdownMenuGroup><DropdownMenuLabel>Color</DropdownMenuLabel>{taskColors.map((item) => <DropdownMenuItem key={item.value} onClick={() => updateTask(task.id, (current) => ({ ...current, color: item.value }))}><span className={`task-color-dot ${item.value === "clear" ? "task-color-dot-clear" : ""}`} style={{ backgroundColor: item.color }} />{item.label}{task.color === item.value && <Check className="ml-auto" />}</DropdownMenuItem>)}</DropdownMenuGroup>
       <DropdownMenuSeparator />
+      {renderArchiveTaskOption(task)}
       <DropdownMenuItem variant="destructive" disabled={protectedTaskIds.has(task.id)} onClick={() => confirmDeleteTasks(taskSubtreeIds(tasks, [task.id]))}><Trash2 size={14} /> Delete task</DropdownMenuItem>
     </DropdownMenuContent>
   </DropdownMenu>;
   const endTaskDrag = (event: DragEndEvent) => {
-    if (taskFilter.trim()) return;
     const { source, target, position } = event.operation;
     if (event.canceled || !source || !target) return;
     const task = tasks.find((item) => item.id === String(source.id));
@@ -6439,7 +6513,7 @@ function App() {
     if (!sourceTask) return null;
     if (source.id === target.id) return { status: taskBoardStatus(sourceTask), taskId: null, position: "after" as const };
     let targetTask = tasks.find((task) => task.id === String(target.id));
-    const group = boardGroups.find((group) => group.key === target.id);
+    const group = filteredBoardGroups.find((group) => group.key === target.id);
     const status = group?.status ?? (targetTask ? taskBoardStatus(targetTask) : null);
     if (!status) return null;
     let dropPosition: "before" | "after" = "before";
@@ -6471,7 +6545,6 @@ function App() {
   const endBoardDrag = (event: DragEndEvent) => {
     const { source, target } = event.operation;
     setBoardDropTarget(null);
-    if (taskFilter.trim()) return;
     if (event.canceled || !source || !target) return;
     if (source.id === target.id) {
       if (!isSortable(source) || source.index === source.initialIndex && source.group === source.initialGroup) return;
@@ -6479,7 +6552,7 @@ function App() {
       if (!group) return;
       const status = group.status;
       if (tasks.find((task) => task.id === String(source.id) && taskBoardStatus(task) !== status)) setTaskStatus(String(source.id), status);
-      setTasks((current) => moveTaskToBoardIndex(current, String(source.id), { status }, source.index));
+      setTasks((current) => moveTaskToBoardIndex(current, String(source.id), { status }, source.index, filteredTaskIds));
       return;
     }
     const destination = boardDragTarget(event.operation);
@@ -6518,9 +6591,10 @@ function App() {
           <DropdownMenu>
             <DropdownMenuTrigger disabled={!selectedTask} className="task-modal-icon" aria-label="Task actions" title="Task actions"><Ellipsis size={18} /></DropdownMenuTrigger>
             <DropdownMenuContent align="end" className="w-52">
-              <DropdownMenuItem onClick={() => setZenMode(true)}><Maximize2 size={14} /> Enter Zen Mode</DropdownMenuItem>
+              {!calendarMode && <DropdownMenuItem onClick={() => setZenMode(true)}><Maximize2 size={14} /> Enter Zen Mode</DropdownMenuItem>}
               <DropdownMenuItem disabled={!selectedTask?.chatMessages.length && !(activeQueueKey && chatQueues[activeQueueKey]?.length) || !!selectedTaskRun} onClick={() => { if (selectedTask) clearTaskChat(selectedTask); }}><RotateCcw size={14} /> Clear conversation</DropdownMenuItem>
               <DropdownMenuSeparator />
+              {selectedTask && renderArchiveTaskOption(selectedTask)}
               <DropdownMenuItem variant="destructive" disabled={!selectedTask || protectedTaskIds.has(selectedTask.id)} onClick={() => { if (selectedTask) confirmDeleteTasks(taskSubtreeIds(tasks, [selectedTask.id])); }}><Trash2 size={14} /> Delete task</DropdownMenuItem>
             </DropdownMenuContent>
           </DropdownMenu>
@@ -6593,7 +6667,8 @@ function App() {
           >
             {Object.keys(taskRuns).length ? <LoaderCircle size={14} className="animate-spin" /> : <ListTodo size={14} />} Tasks
           </button>
-          <button type="button" onClick={() => selectWorkspaceMode("memory")} aria-pressed={memoryMode} aria-keyshortcuts="Meta+3 Control+3" className="workspace-mode-button" title="Memory (⌘3 / Ctrl+3)"><FileText size={14} /> Memory</button>
+          <button type="button" onClick={() => selectWorkspaceMode("calendar")} aria-pressed={calendarMode} aria-keyshortcuts="Meta+3 Control+3" className="workspace-mode-button" title="Calendar (⌘3 / Ctrl+3)"><CalendarDays size={14} /> Calendar</button>
+          <button type="button" onClick={() => selectWorkspaceMode("memory")} aria-pressed={memoryMode} aria-keyshortcuts="Meta+4 Control+4" className="workspace-mode-button" title="Memory (⌘4 / Ctrl+4)"><FileText size={14} /> Memory</button>
         </div>}
         <div className="ios-nav-actions relative flex shrink-0 items-center justify-end gap-1">
           {repository && taskStorageRoot === repository.rootPath && <SpotlightSearch key={repository.rootPath} repositoryRoot={repository.rootPath} repositoryName={repository.name} tasks={tasks} review={review} onOpening={() => { window.dispatchEvent(new Event("flush-task-fields")); }} onNavigate={openSearchDocument} />}
@@ -6978,20 +7053,20 @@ function App() {
             </section>
           </div>
           <div hidden={settingsPage !== "diagnostics"} data-settings-page="diagnostics">
-            <section className="mt-10 pb-8">
-              <h2 className="mb-4 text-[17px] font-semibold text-[#E8FFF0]">Troubleshooting</h2>
-              <div className="overflow-hidden rounded-xl border border-[#294536] bg-[#111A15] px-5 py-5 sm:flex sm:items-center sm:justify-between sm:gap-5">
-                <div><h3 className="font-semibold text-[#E8FFF0]">Agent diagnostics</h3><p className="mt-1 text-sm text-[#7C9B88]">View troubleshooting information for the bundled Codex agent.</p></div>
-                <button type="button" onClick={() => void invoke("agent_open_diagnostics")} className="secondary-button mt-4 sm:mt-0">Open diagnostics</button>
-              </div>
-              <PerformanceDiagnostics />
-            </section>
+            <PerformanceDiagnostics />
           </div>
         </SettingsLayout>
       )}
+      {calendarMode && !settingsOpen && repository && <Suspense fallback={<p role="status" className="p-4">Loading calendar…</p>}>
+        {workspaceErrorBanner}
+        <CalendarWorkspace key={repository.rootPath} repositoryRoot={repository.rootPath} tasks={tasks} onOpenTask={(taskId) => {
+          const task = tasksRef.current.find(({ id }) => id === taskId);
+          if (task) openBoardTask(task, "detail");
+        }} />
+      </Suspense>}
       <div
         ref={taskGridRef}
-        className={`${settingsOpen ? "hidden " : ""}grid min-h-0 flex-1`}
+        className={`${settingsOpen || calendarMode ? "hidden" : "grid"} min-h-0 flex-1`}
         style={{
           gridTemplateColumns: memoryMode && repository
             ? `${sidebarWidths.left}px minmax(0, 1fr)`
@@ -7107,7 +7182,7 @@ function App() {
           {tasksTabActive ? (
             <>
               <div className="ios-file-sidebar-header task-list-header flex shrink-0 items-center justify-between gap-3">
-                <div className="flex min-w-0 flex-1 flex-wrap items-center gap-3"><h2>Tasks</h2><div role="group" aria-label="Task view" className="task-view-switch"><button type="button" aria-pressed={taskView === "list"} onClick={() => { setTaskView("list"); setBoardDrawerOpen(false); setBoardAddingSubtaskId(null); }}><ListTodo size={14} /> List</button><button type="button" aria-pressed={taskView === "kanban"} onClick={() => { setTaskView("kanban"); setBoardDrawerOpen(false); }}><LayoutGrid size={14} /> Kanban</button><button type="button" aria-pressed={taskView === "gantt"} onClick={() => { setTaskView("gantt"); setBoardDrawerOpen(false); }}><ChartGantt size={14} /> Gantt</button></div><TaskFilter value={taskFilter} onChange={setTaskFilter} fields={taskFilterOptions} error={parsedTaskFilter.error} /></div>
+                <div className="flex min-w-0 flex-1 flex-wrap items-center gap-3"><h2>Tasks</h2><div role="group" aria-label="Task view" className="task-view-switch"><button type="button" aria-pressed={taskView === "list"} onClick={() => { setTaskView("list"); setBoardDrawerOpen(false); setBoardAddingSubtaskId(null); }}><ListTodo size={14} /> List</button><button type="button" aria-pressed={taskView === "kanban"} onClick={() => { setTaskView("kanban"); setBoardDrawerOpen(false); }}><LayoutGrid size={14} /> Kanban</button><button type="button" aria-pressed={taskView === "gantt"} onClick={() => { setTaskView("gantt"); setBoardDrawerOpen(false); }}><ChartGantt size={14} /> Gantt</button></div><TaskFilter value={taskFilter} onChange={setTaskFilter} fields={taskFilterOptions} error={parsedTaskFilter.error} /><button type="button" className="quiet-button px-2 py-1" onClick={() => setTaskArchiveOpen(true)}><Archive size={14} /> Archive</button></div>
                 <NewTaskButton key={repository?.rootPath} statuses={boardStatusColumns} defaultStatus={taskStatuses.defaultStatus} onCreate={({ status, ...draft }) => createTask(null, status, draft)} />
               </div>
               {taskView === "gantt" ? <TaskGantt tasks={filteredTasks} groups={filteredBoardGroups} onOpenTask={(task) => openBoardTask(task, "detail")} renderTaskOptions={renderTaskOptions} renderStatusOptions={(group) => renderStatusOptions(group.status, group.label)} renderAgentStatus={(task) => {
@@ -7135,7 +7210,7 @@ function App() {
                       const attention = taskAttention(task, run);
                       const color = taskColors.find((item) => item.value === task.color)!;
                       const visibleCustomFields = customFields.filter((field) => field.showOnCards && taskCustomFieldLabel(task, field));
-                      return <SortableBoardTask key={task.id} id={task.id} index={index} group={group.key}>{({ ref, isDragging }) => <div ref={taskFilter.trim() ? undefined : ref} tabIndex={0} role="group" data-drop-position={boardDropTarget?.taskId === task.id ? boardDropTarget.position : undefined} aria-label={taskFilter.trim() ? task.title : `Drag ${task.title}`} onClick={(event) => { if (event.currentTarget.contains(event.target as Node) && !event.defaultPrevented && !(event.target as HTMLElement).closest("button, input, textarea")) openBoardTask(task); }} className={`task-board-card rounded-lg border bg-[#0B110E] p-3 ${isDragging ? "task-row-dragging" : ""}`} style={{ borderLeftColor: task.color === "clear" ? undefined : color.color, borderLeftWidth: task.color === "clear" ? undefined : 3, cursor: taskFilter.trim() ? "default" : undefined }}>
+                      return <SortableBoardTask key={task.id} id={task.id} index={index} group={group.key}>{({ ref, isDragging }) => <div ref={ref} tabIndex={0} role="group" data-drop-position={boardDropTarget?.taskId === task.id ? boardDropTarget.position : undefined} aria-label={`Drag ${task.title}`} onClick={(event) => { if (event.currentTarget.contains(event.target as Node) && !event.defaultPrevented && !(event.target as HTMLElement).closest("button, input, textarea")) openBoardTask(task); }} className={`task-board-card rounded-lg border bg-[#0B110E] p-3 ${isDragging ? "task-row-dragging" : ""}`} style={{ borderLeftColor: task.color === "clear" ? undefined : color.color, borderLeftWidth: task.color === "clear" ? undefined : 3 }}>
                         <div className="flex items-start gap-2"><button type="button" onClick={() => openBoardTask(task)} className="pointer-events-none min-w-0 flex-1 break-words text-left text-sm font-medium text-[#E8FFF0] hover:underline">{task.title}<TaskNumber number={task.number} /></button>{renderTaskOptions(task)}</div>
                         {parent && <p className="mt-1 truncate text-[11px] text-[#7C9B88]" title={parent.title}>↳ {parent.title}</p>}
                         {(visibleCustomFields.length > 0 || attention || run && !run.input && !run.approval) && <div className="mt-2 flex flex-wrap items-start gap-x-3 gap-y-1">{visibleCustomFields.map((field, fieldIndex) => <span key={field.id} className={`min-w-0 max-w-full text-xs text-[#7C9B88] ${fieldIndex > 0 ? "border-l border-[#7C9B88]/35 pl-3" : ""} ${field.multiline ? "whitespace-pre-wrap [overflow-wrap:anywhere]" : "truncate"}`} title={`${field.name}: ${taskCustomFieldLabel(task, field)}`}>{field.name}: <TaskCustomFieldValue task={task} field={field} /></span>)}{attention && <span role="status" className={`task-attention ${run?.input || run?.approval ? "task-attention-waiting" : ""}`}><CircleAlert size={12} />{attention}</span>}{run && !run.input && !run.approval && <LoaderCircle size={13} className="shrink-0 animate-spin" aria-label="Task running" />}</div>}
@@ -7168,7 +7243,7 @@ function App() {
                   const status = run?.input ? "Awaiting input" : run && !task.completed ? "Working…" : boardStatusColumns.find((item) => item.id === taskBoardStatus(task))?.label;
                   const readyToPlan = !task.completed && (task.manualStatus === null || task.manualStatus === "inbox") && !run && !task.planReady;
                   const closingParents = taskLayout.closingParents.get(task.id) ?? [];
-                  return <SortableTask key={task.id} id={task.id} index={index} disabled={!!taskFilter.trim()}>{({ ref, handleRef, isDragging }) => <Fragment><div ref={ref} onClick={(event) => { if (!(event.target as HTMLElement).closest("button, input, textarea")) openBoardTask(task); }} style={{ paddingLeft: `${12 + taskLayout.depths.get(task.id)! * 16}px` }} className={`task-row grid gap-2 py-2 pr-3 ${isDragging ? "task-row-dragging" : ""} ${selectedTaskId === task.id ? "bg-[#183522]" : "hover:bg-[#111A15]"}`}>
+                  return <SortableTask key={task.id} id={task.id} index={index}>{({ ref, handleRef, isDragging }) => <Fragment><div ref={ref} onClick={(event) => { if (!(event.target as HTMLElement).closest("button, input, textarea")) openBoardTask(task); }} style={{ paddingLeft: `${12 + taskLayout.depths.get(task.id)! * 16}px` }} className={`task-row grid gap-2 py-2 pr-3 ${isDragging ? "task-row-dragging" : ""} ${selectedTaskId === task.id ? "bg-[#183522]" : "hover:bg-[#111A15]"}`}>
                   <button ref={handleRef} type="button" className="task-drag-handle mt-[2px] self-start" aria-label={`Drag ${task.title}`}><GripVertical size={16} /></button>
                   <button type="button" role="checkbox" aria-checked={task.completed} onClick={() => setTaskStatus(task.id, task.completed ? taskStatuses.defaultStatus === "done" ? boardStatusColumns.find((status) => status.id !== "done")!.id : taskStatuses.defaultStatus : "done")} style={{ borderColor: task.color === "clear" ? undefined : color.color, borderWidth: task.color === "clear" ? 1 : 2, backgroundColor: task.completed && task.color !== "clear" ? color.color : undefined, color: task.completed && task.color !== "clear" ? "white" : undefined }} className="task-check mt-[3px] grid size-6 shrink-0 self-start place-items-center rounded-full border text-[#39FF88]">{task.completed && <Check size={13} />}</button>
                   <div className="task-row-content min-w-0">
@@ -7193,6 +7268,7 @@ function App() {
                         {taskColors.map((item) => <DropdownMenuItem key={item.value} onClick={() => updateTask(task.id, (current) => ({ ...current, color: item.value }))}><span className={`task-color-dot ${item.value === "clear" ? "task-color-dot-clear" : ""}`} style={{ backgroundColor: item.color }} />{item.label}{task.color === item.value && <Check className="ml-auto" />}</DropdownMenuItem>)}
                       </DropdownMenuGroup>
                       <DropdownMenuSeparator />
+                      {renderArchiveTaskOption(task)}
                       <DropdownMenuItem variant="destructive" disabled={protectedTaskIds.has(task.id)} onClick={() => confirmDeleteTasks(taskSubtreeIds(tasks, [task.id]))}><Trash2 size={13} /> Delete task</DropdownMenuItem>
                     </DropdownMenuContent>
                   </DropdownMenu>
@@ -7324,7 +7400,7 @@ function App() {
             </div>
           )}
           </div>
-          {terminalMounted && repository && <TerminalPanel key={repository.rootPath} rootPath={repository.rootPath} visible={terminalOpen && !taskMode && !memoryMode && !settingsOpen && !zenMode} onClose={() => { setTerminalOpen(false); setTerminalMounted(false); }} />}
+          {terminalMounted && repository && <TerminalPanel key={repository.rootPath} rootPath={repository.rootPath} visible={terminalOpen && !taskMode && !memoryMode && !calendarMode && !settingsOpen && !zenMode} onClose={() => { setTerminalOpen(false); setTerminalMounted(false); }} />}
           {taskMode && (inlineTaskMode || !boardMode) && repository && <button type="button" role="separator" aria-orientation="vertical" aria-label="Resize Tasks and Details columns" aria-valuenow={Math.round(taskColumns.tasks / taskGridWidth * 100)} aria-valuetext={`${Math.round(taskColumns.tasks)} pixels`} onPointerDown={(event) => startTaskResizing("tasks", event)} onKeyDown={(event) => { if (event.key === "ArrowLeft" || event.key === "ArrowRight") { event.preventDefault(); adjustTaskDivider("tasks", event.key === "ArrowRight" ? 16 : -16); } }} className="sidebar-resize-handle right-[-4px]" />}
         </section>
 
@@ -7640,6 +7716,14 @@ function App() {
         </AlertDialog>
       )}
 
+      {taskArchiveOpen && repositoryRoot && <Suspense fallback={null}><TaskArchive tasks={loadArchivedTasks(repositoryRoot, chatDefaults)} onClose={() => setTaskArchiveOpen(false)} /></Suspense>}
+      {taskArchiveReport && taskArchiveReport.root === repositoryRoot && <Dialog open onOpenChange={(open) => { if (!open) setTaskArchiveReport(null); }}>
+        <DialogContent className="max-h-[80vh] overflow-y-auto">
+          <DialogTitle>Archive result</DialogTitle>
+          <DialogDescription>{taskArchiveReport.summary}</DialogDescription>
+          {taskArchiveReport.skipped.length > 0 && <ul className="list-disc space-y-1 pl-5 text-sm">{taskArchiveReport.skipped.map((reason, index) => <li key={index}>{reason}</li>)}</ul>}
+        </DialogContent>
+      </Dialog>}
       <Dialog open={!!searchArchive} onOpenChange={(open) => { if (!open) setSearchArchive(null); }}>
         <DialogContent className="spotlight-archive w-[min(760px,94vw)] !max-w-none max-h-[85vh] overflow-y-auto">
           <DialogTitle>Workspace chat</DialogTitle>
