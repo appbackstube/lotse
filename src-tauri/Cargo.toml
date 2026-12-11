@@ -37,8 +37,12 @@ axum = "0.8"
 tokio = { version = "1", features = ["net", "sync", "time", "macros"] }
 tauri-plugin-opener = "2"
 tauri-plugin-notification = "2.6.0"
+opentelemetry = { version = "0.31", default-features = false, features = ["trace"] }
+opentelemetry_sdk = { version = "0.31", default-features = false, features = ["trace"] }
+opentelemetry-proto = { version = "0.31", default-features = false, features = ["trace", "gen-tonic-messages", "with-serde"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
+libc = "0.2"
 security-framework = "3.7"
 objc2 = "0.6.4"
 block2 = "0.6.2"

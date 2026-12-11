@@ -14,10 +14,14 @@ Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 const chatScrollCheck = location.pathname.endsWith("/chat-scroll-ui.html");
 const agentsCheck = location.pathname.endsWith("/agents-ui.html");
 const notificationCheck = location.pathname.endsWith("/notification-ui.html");
+const composerFocusCheck = location.pathname.endsWith("/composer-focus-ui.html");
 const repo = { rootPath: "/synthetic-repository", name: "Monthly Report", currentBranch: "main", hasOrigin: true };
 let currentRepository = repo;
 const comparison = { mode: "workingCopy", baseRef: null, compareRef: null, baseOid: "a".repeat(40), baseCommitOid: "a".repeat(40), compareCommitOid: "a".repeat(40), snapshotId: "snapshot", files: [] };
 let savedReview: any = null;
+let baseBranchExists = true;
+let releaseWorkingCopy: (() => void) | undefined;
+let releaseWorkingCopyReview: (() => void) | undefined;
 let taskComparison = { ...comparison, baseRef: "main", files: [
   { path: "src/report.ts", oldPath: null, status: "modified", snapshotId: "report", additions: 10, deletions: 2, binary: false },
   { path: "assets/report.png", oldPath: null, status: "added", snapshotId: "image", additions: null, deletions: null, binary: true },
@@ -43,7 +47,7 @@ const storage: Record<string, string> = {
   "chaoticreview.task-plan-mode-default": "true",
   "chaoticreview.chat-defaults": JSON.stringify({ default: { model: "synthetic-default", effort: "low" }, plan: { model: "synthetic-plan", effort: "high" } }),
   [taskStorageKey(repo.rootPath)]: JSON.stringify([task]),
-  "chaoticreview.task-view": JSON.stringify({ [repo.rootPath]: "kanban" }),
+  "chaoticreview.task-view": JSON.stringify({ [repo.rootPath]: composerFocusCheck ? "list" : "kanban" }),
   "chaoticreview.task-board-tabs": JSON.stringify({ [repo.rootPath]: { [task.id]: "chat" } }),
 };
 if (agentsCheck) {
@@ -75,14 +79,26 @@ mockIPC(async (command, args: any) => {
   if (command === "set_frontend_storage") { if (args.key === taskStorageKey(repo.rootPath)) taskWrites++; storage[args.key] = args.value; return; }
   if (command === "set_mcp_context") { contextWrites++; mcpTasks = args.tasks; return; }
   if (command === "current_repository" || command === "refresh_repository") return currentRepository;
-  if (command === "list_branch_refs") return { refs: ["main", "develop", "feature/monthly-report"], remoteRefs: ["origin/main", "origin/develop"], defaultBase: "main", pullCount: 0, pushCount: 0 };
-  if (command === "compare_working_copy") return comparison;
-  if (notificationCheck && command === "compare_branches") {
-    branchComparisonAttempts++;
-    if (branchComparisonAttempts === 1) throw new Error("Could not compare branches.");
+  if (command === "list_branch_refs") return { refs: ["main", ...(baseBranchExists ? ["develop"] : []), "feature/monthly-report"], remoteRefs: ["origin/main", "origin/develop"], defaultBase: "main", pullCount: 0, pushCount: 0 };
+  if (command === "compare_working_copy") {
+    if (!baseBranchExists && !releaseWorkingCopy) await new Promise<void>((resolve) => { releaseWorkingCopy = resolve; });
+    return comparison;
+  }
+  if ((notificationCheck || composerFocusCheck) && command === "compare_branches") {
+    if (notificationCheck && ++branchComparisonAttempts === 1) throw new Error("Could not compare branches.");
     return { ...comparison, mode: "branch", baseRef: args.baseRef, compareRef: args.compareRef, compareCommitOid: comparison.baseOid };
   }
-  if (command === "load_review") return agentsCheck ? savedReview : null;
+  if (command === "load_review") {
+    if (agentsCheck) return savedReview;
+    if (composerFocusCheck && args.mode === "workingCopy") {
+      if (!baseBranchExists) await new Promise<void>((resolve) => { releaseWorkingCopyReview = resolve; });
+      return {
+        ...comparison, repoPath: repo.rootPath, comments: [], approvedFiles: [],
+        chatMessages: [{ ...task.chatMessages[0], body: `[Open monthly report](#task=${task.id})` }],
+      };
+    }
+    return null;
+  }
   if (command === "github_connection") return null;
   if (command === "scheduler_list" || command === "list_memory") return [];
   if (command === "agent_models") return [{ model: "gpt-5.6-terra", displayName: "Original" }, { model: "synthetic-default", displayName: "Default" }, { model: "synthetic-plan", displayName: "Plan" }];
@@ -214,7 +230,64 @@ async function checkChanges() {
 try {
   await initializeFileStore();
   await act(async () => (fixtureRoot = createRoot(document.getElementById("root")!)).render(<App />)); await settle();
-  if (new URLSearchParams(location.search).has("drawing-tab-visibility")) {
+  if (composerFocusCheck) {
+    const result = document.getElementById("result")!;
+    const writeDraft = async (field: HTMLTextAreaElement, value: string) => {
+      await act(async () => {
+        field.focus();
+        Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(field, value);
+        field.dispatchEvent(new Event("input", { bubbles: true }));
+        field.setSelectionRange(4, 4);
+      });
+    };
+    const retainsFocus = (field: HTMLTextAreaElement, draft: string) => document.activeElement === field
+      && !field.disabled && field.value === draft && field.selectionStart === 4 && field.selectionEnd === 4;
+    await click(document.querySelector<HTMLElement>(`a[href="#task=${task.id}"]`)!);
+    const taskField = composer();
+    const taskDraft = "Task draft keeps its cursor";
+    await writeDraft(taskField, taskDraft);
+    check(retainsFocus(taskField, taskDraft), "Task composer setup failed");
+    result.textContent = "Task dialog: receiving a view change from another repository…";
+    await settle();
+    await act(async () => { await emit("frontend-storage-changed", {
+      key: "chaoticreview.task-view", value: JSON.stringify({ [repo.rootPath]: "list", "/other-repository": "kanban" }), source: "other-window",
+    }); });
+    await settle();
+    const taskFocusPreserved = visible(dialog()) && retainsFocus(taskField, taskDraft);
+    result.textContent = `Task dialog after unrelated view change: ${taskFocusPreserved ? "focus preserved" : "focus lost"}`;
+    await settle();
+    if (visible(dialog())) await click(dialog().querySelector<HTMLButtonElement>('[aria-label="Close task modal"]')!);
+
+    const comparisonSelector = () => document.querySelector<HTMLElement>('[aria-label="Comparison context"]')!;
+    await click(comparisonSelector());
+    await click([...document.querySelectorAll<HTMLElement>('[role="option"]')].find((option) => option.textContent?.trim() === "develop → main")!);
+    const workspaceField = document.querySelector<HTMLTextAreaElement>('[aria-label="Review Agent message"]')!;
+    const workspaceDraft = "Workspace draft keeps its cursor";
+    await writeDraft(workspaceField, workspaceDraft);
+    check(retainsFocus(workspaceField, workspaceDraft), "Workspace composer setup failed");
+    result.textContent = "Workspace: waiting for the Working Copy comparison…";
+    baseBranchExists = false;
+    await act(async () => { await emit("repository-changed", { rootPath: repo.rootPath, paths: [".git/HEAD"] }); });
+    await waitFor(() => !!releaseWorkingCopy && !!comparisonSelector().textContent?.includes("Working Copy"), "Working Copy fallback did not start");
+    const focusDuringFallback = retainsFocus(workspaceField, workspaceDraft);
+    const sendButton = () => document.querySelector<HTMLButtonElement>('[aria-label="Send Review Agent message"]')!;
+    const sendBlocked = sendButton().disabled;
+    await act(async () => {
+      workspaceField.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+    });
+    result.textContent = `Working Copy pending: ${focusDuringFallback ? "focus preserved" : "focus lost"}; ${sendBlocked ? "send blocked" : "send enabled"}`;
+    await settle();
+    await act(async () => releaseWorkingCopy?.());
+    await waitFor(() => !!releaseWorkingCopyReview, "Working Copy review did not start loading");
+    check(sendButton().disabled && retainsFocus(workspaceField, workspaceDraft), "Loading the new review must keep focus and block Send");
+    await act(async () => releaseWorkingCopyReview?.());
+    await waitFor(() => !sendButton().disabled, "Composer must allow sending once the Working Copy comparison is ready");
+    check(!agentSend, "The pending comparison must not start a run");
+    check(sendBlocked, "The pending comparison must disable Send");
+    check(taskFocusPreserved && focusDuringFallback && retainsFocus(workspaceField, workspaceDraft),
+      `Composer focus: task dialog ${taskFocusPreserved ? "preserved" : "lost"}; fallback ${focusDuringFallback ? "preserved" : "lost"}; after fallback ${retainsFocus(workspaceField, workspaceDraft) ? "preserved" : "lost"}`);
+    result.textContent = "PASS: task dialog and Workspace composer keep focus, draft and cursor; Send waits for the new comparison.";
+  } else if (new URLSearchParams(location.search).has("drawing-tab-visibility")) {
     await click(button("Tasks"));
     await click(document.querySelector<HTMLElement>(`[aria-label="Drag ${task.title}"]`)!);
     await click(tab("Draw"));

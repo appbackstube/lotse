@@ -41,6 +41,8 @@ import { getPipeline, pipelineMetadata, pipelineToolKeys } from "./pipelineContr
 import { loadPipelineRuns, newPipelineRun, observePipelineRun, removePipelineRuns, savePipelineRun, updatePipelineMessage } from "./pipelineRuns";
 import { handoffDispatchError, handoffQueueItem, loadPipelines, pipelineChatConfig, pipelineError, pipelineQueue, pipelinesStorageKey, pipelineTurn, taskHistoryWithPrompt, type Pipeline } from "./pipelines";
 import { SettingsLayout, type SettingsPage } from "./components/SettingsLayout";
+import { PerformanceDiagnostics } from "./components/PerformanceDiagnostics";
+import { measureCodexResponse, measureUiFrame } from "./performance";
 import { TaskBrowser, hideTaskBrowsers } from "./components/TaskBrowser";
 import { TaskDrawingPanel, TaskSandboxPanel } from "./components/TaskVisualPanel";
 import { Channel, convertFileSrc, invoke } from "@tauri-apps/api/core";
@@ -1491,7 +1493,7 @@ function AiChatPanel({
                 if (canSend) void send();
               }
             }}
-            disabled={!comparison || sendPending || !!variablePrompt || (taskMode && !taskSelected)}
+            disabled={sendPending || !!variablePrompt || (taskMode && !taskSelected)}
             placeholder={comparison?.files.length ? "Ask about the current context…" : "Describe the change you want to make…"}
             aria-label="Review Agent message"
             className="ios-chat-textarea w-full resize-none border-0 bg-transparent text-sm leading-5 text-[#E8FFF0] shadow-none placeholder:text-[#7C9B88] disabled:opacity-50"
@@ -3003,6 +3005,13 @@ function App() {
     void invoke("save_review", { session: detached }).catch((reason) => setError(message(reason)));
   }, [review, tasks]);
 
+  const syncTaskView = useEffectEvent((root: string) => {
+    const view = loadTaskView(root);
+    if (view === taskView) return;
+    setTaskView(view);
+    if (view === "list") setBoardDrawerOpen(false);
+  });
+
   useEffect(() => {
     const sync = (event: StorageEvent) => {
       if (event.key === pipelinesStorageKey) setPipelines(loadPipelines());
@@ -3043,11 +3052,7 @@ function App() {
         tasksRef.current = loadTasks(repositoryRoot, chatDefaults);
         replaceTasks(tasksRef.current);
       }
-      if (repositoryRoot && event.key === "chaoticreview.task-view") {
-        const view = loadTaskView(repositoryRoot);
-        setTaskView(view);
-        if (view === "list") setBoardDrawerOpen(false);
-      }
+      if (repositoryRoot && event.key === "chaoticreview.task-view") syncTaskView(repositoryRoot);
       if (repositoryRoot && event.key === "chaoticreview.collapsed-tasks") setCollapsedTaskIds(loadCollapsedTaskIds(repositoryRoot));
     };
     const storageError = (event: Event) => setError((event as CustomEvent<string>).detail);
@@ -3864,7 +3869,7 @@ function App() {
       if (requestId !== comparisonLoadRef.current) return;
       setComparison(result);
       setExpandedFolders(expandedFolderPaths(result.files));
-      const sameReview = result.mode === "workingCopy" && review?.baseOid === result.baseOid;
+      const sameReview = result.mode === "workingCopy" && review?.mode === "workingCopy" && review.baseOid === result.baseOid;
       const stored = sameReview
         ? review
         : await invoke<ReviewSession | null>("load_review", { baseOid: result.baseOid, mode: result.mode, baseRef: result.baseRef, compareRef: result.compareRef });
@@ -4538,7 +4543,9 @@ function App() {
     await syncMcpContextRef.current();
     if (request.prepareStart) await request.prepareStart();
     if (request.beforeStart && !request.beforeStart()) throw new Error("The request was not started because the conversation or workspace changed.");
-    const accepted = await invoke<AiChatAccepted>("ai_chat_send", { input: { baseOid: comparison!.baseOid, mode: comparison!.mode, baseRef: comparison!.baseRef, compareRef: comparison!.compareRef, snapshotId: comparison!.snapshotId, agentThreadId: request.threadId, model: request.model, effort: request.effort, collaborationMode: request.mode, goal: request.mode === "default" ? request.goalSettings ?? defaultChatGoal : defaultChatGoal, prompt: request.prompt, userRules, agentPrompt: request.chatAgent?.prompt ?? "", chatContext: request.context, comments: review!.comments, allowLongPrompt: request.allowLongPrompt, taskId: request.taskId, taskLocation: request.taskLocation, taskTitle: request.taskTitle, taskDescription: request.taskDescription, approvalMode: approvalForAgent(request.chatAgent, approvalReviewerOverrides[request.taskId ?? "review"], approvalReviewerDefault, request.pipeline), telegramConnectionId: request.telegramConnectionId }, events: new Channel<AgentTurnEvent>(onEvent) }).catch((reason: unknown) => {
+    const responseTiming = measureCodexResponse(onEvent);
+    const accepted = await invoke<AiChatAccepted>("ai_chat_send", { input: { baseOid: comparison!.baseOid, mode: comparison!.mode, baseRef: comparison!.baseRef, compareRef: comparison!.compareRef, snapshotId: comparison!.snapshotId, agentThreadId: request.threadId, model: request.model, effort: request.effort, collaborationMode: request.mode, goal: request.mode === "default" ? request.goalSettings ?? defaultChatGoal : defaultChatGoal, prompt: request.prompt, userRules, agentPrompt: request.chatAgent?.prompt ?? "", chatContext: request.context, comments: review!.comments, allowLongPrompt: request.allowLongPrompt, taskId: request.taskId, taskLocation: request.taskLocation, taskTitle: request.taskTitle, taskDescription: request.taskDescription, approvalMode: approvalForAgent(request.chatAgent, approvalReviewerOverrides[request.taskId ?? "review"], approvalReviewerDefault, request.pipeline), telegramConnectionId: request.telegramConnectionId }, events: new Channel<AgentTurnEvent>(responseTiming.onEvent) }).catch((reason: unknown) => {
+      responseTiming.startFailed();
       if (typeof reason === "object" && reason !== null && "message" in reason && typeof reason.message === "string" && "kind" in reason) {
         if (reason.kind === "notStarted") throw new ChatNotStartedError(reason.message);
         if (reason.kind === "startUncertain") throw new Error(reason.message);
@@ -4753,11 +4760,16 @@ function App() {
   };
 
   const selectTask = (task: RepositoryTask, markRead = true) => {
+    if (selectedTaskId !== task.id) {
+      measureUiFrame("taskSwitch");
+      if (inlineTaskMode || boardDrawerOpen || zenMode) measureUiFrame("chatOpen");
+    }
     setSelectedTaskId(task.id);
     if (inlineTaskMode && repository) setBoardTab(storedBoardTab(repository.rootPath, task.id, sandboxSupported === true, browserSupported));
     if (markRead && task.unreadAgentResult) updateTask(task.id, (current) => ({ ...current, unreadAgentResult: false }));
   };
   const openBoardTask = (task: RepositoryTask, tab: BoardTab = repository ? storedBoardTab(repository.rootPath, task.id, sandboxSupported === true, browserSupported) : "detail") => {
+    if (!inlineTaskMode && !boardDrawerOpen && !zenMode) measureUiFrame("chatOpen");
     selectTask(task);
     setBoardTab(tab);
     setBoardFolderError("");
@@ -7043,13 +7055,7 @@ function App() {
             </section>
           </div>
           <div hidden={settingsPage !== "diagnostics"} data-settings-page="diagnostics">
-            <section className="mt-10 pb-8">
-              <h2 className="mb-4 text-[17px] font-semibold text-[#E8FFF0]">Troubleshooting</h2>
-              <div className="overflow-hidden rounded-xl border border-[#294536] bg-[#111A15] px-5 py-5 sm:flex sm:items-center sm:justify-between sm:gap-5">
-                <div><h3 className="font-semibold text-[#E8FFF0]">Agent diagnostics</h3><p className="mt-1 text-sm text-[#7C9B88]">View troubleshooting information for the bundled Codex agent.</p></div>
-                <button type="button" onClick={() => void invoke("agent_open_diagnostics")} className="secondary-button mt-4 sm:mt-0">Open diagnostics</button>
-              </div>
-            </section>
+            <PerformanceDiagnostics />
           </div>
         </SettingsLayout>
       )}
@@ -7465,7 +7471,7 @@ function App() {
             running={taskMode ? !!selectedTaskRun || !!(selectedTask && taskStartingIds.has(selectedTask.id)) : aiChatRunning}
             status={taskMode ? selectedTaskRun?.status ?? "Starting…" : aiChatStatus}
             streamingEntries={taskMode ? selectedTaskRun?.timeline ?? [] : aiChatTimeline}
-            comparison={comparison}
+            comparison={review ? comparison : null}
             models={chatModels}
             favoriteModels={favoriteModels}
             modelsStatus={modelsStatus}
