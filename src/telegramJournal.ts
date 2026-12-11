@@ -2,7 +2,7 @@ import { fileStore } from "./fileStore";
 import type { QueuedChatMessage } from "./chatQueue";
 
 export type TelegramPhase = "transcribing" | "prepared" | "queued" | "starting" | "running" | "sending" | "done" | "uncertain";
-export type TelegramEntry = { updateId: number; workspaceKey: string; item: QueuedChatMessage; phase: TelegramPhase };
+export type TelegramEntry = { updateId: number; workspaceKey: string; item: QueuedChatMessage; phase: TelegramPhase; warningShown?: boolean };
 export type TelegramJournal = { offset: number; entries: TelegramEntry[] };
 const journalWrites = new Map<string, Promise<TelegramJournal>>();
 
@@ -48,6 +48,10 @@ export function addTelegramEntry(journal: TelegramJournal, entry: TelegramEntry)
 export function changeTelegramPhase(journal: TelegramJournal, updateId: number, phase: TelegramPhase): TelegramJournal {
   if (!journal.entries.some((entry) => entry.updateId === updateId)) throw new Error("Telegram message history is missing. Check the Workspace and Telegram chats.");
   return { ...journal, entries: journal.entries.map((entry) => entry.updateId === updateId ? { ...entry, phase } : entry) };
+}
+
+export function markTelegramWarningShown(journal: TelegramJournal, updateId: number): TelegramJournal {
+  return { ...journal, entries: journal.entries.map((entry) => entry.updateId === updateId ? { ...entry, warningShown: true } : entry) };
 }
 
 export function advanceTelegramOffset(journal: TelegramJournal, nextOffset: number): TelegramJournal {

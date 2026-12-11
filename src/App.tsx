@@ -3,7 +3,7 @@ import { ChatAssetNames, ChatUploads } from "./components/ChatAttachments";
 import { ChatMermaid } from "./components/ChatMermaid";
 import { useChatPagination } from "./useChatPagination";
 import { useTelegram, type TelegramUpdate } from "./useTelegram";
-import { addTelegramEntry, changeTelegramPhase, readTelegramJournal, telegramJournalKey, updateTelegramJournal } from "./telegramJournal";
+import { addTelegramEntry, changeTelegramPhase, markTelegramWarningShown, readTelegramJournal, telegramJournalKey, updateTelegramJournal } from "./telegramJournal";
 import { formatTelegramMessage } from "./telegramFormat";
 import {
   Children,
@@ -3214,7 +3214,7 @@ function App() {
 
   async function markTelegramUncertain(run: { root: string; journalId: string; updateId: number }, explanation: string): Promise<void> {
     const journalKey = telegramJournalKey(run.root, run.journalId);
-    await updateTelegramJournal(journalKey, (journal) => changeTelegramPhase(journal, run.updateId, "uncertain"));
+    await updateTelegramJournal(journalKey, (journal) => markTelegramWarningShown(changeTelegramPhase(journal, run.updateId, "uncertain"), run.updateId));
     setError(explanation);
   }
 
@@ -5059,7 +5059,13 @@ function App() {
       return;
     }
     if (entry && entry.phase !== "prepared" && entry.phase !== "queued") {
-      if (entry.phase !== "done") { setQueuePaused(entry.workspaceKey, true); setError("A previous Telegram operation has an uncertain result. Check the Workspace chat before retrying."); }
+      if (entry.phase !== "done") {
+        setQueuePaused(entry.workspaceKey, true);
+        if (!entry.warningShown) {
+          await updateTelegramJournal(key, (journal) => markTelegramWarningShown(journal, update.updateId));
+          setError("A previous Telegram operation has an uncertain result. Check the Workspace chat before retrying.");
+        }
+      }
       return;
     }
     if (!entry) {
@@ -5238,7 +5244,10 @@ function App() {
       if (!(entry.phase === "transcribing" && entry.item.telegram?.connectionId === connectionId) && entry.phase !== "prepared" && entry.phase !== "queued" && entry.phase !== "done" && ![...telegramRunsRef.current.values()].some((run) => run.root === root && run.connectionId === connectionId && run.updateId === entry.updateId)) {
         setQueuePaused(entry.workspaceKey, true);
         initiallyPausedQueueKeysRef.current.delete(entry.workspaceKey);
-        setError("A previous Telegram operation has an uncertain result. Check the Workspace and Telegram chats before retrying.");
+        if (!entry.warningShown) {
+          await updateTelegramJournal(telegramJournalKey(root, telegramRef.current.status.journalId), (value) => markTelegramWarningShown(value, entry.updateId));
+          setError("A previous Telegram operation has an uncertain result. Check the Workspace and Telegram chats before retrying.");
+        }
       }
     }
     for (const entry of journal.entries) {
