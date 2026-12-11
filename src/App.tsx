@@ -1,5 +1,6 @@
 import { isChatUpload } from "./chatAttachments";
 import { ChatAssetNames, ChatUploads } from "./components/ChatAttachments";
+import { ChatMermaid } from "./components/ChatMermaid";
 import { useTelegram, type TelegramUpdate } from "./useTelegram";
 import { addTelegramEntry, changeTelegramPhase, readTelegramJournal, telegramJournalKey, updateTelegramJournal } from "./telegramJournal";
 import { formatTelegramMessage } from "./telegramFormat";
@@ -757,21 +758,6 @@ function ChatCodeBlock({ code, language }: { code: string; language?: string }) 
   return <div ref={host} className="chat-code-block codemirror-diff" aria-label={language ? `${language} code` : "Code"} />;
 }
 
-function ChatMermaid({ code }: { code: string }) {
-  const [result, setResult] = useState<{ code: string; url: string } | null>(null);
-  useEffect(() => {
-    let active = true;
-    void import("pele").then(({ render }) => {
-      const { svg } = render(code, { links: false, images: false });
-      if (active) setResult({ code, url: `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}` });
-    }).catch(() => { if (active) setResult({ code, url: "" }); });
-    return () => { active = false; };
-  }, [code]);
-  if (!result || result.code !== code) return <ChatCodeBlock code={code} language="mermaid" />;
-  if (!result.url) return <ChatCodeBlock code={code} language="mermaid" />;
-  return <div className="chat-mermaid"><img src={result.url} alt="Mermaid diagram" /></div>;
-}
-
 function ExternalLink({ href, children }: { href?: string; children?: ReactNode }) {
   return <a href={href} onClick={(event) => { event.preventDefault(); event.stopPropagation(); if (href) void openUrl(href); }}>{children}</a>;
 }
@@ -807,7 +793,7 @@ const ChatMarkdown = memo(function ChatMarkdown({ text, onFileReference, onOpenT
   return useMemo(() => <ReactMarkdown remarkPlugins={[remarkGfm]} components={{
     table: ChatTable,
     pre: ({ children }) => <>{children}</>,
-    code: ({ className, children }) => { const language = /^language-(.+)$/.exec(className ?? "")?.[1]; const value = String(children); const code = value.replace(/\n$/, ""); return language?.toLowerCase() === "mermaid" ? <ChatMermaid code={code} /> : language || value.endsWith("\n") ? <ChatCodeBlock code={code} language={language} /> : <code className={className}>{children}</code>; },
+    code: ({ className, children }) => { const language = /^language-(.+)$/.exec(className ?? "")?.[1]; const value = String(children); const code = value.replace(/\n$/, ""); return language?.toLowerCase() === "mermaid" ? <ChatMermaid code={code} fallback={<ChatCodeBlock code={code} language="mermaid" />} /> : language || value.endsWith("\n") ? <ChatCodeBlock code={code} language={language} /> : <code className={className}>{children}</code>; },
     a: ({ href, children }) => { const taskId = /^#task=([a-zA-Z0-9-]+)$/.exec(href ?? "")?.[1]; if (taskId) return <a href={href} onClick={(event) => { event.preventDefault(); onOpenTaskRef.current(taskId); }}>{children}</a>; const label = String(children ?? ""); const reference = parseFileReference(href ?? "") ?? parseFileReference(label); return reference ? <button type="button" className="chat-file-reference" onClick={() => onFileReferenceRef.current(reference)}>{children}</button> : <ExternalLink href={href}>{children}</ExternalLink>; },
   }}>{text}</ReactMarkdown>, [text]);
 });

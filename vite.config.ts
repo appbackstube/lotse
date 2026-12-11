@@ -36,6 +36,7 @@ export default defineConfig(async () => ({
         manualChunks(id, { getModuleInfo }) {
           if (getModuleInfo(id)?.isIncluded === false) return;
           if (/\/src\/(performance\.ts|components\/PerformanceDiagnostics\.tsx)$/.test(id)) return "performance-diagnostics";
+          if (/\/src\/components\/ChatMermaid\.tsx$/.test(id)) return "chat-mermaid";
           if (/\/src\/(telegramJournal|useTelegram)\.ts$/.test(id)) return "telegram";
           if (/\/src\/(pipelines|pipelineRuns|pipelineControl|playbooks|chatQueue|chatTimeline|chatDefaults)\.ts$/.test(id)) return "chat-state";
           const dependency = id.split("/node_modules/").at(-1);
