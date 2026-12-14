@@ -33,7 +33,7 @@ const fixtureBranch = new URLSearchParams(location.search).has("long-branch") ? 
 const longDiffLine = `+${"x".repeat(2000)}\n`;
 const diffTail = " last context line";
 const largePatch = `@@ -1,5202 +1,5202 @@\n-old\n${longDiffLine}${" context\n-old\n+new\n".repeat(2600)}${diffTail}\n`;
-const savedDiff = { path: "src/saved.ts", kind: "update", patch: largePatch };
+const savedDiff = { path: "src/saved.ts", kind: "update", patch: new URLSearchParams(location.search).has("visual-diff") ? "@@ -25,3 +25,4 @@\n function total() {\n-  return oldValue;\n+  const value = 42;\n+  return value;\n }\n" : largePatch };
 const liveDiff = { ...savedDiff, path: "src/live.ts" };
 const task = normalizeTask({ id: "12345678-1234-1234-1234-123456789abc", title: "Monthly Report", manualStatus: "inbox", description: "## Monthly report\n\nReview the changes alongside the agent conversation.\n\n" + "A longer task description with details to review.\n\n".repeat(30), location: "worktree", worktree: { branch: fixtureBranch, baseOid: comparison.baseOid, baseBranch: "main" }, startDate: "2026-10-28", deadline: "2026-10-30", unreadAgentResult: true,
   comments: [{ id: "review-comment", author: "user", body: "- [ ] Review the report\n" + "- Keep the comment visible while reading.\n".repeat(100), createdAt: 1_793_174_400_000 }],
@@ -560,6 +560,13 @@ try {
       if (view !== "Gantt" || !new URLSearchParams(location.search).has("preview")) await dismissNotificationError();
     }
     document.getElementById("result")!.textContent = "PASS: Notification navigation and unavailable-task alerts independent of comparison failures.";
+  } else if (chatScrollCheck && new URLSearchParams(location.search).has("visual-diff")) {
+    await click(button("Tasks"));
+    await click(document.querySelector<HTMLElement>(`[aria-label="Drag ${task.title}"]`)!);
+    const diff = chat().querySelector<HTMLElement>('[data-search-message="latest-response"] .applied-diff')!;
+    diff.scrollIntoView({ block: "start" });
+    await settle();
+    document.getElementById("result")!.textContent = "Saved diff visual preview";
   } else if (chatScrollCheck) {
     await click(button("Tasks"));
     await click(document.querySelector<HTMLElement>(`[aria-label="Drag ${task.title}"]`)!);
@@ -595,9 +602,10 @@ try {
       check(document.activeElement === scroller, `${source}: the horizontal scroll area must receive focus`);
       if (new URLSearchParams(location.search).has("evidence")) await new Promise((resolve) => setTimeout(resolve, 3000));
       scroller.blur();
-      const addedLine = diff.querySelector(".applied-diff-added");
-      check(addedLine?.textContent === longDiffLine.trimEnd(), `${source}: the long added line must stay highlighted`);
-      check(diff.querySelector(".applied-diff-removed")?.textContent === "-old", `${source}: the removed line must stay highlighted`);
+      const addedLine = diff.querySelector(".cm-review-added-line");
+      check(addedLine?.textContent === longDiffLine.slice(1).trimEnd(), `${source}: the long added line must stay highlighted`);
+      check(diff.querySelector(".cm-review-removed-line")?.textContent === "old", `${source}: the removed line must stay highlighted`);
+      check(diff.querySelector(".cm-lineNumbers"), `${source}: the patch must show line numbers`);
       const line = document.createRange();
       line.selectNodeContents(addedLine!);
       const diffBounds = scroller.getBoundingClientRect();
