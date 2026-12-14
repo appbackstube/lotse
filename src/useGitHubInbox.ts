@@ -163,6 +163,7 @@ export function useGitHubInbox(options: {
   };
 
   const ignore = (item: GitHubPendingItem) => { if (scopeKey) changeInbox(scopeKey, (state) => dismissGitHubItem(state, item, "ignored")); };
+  const clearAll = () => { if (scopeKey) changeInbox(scopeKey, (state) => state.pending.reduce((current, item) => dismissGitHubItem(current, item, "ignored"), state)); };
   const importItem = async (pending: GitHubPendingItem) => {
     if (!scopeKey || !account || !repository || !pending.item || pending.error || busy || importingRef.current || !options.ready || !options.rootPath) return;
     const state = inboxRef.current.value;
@@ -186,7 +187,7 @@ export function useGitHubInbox(options: {
 
   return { account, accountBusy, connectionError, repository, interval, inbox, error, busy: busy || importing, resolving, notificationsContext,
     refresh: async () => { if (!latest.current.repository) setConnectionVersion((value) => value + 1); else await refresh(); }, connect, disconnect, reloadConnection,
-    setInterval: (value: number) => { if ([1, 5, 15].includes(value)) { fileStore.setItem(githubIntervalKey, String(value)); setIntervalValue(value); } }, ignore, importItem };
+    setInterval: (value: number) => { if ([1, 5, 15].includes(value)) { fileStore.setItem(githubIntervalKey, String(value)); setIntervalValue(value); } }, ignore, clearAll, importItem };
 }
 
 export type GitHubInboxController = ReturnType<typeof useGitHubInbox>;

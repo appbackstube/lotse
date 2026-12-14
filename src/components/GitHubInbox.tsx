@@ -57,7 +57,7 @@ export function GitHubInbox({ github, onSettings }: { github: GitHubInboxControl
               </div>
             </article>;
           })}</div></ScrollArea> : <div role="status" className="github-inbox-empty"><GitHubIcon size={26} /><p>{github.busy ? "Checking for updates…" : "You’re all caught up."}</p></div>}
-          <footer className="github-inbox-footer"><span>@{github.account.login}</span><span role="status" title={refreshedAt?.toLocaleString()}>{github.busy ? "Refreshing…" : refreshedAt ? `Updated ${refreshedAt.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}` : "Not refreshed yet"}</span></footer>
+          <footer className="github-inbox-footer"><span>@{github.account.login}</span><Button variant="ghost" size="sm" disabled={github.busy || !pending.length} onClick={github.clearAll}>Clear all</Button><span role="status" title={refreshedAt?.toLocaleString()}>{github.busy ? "Refreshing…" : refreshedAt ? `Updated ${refreshedAt.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}` : "Not refreshed yet"}</span></footer>
         </>}
     </PopoverContent>
   </Popover>;
