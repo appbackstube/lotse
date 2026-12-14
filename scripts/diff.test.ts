@@ -19,6 +19,11 @@ assert.deepEqual(hunk.rows.map(({ kind, old, new: next }) => [kind, old?.lineNum
 ]);
 
 const [first, second] = parseUnifiedDiff("@@ -8,2 +8,2 @@\n same\n-old\n+new\n@@ -12,2 +12,2 @@\n same\n-old\n+new\n");
+assert.deepEqual(parseUnifiedDiff("--- a/file\n+++ b/file\n@@ -4,2 +4,2 @@\n---old\n+++new\n same\n\\ No newline at end of file\n")[0].rows, [
+  { kind: "changed", old: { lineNumber: 4, text: "--old" }, new: { lineNumber: 4, text: "++new" } },
+  { kind: "context", old: { lineNumber: 5, text: "same" }, new: { lineNumber: 5, text: "same" } },
+]);
+assert.deepEqual(parseUnifiedDiff("binary patch without hunks"), []);
 assert.equal(unchangedLineCount(first, second), 2);
 assert.deepEqual(diffChangeBlocks({ path: "file", oldPath: null, hunks: parseUnifiedDiff("@@ -1,6 +1,6 @@\n one\n-old\n+new\n three\n-four\n+next\n five\n six\n@@ -10,2 +10,1 @@\n-delete\n tail\n") }), [
   { hunkIndex: 0, rowIndex: 1, side: "compare", lineNumber: 2 },

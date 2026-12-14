@@ -98,9 +98,9 @@ export function parseUnifiedDiff(text: string): FileDiff["hunks"] {
     } else if (hunk && line.startsWith(" ")) {
       flush();
       hunk.rows.push({ kind: "context", old: { lineNumber: oldLine++, text: line.slice(1) }, new: { lineNumber: newLine++, text: line.slice(1) } });
-    } else if (hunk && line.startsWith("-") && !line.startsWith("---")) {
+    } else if (hunk && line.startsWith("-")) {
       removed.push({ lineNumber: oldLine++, text: line.slice(1) });
-    } else if (hunk && line.startsWith("+") && !line.startsWith("+++")) {
+    } else if (hunk && line.startsWith("+")) {
       added.push({ lineNumber: newLine++, text: line.slice(1) });
     }
   }
