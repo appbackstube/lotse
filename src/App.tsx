@@ -168,7 +168,7 @@ import { findCodeLanguage } from "./codeLanguage";
 import { chatEfforts, chatConfigurationError, chatModelLabel, modelEfforts, normalizeChatDefaults, normalizeChatModelFavorites, validChatModel, type ChatModel, type ChatDefaults, type ChatEffort } from "./chatDefaults";
 import { loadTaskCommentSortDefault, saveTaskCommentSortDefault, sortTaskComments, taskCommentSortStorageKey, type TaskCommentSort } from "./tasks";
 import { applyChatEvent, AssistantSteerBoundary, carryReviewChat, finalizePlanOutput, persistedChatEntries, type ChatTimelineEvent } from "./chatTimeline";
-import { diffChangeBlocks, isVeryLargeChangedFile, isVeryLargeDiff, parseUnifiedDiff, unchangedLineCount, type DiffChangeBlock } from "./diff";
+import { diffChangeBlocks, isVeryLargeChangedFile, isVeryLargeDiff, parseAppliedDiff, unchangedLineCount, type DiffChangeBlock } from "./diff";
 import { defaultTaskColumnRatios, resizeTaskColumn, taskColumnPixels, type TaskColumnRatios, type TaskDivider } from "./taskColumns";
 import { parseFileReference, type FileReference } from "./fileReference";
 import { newPlaybook, normalizePlaybooks, playbookContent, preparePlaybookPrompt, renderPlaybookPrompt, type Playbook } from "./playbooks";
@@ -825,7 +825,7 @@ function AppliedDiffs({ changes }: { changes: AppliedDiff[] }) {
   return <div className="mt-3 space-y-2">{changes.map((change, index) => (
     <section key={`${change.path}-${change.kind}-${index}`} className="overflow-hidden rounded-md border border-[#294536]">
       <div className="flex items-center gap-2 bg-[#111A15] px-2.5 py-2 text-xs"><FileCode2 size={13} className="shrink-0 text-[#39FF88]" /><strong className="min-w-0 flex-1 truncate text-left font-mono text-[#E8FFF0] [direction:rtl]"><bdi dir="ltr">{change.path}</bdi></strong><span className="shrink-0 text-[#7C9B88]">{change.kind}</span></div>
-      {change.patch ? <AppliedPatch path={change.path} patch={change.patch} /> : <p className="px-2.5 py-2 text-xs text-[#7C9B88]">Applied</p>}
+      {change.patch ? <AppliedPatch path={change.path} kind={change.kind} patch={change.patch} /> : <p className="px-2.5 py-2 text-xs text-[#7C9B88]">Applied</p>}
     </section>
   ))}</div>;
 }
@@ -900,8 +900,8 @@ function FileReferenceDialog({ reference, compareRef, onClose }: { reference: Fi
   </DialogContent></Dialog>;
 }
 
-const AppliedPatch = memo(function AppliedPatch({ path, patch }: { path: string; patch: string }) {
-  const diff = useMemo(() => ({ path, oldPath: null, hunks: parseUnifiedDiff(patch) }), [path, patch]);
+const AppliedPatch = memo(function AppliedPatch({ path, kind, patch }: { path: string; kind: string; patch: string }) {
+  const diff = useMemo(() => ({ path, oldPath: null, hunks: parseAppliedDiff(patch, kind) }), [path, kind, patch]);
   return diff.hunks.length ? <CodeMirrorTaskDiff diff={diff} applied /> : <pre className="overflow-x-auto whitespace-pre p-2 font-mono text-xs">{patch}</pre>;
 });
 

@@ -68,6 +68,22 @@ export function unchangedLineCount(
   return last && first ? Math.max(0, first - last - 1) : 0;
 }
 
+export function parseAppliedDiff(patch: string, kind: string): FileDiff["hunks"] {
+  if (kind !== "add" && kind !== "delete") return parseUnifiedDiff(patch);
+
+  const lines = patch.split(/\r\n?|\n/);
+  if (lines[lines.length - 1] === "") lines.pop();
+  if (!lines.length) return [];
+
+  return [{
+    header: "",
+    rows: lines.map((text, index) => {
+      const cell = { lineNumber: index + 1, text };
+      return kind === "add" ? { kind: "added", old: null, new: cell } : { kind: "removed", old: cell, new: null };
+    }),
+  }];
+}
+
 export function parseUnifiedDiff(text: string): FileDiff["hunks"] {
   const hunks: FileDiff["hunks"] = [];
   let hunk: FileDiff["hunks"][number] | null = null;

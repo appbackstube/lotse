@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { findCodeLanguage } from "../src/codeLanguage.ts";
 import { isLargeCodeDocument, LARGE_FILE_MAX_CHARACTERS, LARGE_FILE_MAX_LINES } from "../src/codeMirror.ts";
-import { appliedPatchSegments, diffChangeBlocks, isVeryLargeChangedFile, isVeryLargeDiff, isVeryLargePatch, parseUnifiedDiff, unchangedLineCount } from "../src/diff.ts";
+import { appliedPatchSegments, diffChangeBlocks, isVeryLargeChangedFile, isVeryLargeDiff, isVeryLargePatch, parseAppliedDiff, parseUnifiedDiff, unchangedLineCount } from "../src/diff.ts";
 import { parseFileReference } from "../src/fileReference.ts";
 
 const appliedPatch = `--- old\n+++ new\n@@ -1,2 +1,2 @@\n-old\n+${"long".repeat(10000)}\n context\n${"+added\n".repeat(5001)}\\ No newline at end of file`;
@@ -10,7 +10,21 @@ assert.equal(segments.map((segment) => segment.text).join(""), appliedPatch);
 assert.deepEqual(segments.map((segment) => segment.kind), ["context", "removed", "added", "context", "added", "context"]);
 assert.equal(appliedPatchSegments("binary patch without hunks")[0].text, "binary patch without hunks");
 
-const [hunk] = parseUnifiedDiff("@@ -25,3 +25,5 @@\n same\n-old\n+new\n+added\n tail\n");
+assert.deepEqual(parseAppliedDiff("@@ -1 +1 @@\r\n\r\n+literal\r\n", "add")[0].rows, [
+  { kind: "added", old: null, new: { lineNumber: 1, text: "@@ -1 +1 @@" } },
+  { kind: "added", old: null, new: { lineNumber: 2, text: "" } },
+  { kind: "added", old: null, new: { lineNumber: 3, text: "+literal" } },
+]);
+assert.deepEqual(parseAppliedDiff("old\n-last", "delete")[0].rows, [
+  { kind: "removed", old: { lineNumber: 1, text: "old" }, new: null },
+  { kind: "removed", old: { lineNumber: 2, text: "-last" }, new: null },
+]);
+assert.deepEqual(parseAppliedDiff("", "add"), []);
+assert.deepEqual(parseAppliedDiff("binary patch without hunks", "update"), []);
+
+const updatePatch = "@@ -25,3 +25,5 @@\n same\n-old\n+new\n+added\n tail\n";
+const [hunk] = parseUnifiedDiff(updatePatch);
+assert.deepEqual(parseAppliedDiff(updatePatch, "update"), [hunk]);
 assert.deepEqual(hunk.rows.map(({ kind, old, new: next }) => [kind, old?.lineNumber, next?.lineNumber]), [
   ["context", 25, 25],
   ["changed", 26, 26],

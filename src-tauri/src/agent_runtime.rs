@@ -3352,7 +3352,7 @@ fn file_changes(p: &Value) -> Option<Vec<AppliedDiff>> {
             let kind = change
                 .get("kind")
                 .or_else(|| change.get("type"))
-                .and_then(Value::as_str)
+                .and_then(|kind| kind.as_str().or_else(|| kind.get("type").and_then(Value::as_str)))
                 .unwrap_or("update")
                 .to_owned();
             let patch = change
@@ -4258,6 +4258,28 @@ mod tests {
         let event = json!({"item":{"changes":[{"path":"src/app.ts","kind":"update","unifiedDiff":"@@ -1 +1 @@\n-old\n+new"}]}});
         let change = file_changes(&event).unwrap().pop().unwrap();
         assert_eq!(change.path, "src/app.ts");
+        assert_eq!(change.kind, "update");
         assert_eq!(change.patch.as_deref(), Some("@@ -1 +1 @@\n-old\n+new"));
+    }
+
+    #[test]
+    fn reads_codex_file_change_kinds() {
+        let event = json!({"item":{"changes":[
+            {"path":"src/new.ts","kind":{"type":"add"},"diff":"const value = 42;\n"},
+            {"path":"src/old.ts","kind":{"type":"delete"},"diff":"const value = 41;\n"},
+            {"path":"src/app.ts","kind":{"type":"update","move_path":null},"diff":"@@ -1 +1 @@\n-old\n+new"}
+        ]}});
+        let changes = file_changes(&event).unwrap();
+        assert_eq!(
+            changes
+                .iter()
+                .map(|change| (change.kind.as_str(), change.patch.as_deref()))
+                .collect::<Vec<_>>(),
+            vec![
+                ("add", Some("const value = 42;\n")),
+                ("delete", Some("const value = 41;\n")),
+                ("update", Some("@@ -1 +1 @@\n-old\n+new")),
+            ]
+        );
     }
 }
