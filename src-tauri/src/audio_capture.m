@@ -1,5 +1,6 @@
 #import <AVFoundation/AVFoundation.h>
 #import <ScreenCaptureKit/ScreenCaptureKit.h>
+#include <stdio.h>
 
 API_AVAILABLE(macos(15.0))
 @interface LotseAudioCapture : NSObject <SCStreamOutput, SCStreamDelegate>
@@ -69,13 +70,21 @@ const char *lotse_audio_start(const char *path) {
             if (![AVCaptureDevice defaultDeviceWithMediaType:AVMediaTypeAudio]) return "No microphone is available.";
 
             __block SCDisplay *display;
+            __block NSError *displayError;
             dispatch_semaphore_t displayReady = dispatch_semaphore_create(0);
             [SCShareableContent getShareableContentExcludingDesktopWindows:YES onScreenWindowsOnly:YES completionHandler:^(SCShareableContent *content, NSError *error) {
-                display = error ? nil : content.displays.firstObject;
+                displayError = error;
+                display = content.displays.firstObject;
                 dispatch_semaphore_signal(displayReady);
             }];
             dispatch_semaphore_wait(displayReady, DISPATCH_TIME_FOREVER);
-            if (!display) return "System audio is unavailable. Check Screen & System Audio Recording in System Settings.";
+            if (displayError) {
+                static _Thread_local char message[1024];
+                snprintf(message, sizeof(message), "Could not access screen capture (%s, %ld): %s",
+                    displayError.domain.UTF8String, (long)displayError.code, displayError.localizedDescription.UTF8String);
+                return message;
+            }
+            if (!display) return "System audio is unavailable because macOS returned no display.";
 
             LotseAudioCapture *capture = [LotseAudioCapture new];
             capture.samples = dispatch_queue_create("lotse.audio.samples", DISPATCH_QUEUE_SERIAL);
@@ -156,6 +165,7 @@ const char *lotse_audio_stop(int *interrupted) {
 
 const char *lotse_audio_export(const char *source, const char *target, double offset, double length, double *duration) {
     @autoreleasepool {
+        if (@available(macOS 12.0, *)) {
         AVURLAsset *asset = [AVURLAsset URLAssetWithURL:fileURL(source) options:@{ AVURLAssetPreferPreciseDurationAndTimingKey: @YES }];
         *duration = CMTimeGetSeconds(asset.duration);
         if (!isfinite(*duration) || *duration <= 0) return "The recording has no audio duration.";
@@ -198,5 +208,7 @@ const char *lotse_audio_export(const char *source, const char *target, double of
         [export exportAsynchronouslyWithCompletionHandler:^{ dispatch_semaphore_signal(ready); }];
         dispatch_semaphore_wait(ready, DISPATCH_TIME_FOREVER);
         return export.status == AVAssetExportSessionStatusCompleted ? NULL : "Could not export the mixed audio.";
+        }
+        return "Audio export requires macOS 12 or later.";
     }
 }
