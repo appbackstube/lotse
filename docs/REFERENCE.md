@@ -48,7 +48,7 @@ Open the microphone beside Pomodoro in the main toolbar. **Start recording** cap
 
 Lotse saves a mixed M4A, then uses the OpenRouter key, transcription model and language from **Settings → Voice**. It sends audio to the transcription provider and the internal transcript to OpenRouter’s automatic model router for summarization. Requests may incur charges. Lotse imposes no total recording duration limit; longer files are processed in segments, subject to disk capacity and provider request limits. Transcripts are neither displayed nor stored in the recording history.
 
-Open a recent recording to copy its summary or download its full audio. Audio stays available if summary generation fails. Recordings and summaries are stored locally per repository until you choose **Delete recording**; exported files are not deleted. Rebuild and restart Lotse to load the native recording backend. `npm run test:browser -- audio-recordings` verifies the widget with synthetic IPC, not native permissions, audio capture, or live provider calls.
+Open a recent recording to copy its summary or download its full audio. If capture ends early, Lotse saves the audio already captured when both tracks are usable. Audio stays available if summary generation fails. If the mixed export fails, **Download audio** retries the export from the saved tracks; it does not generate a summary. Recordings and summaries are stored locally per repository until you choose **Delete recording**; exported files are not deleted. Rebuild and restart Lotse to load the native recording backend. `npm run test:browser -- audio-recordings` verifies the widget with synthetic IPC, not native permissions, audio capture, or live provider calls.
 
 ## Task statuses
 

@@ -12,15 +12,17 @@ API_AVAILABLE(macos(15.0))
 @property BOOL hasSystemAudio;
 @property BOOL hasMicrophone;
 @property BOOL failed;
+@property BOOL interrupted;
+@property BOOL finalizing;
 @end
 
 @implementation LotseAudioCapture
 - (void)stream:(SCStream *)stream didStopWithError:(NSError *)error {
-    dispatch_async(self.samples, ^{ self.failed = YES; });
+    dispatch_async(self.samples, ^{ self.interrupted = YES; });
 }
 
 - (void)stream:(SCStream *)stream didOutputSampleBuffer:(CMSampleBufferRef)sample ofType:(SCStreamOutputType)type {
-    if (self.failed || !CMSampleBufferDataIsReady(sample) || CMSampleBufferGetNumSamples(sample) == 0) return;
+    if (self.failed || self.finalizing || !CMSampleBufferDataIsReady(sample) || CMSampleBufferGetNumSamples(sample) == 0) return;
     BOOL microphone = type == SCStreamOutputTypeMicrophone;
     AVAssetWriterInput *input = microphone ? self.microphoneInput : self.systemInput;
     CMTime timestamp = CMSampleBufferGetPresentationTimeStamp(sample);
@@ -116,7 +118,7 @@ const char *lotse_audio_start(const char *path) {
     }
 }
 
-const char *lotse_audio_stop(void) {
+const char *lotse_audio_stop(int *interrupted) {
     @autoreleasepool {
         if (@available(macOS 15.0, *)) {
             LotseAudioCapture *capture = activeCapture;
@@ -124,12 +126,14 @@ const char *lotse_audio_stop(void) {
             activeCapture = nil;
             dispatch_semaphore_t stopped = dispatch_semaphore_create(0);
             [capture.stream stopCaptureWithCompletionHandler:^(NSError *error) {
-                if (error) dispatch_async(capture.samples, ^{ capture.failed = YES; });
+                if (error) dispatch_async(capture.samples, ^{ capture.interrupted = YES; });
                 dispatch_semaphore_signal(stopped);
             }];
             dispatch_semaphore_wait(stopped, DISPATCH_TIME_FOREVER);
             __block BOOL hasBoth;
             dispatch_sync(capture.samples, ^{
+                capture.finalizing = YES;
+                *interrupted = capture.interrupted;
                 hasBoth = !capture.failed && capture.hasSystemAudio && capture.hasMicrophone && capture.writer.status == AVAssetWriterStatusWriting;
                 if (hasBoth) {
                     [capture.systemInput markAsFinished];

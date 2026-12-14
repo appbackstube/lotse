@@ -14,6 +14,8 @@ type AudioRecording = {
   startedAt: number;
   durationMs: number;
   summary: string | null;
+  interrupted?: boolean;
+  needsExport?: boolean;
 };
 
 type AudioRecordingState =
@@ -36,7 +38,7 @@ function elapsedTime(milliseconds: number) {
 
 function recordingDate(recording: AudioRecording) {
   const date = new Date(recording.startedAt).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
-  return `${date} · ${elapsedTime(recording.durationMs)}`;
+  return recording.needsExport ? date : `${date} · ${elapsedTime(recording.durationMs)}`;
 }
 
 function RecordingTimer({ startedAt }: { startedAt: number }) {
@@ -103,6 +105,8 @@ function RecordingDetails({ recording, onBack, onDownload, onDelete }: {
     <button ref={back} type="button" className={cn(actionClass, "-ml-2.5 mb-2.5 w-fit border-transparent text-sm")} onClick={onBack}><ChevronLeft size={14} aria-hidden="true" />All recordings</button>
     <PopoverTitle className="font-semibold">{recording.title}</PopoverTitle>
     <p className="mt-1 mb-3.5 text-xs text-muted-foreground">{recordingDate(recording)}</p>
+    {recording.interrupted && <p className="mb-2 text-xs text-muted-foreground">This recording ended early.</p>}
+    {recording.needsExport && <p className="mb-2 text-xs text-muted-foreground">The audio export failed. Choose Download audio to retry the export.</p>}
     <div className="mb-1.5 flex items-center justify-between gap-2 font-semibold">
       <span>Summary</span>
       <button type="button" className={cn(actionClass, "font-normal disabled:opacity-50")} aria-label="Copy summary" disabled={!recording.summary} onClick={() => void copySummary()}>Copy</button>
@@ -171,7 +175,8 @@ export function AudioRecordings({ repositoryRoot }: { repositoryRoot?: string })
     setError(undefined);
     setState({ phase: "processing" });
     try {
-      await invoke("stop_audio_recording");
+      const interrupted = await invoke<boolean>("stop_audio_recording");
+      if (interrupted) setError("The recording ended early. The captured audio was saved.");
     } catch (reason) {
       setError(String(reason));
     } finally {
