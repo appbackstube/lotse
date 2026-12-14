@@ -3,6 +3,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { ask } from "@tauri-apps/plugin-dialog";
 import { ChevronLeft, ChevronRight, Download, Mic, Music2 } from "lucide-react";
+import ReactMarkdown from "react-markdown";
 import { cn } from "@/lib/utils";
 import { fileStore } from "../fileStore";
 import { voiceLanguageKey, voiceModelKey } from "./VoiceSettings";
@@ -111,7 +112,9 @@ function RecordingDetails({ recording, onBack, onDownload, onDelete }: {
       <span>Summary</span>
       <button type="button" className={cn(actionClass, "font-normal disabled:opacity-50")} aria-label="Copy summary" disabled={!recording.summary} onClick={() => void copySummary()}>Copy</button>
     </div>
-    <p className="max-h-60 overflow-y-auto whitespace-pre-wrap break-words leading-relaxed">{recording.summary || "No summary available."}</p>
+    <div className="max-h-60 space-y-2 overflow-y-auto break-words leading-relaxed [&_h2]:font-semibold [&_ol]:list-decimal [&_ol]:pl-5 [&_p]:whitespace-pre-wrap [&_ul]:list-disc [&_ul]:pl-5">
+      {recording.summary ? <ReactMarkdown skipHtml allowedElements={["h2", "p", "ul", "ol", "li", "strong", "em"]} unwrapDisallowed>{recording.summary}</ReactMarkdown> : <p>No summary available.</p>}
+    </div>
     <p role="status" className="text-xs text-muted-foreground not-empty:mt-1.5">{copyStatus}</p>
     <div className="mt-4 border-t border-border pt-3">
       <div className="flex flex-wrap justify-between gap-2">
