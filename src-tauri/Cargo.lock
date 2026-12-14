@@ -646,6 +646,7 @@ dependencies = [
  "axum",
  "base64 0.22.1",
  "block2",
+ "cc",
  "libc",
  "notify",
  "objc2",

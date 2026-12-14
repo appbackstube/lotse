@@ -38,6 +38,7 @@ export default defineConfig(async () => ({
           if (/\/src\/(performance\.ts|components\/PerformanceDiagnostics\.tsx)$/.test(id)) return "performance-diagnostics";
           if (/\/src\/diff\.ts$/.test(id)) return "diff";
           if (/\/src\/components\/ChatMermaid\.tsx$/.test(id)) return "chat-mermaid";
+          if (/\/src\/components\/AudioRecordings\.tsx$/.test(id)) return "audio-recordings";
           if (/\/src\/useChatPagination\.ts$/.test(id)) return "chat-pagination";
           if (/\/src\/(telegramJournal|useTelegram)\.ts$/.test(id)) return "telegram";
           if (/\/src\/(pipelines|pipelineRuns|pipelineControl|playbooks|chatQueue|chatTimeline|chatDefaults)\.ts$/.test(id)) return "chat-state";

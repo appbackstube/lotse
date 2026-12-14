@@ -155,6 +155,7 @@ import { previewGitHubImage, type GitHubLink } from "./github";
 import { GitHubInbox, GitHubSettings, GitHubTaskLink } from "./components/GitHubInbox";
 import { PromptScheduler } from "./components/PromptScheduler";
 import { PomodoroProvider, PomodoroSettings, PomodoroTimer } from "./components/PomodoroTimer";
+import { AudioRecordings } from "./components/AudioRecordings";
 import { normalizePomodoroSettings, pomodoroSettingsKey } from "./pomodoro";
 import { usePromptScheduler } from "./usePromptScheduler";
 import { useTaskControl } from "./useTaskControl";
@@ -6676,6 +6677,7 @@ function App() {
         </div>}
         <div className="ios-nav-actions relative flex shrink-0 items-center justify-end gap-1">
           {repository && taskStorageRoot === repository.rootPath && <SpotlightSearch key={repository.rootPath} repositoryRoot={repository.rootPath} repositoryName={repository.name} tasks={tasks} review={review} onOpening={() => { window.dispatchEvent(new Event("flush-task-fields")); }} onNavigate={openSearchDocument} />}
+          <AudioRecordings repositoryRoot={repository?.rootPath} />
           <PomodoroTimer onSettings={openPomodoroSettings} />
           {!settingsOpen && <>
           <span aria-hidden className="ios-nav-divider" />

@@ -2,5 +2,7 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
   <key>NSMicrophoneUsageDescription</key>
-  <string>Lotse uses your microphone to record voice messages for transcription.</string>
+  <string>Lotse uses your microphone for voice messages and audio recordings.</string>
+  <key>NSAudioCaptureUsageDescription</key>
+  <string>Lotse records system audio when you start an audio recording.</string>
 </dict></plist>
