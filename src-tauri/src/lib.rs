@@ -14,6 +14,8 @@ mod sandbox;
 mod browser;
 mod website_credentials;
 mod telegram;
+#[cfg(target_os = "macos")]
+mod audio_recordings;
 
 use agent_runtime::{
     AgentModel, AgentProvider, AgentProviderSettings, AgentRuntime, AgentTurnEvent,
@@ -1441,6 +1443,8 @@ fn stop_terminal_session(mut terminal: TerminalSession) {
 }
 
 fn cleanup_window(app: &AppHandle, label: &str) {
+    #[cfg(target_os = "macos")]
+    audio_recordings::close_window(app, label);
     browser::close(app, label, None);
     app.state::<sandbox::SandboxState>().revoke_window(label);
     task_control::interrupt_window(app, label);
@@ -7399,6 +7403,16 @@ pub fn run() {
             }
         })
         .invoke_handler(tauri::generate_handler![
+            #[cfg(target_os = "macos")]
+            audio_recordings::list_audio_recordings,
+            #[cfg(target_os = "macos")]
+            audio_recordings::start_audio_recording,
+            #[cfg(target_os = "macos")]
+            audio_recordings::stop_audio_recording,
+            #[cfg(target_os = "macos")]
+            audio_recordings::download_audio_recording,
+            #[cfg(target_os = "macos")]
+            audio_recordings::delete_audio_recording,
             #[cfg(all(feature = "browser-qa", target_os = "macos"))]
             browser::browser_qa_fixture,
             website_credentials::list_website_credentials,

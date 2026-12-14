@@ -498,26 +498,42 @@ pub async fn voice_models(app: AppHandle) -> Result<Vec<(String, String)>, Strin
 #[tauri::command]
 pub async fn transcribe_voice_stt(audio: String, model: String, language: Option<String>, app: AppHandle, window: WebviewWindow, state: State<'_, AppState>) -> Result<String, String> {
     let (settings, bytes, format) = composer_voice_input(&audio, &model)?;
-    if !composer_stt_model_supports_m4a_and_ogg(&settings.model) || !matches!(format, "m4a" | "ogg") { return Err("This model or recording format is not supported for voice messages. Choose a compatible model in Settings → Voice.".into()); }
-    if language.as_deref().is_some_and(|code| code.len() != 2 || !code.bytes().all(|byte| byte.is_ascii_lowercase())) { return Err("Choose a valid spoken language.".into()); }
+    validate_voice_stt(&settings.model, language.as_deref(), format)?;
     let root = repository_path(&state, &window)?;
     let label = window.label().to_owned();
     run_blocking(move || {
         if repository_path_for_label(&app.state::<AppState>(), &label)? != root { return Err("The workspace changed before transcription.".into()); }
-        let key = crate::credentials::load(&app, VOICE_CREDENTIAL_KEY)?.filter(|value| !value.is_empty()).ok_or("Configure the OpenRouter voice API key first.")?;
-        let client = Client::builder().timeout(Duration::from_secs(120)).build().map_err(|_| "Cannot initialize voice transcription.")?;
-        let body = voice_stt_request(&settings.model, language.as_deref(), format, &bytes);
-        let response = client.post("https://openrouter.ai/api/v1/audio/transcriptions").bearer_auth(key).json(&body).send()
-            .map_err(|_| "OpenRouter transcription failed; charges may have occurred.")?;
-        if !response.status().is_success() { return Err("OpenRouter rejected transcription. Check the model, audio format, language, key, and credits.".into()); }
-        let mut body = Vec::new();
-        response.take(1_048_577).read_to_end(&mut body).map_err(|_| "Cannot read the OpenRouter transcription.")?;
-        if body.len() > 1_048_576 { return Err("OpenRouter transcription is too large.".into()); }
-        let value: Value = serde_json::from_slice(&body).map_err(|_| "OpenRouter returned an invalid transcription.")?;
-        let text = value.get("text").and_then(Value::as_str).map(str::trim).filter(|text| !text.is_empty() && text.len() <= 100_000).ok_or("OpenRouter returned an empty or invalid transcription.")?;
+        let (client, key) = voice_stt_client(&app)?;
+        let text = request_voice_stt(&client, &key, &settings.model, language.as_deref(), format, &bytes)?;
         if repository_path_for_label(&app.state::<AppState>(), &label)? != root { return Err("The workspace changed during transcription.".into()); }
-        Ok(text.to_owned())
+        if text.is_empty() { return Err("OpenRouter returned an empty or invalid transcription.".into()); }
+        Ok(text)
     }).await
+}
+
+pub(crate) fn validate_voice_stt(model: &str, language: Option<&str>, format: &str) -> Result<(), String> {
+    if !composer_stt_model_supports_m4a_and_ogg(model) || !matches!(format, "m4a" | "ogg") { return Err("This model or recording format is not supported for voice messages. Choose a compatible model in Settings → Voice.".into()); }
+    if language.is_some_and(|code| code.len() != 2 || !code.bytes().all(|byte| byte.is_ascii_lowercase())) { return Err("Choose a valid spoken language.".into()); }
+    Ok(())
+}
+
+pub(crate) fn voice_stt_client(app: &AppHandle) -> Result<(Client, String), String> {
+    let key = credentials::load(app, VOICE_CREDENTIAL_KEY)?.filter(|value| !value.is_empty()).ok_or("Configure the OpenRouter voice API key first.")?;
+    let client = Client::builder().timeout(Duration::from_secs(120)).build().map_err(|_| "Cannot initialize voice transcription.")?;
+    Ok((client, key))
+}
+
+pub(crate) fn request_voice_stt(client: &Client, key: &str, model: &str, language: Option<&str>, format: &str, bytes: &[u8]) -> Result<String, String> {
+    if bytes.is_empty() || bytes.len() as u64 > MAX_CHAT_IMAGE_BYTES { return Err("Audio segment is empty or exceeds 20 MB.".into()); }
+    let body = voice_stt_request(model, language, format, bytes);
+    let response = client.post("https://openrouter.ai/api/v1/audio/transcriptions").bearer_auth(key).json(&body).send()
+        .map_err(|_| "OpenRouter transcription failed; charges may have occurred.")?;
+    if !response.status().is_success() { return Err("OpenRouter rejected transcription. Check the model, audio format, language, key, and credits.".into()); }
+    let mut body = Vec::new();
+    response.take(1_048_577).read_to_end(&mut body).map_err(|_| "Cannot read the OpenRouter transcription.")?;
+    if body.len() > 1_048_576 { return Err("OpenRouter transcription is too large.".into()); }
+    let value: Value = serde_json::from_slice(&body).map_err(|_| "OpenRouter returned an invalid transcription.")?;
+    value.get("text").and_then(Value::as_str).map(str::trim).filter(|text| text.len() <= 100_000).map(str::to_owned).ok_or_else(|| "OpenRouter returned an invalid transcription.".into())
 }
 
 #[tauri::command]

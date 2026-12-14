@@ -42,6 +42,14 @@ In **Settings → Voice**, save a dedicated OpenRouter API key and select a spee
 
 For speech output, select an MP3-compatible OpenRouter speech model and one of its listed voices in **Settings → Voice**. Preview the voice there, or use the speaker beside a response to play or stop it. Automatic reading is off by default; when enabled, it reads new responses only when a run succeeds and its chat is visible. It does not interrupt a voice preview. Speech models can impose input limits; for example, Deepgram Aura-2 accepts up to 2,000 characters per request. Choose another model for longer responses. Text is sent to OpenRouter and the selected provider and charges may apply. Stopping playback does not cancel an already submitted request.
 
+## Audio recordings (macOS 15+)
+
+Open the microphone beside Pomodoro in the main toolbar. **Start recording** captures microphone and system audio together. Grant microphone and screen/system audio recording access in macOS System Settings. Lotse does not save a single-source substitute if capture fails. Opening a task or changing the view does not stop recording; return to the main toolbar and select **Stop recording**.
+
+Lotse saves a mixed M4A, then uses the OpenRouter key, transcription model and language from **Settings → Voice**. It sends audio to the transcription provider and the internal transcript to OpenRouter’s automatic model router for summarization. Requests may incur charges. Lotse imposes no total recording duration limit; longer files are processed in segments, subject to disk capacity and provider request limits. Transcripts are neither displayed nor stored in the recording history.
+
+Open a recent recording to copy its summary or download its full audio. Audio stays available if summary generation fails. Recordings and summaries are stored locally per repository until you choose **Delete recording**; exported files are not deleted. Rebuild and restart Lotse to load the native recording backend. `npm run test:browser -- audio-recordings` verifies the widget with synthetic IPC, not native permissions, audio capture, or live provider calls.
+
 ## Task statuses
 
 The task search beside the view switcher filters List, Kanban and Gantt together. Combine words with filters using AND, prefix a term with `-` to exclude it, and quote names or values containing spaces: `status:"In development" -field.Priority:Low`. The suggestions list configured statuses, agent names, and custom fields; select fields offer their configured values. Text fields match substrings, while status, agent and select values match exactly, ignoring case. Unknown, incomplete or ambiguous filters show an error instead of results. Clear the search to reorder tasks or delete all cards in a status. Filters reset when switching repositories.
