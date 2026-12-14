@@ -1,8 +1,8 @@
 import { useEffect, useState } from "react";
 import { readUsage, summarizeUsage, usageStorageKey, type UsageCategory } from "../usage";
 
-const categories: UsageCategory[] = ["Agents", "Playbooks", "Roles", "Models"];
-const units: Record<UsageCategory, string> = { Agents: "agent runs", Playbooks: "playbook runs", Roles: "role selections", Models: "model runs" };
+const categories: UsageCategory[] = ["Agents", "Playbooks", "Pipelines", "Roles", "Models"];
+const units: Record<UsageCategory, string> = { Agents: "agent runs", Playbooks: "playbook runs", Pipelines: "pipeline starts", Roles: "role selections", Models: "model runs" };
 
 export function UsageSettings() {
   const [events, setEvents] = useState(readUsage);
@@ -21,7 +21,7 @@ export function UsageSettings() {
     <div className="usage-cards">{categories.map((name) => <div className="usage-card" key={name}><span>{name}</span><strong>{summaries[name].reduce((total, row) => total + row.count, 0)}</strong><small>{units[name]}</small></div>)}</div>
     <div className="usage-heading"><div><h3>Breakdown</h3><p>Explore activity by category</p></div></div>
     <div className="usage-tabs" aria-label="Usage category">{categories.map((name) => <button type="button" key={name} aria-pressed={category === name} onClick={() => setCategory(name)}>{name}</button>)}</div>
-    <div className="usage-table" aria-live="polite">{summaries[category].length ? <table><thead><tr><th scope="col">{category === "Agents" ? "Agent" : category === "Playbooks" ? "Playbook" : category === "Roles" ? "Role" : "Model"}</th><th scope="col">Count</th><th scope="col">Last used</th></tr></thead><tbody>{summaries[category].map((row) => <tr key={row.id}><th scope="row">{row.title}</th><td>{row.count}</td><td>{new Date(row.lastUsed).toLocaleDateString()}</td></tr>)}</tbody></table> : <p className="usage-empty">No activity in this period.</p>}</div>
-    <p className="usage-note">Tracking starts with this version; earlier activity is not included. Agent and model runs count accepted starts, not completed work. Roles count changes made in the chat agent picker. Categories overlap and should not be added together.</p>
+    <div className="usage-table" aria-live="polite">{summaries[category].length ? <table><thead><tr><th scope="col">{category === "Agents" ? "Agent" : category === "Playbooks" ? "Playbook" : category === "Pipelines" ? "Pipeline" : category === "Roles" ? "Role" : "Model"}</th><th scope="col">Count</th><th scope="col">Last used</th></tr></thead><tbody>{summaries[category].map((row) => <tr key={row.id}><th scope="row">{row.title}</th><td>{row.count}</td><td>{new Date(row.lastUsed).toLocaleDateString()}</td></tr>)}</tbody></table> : <p className="usage-empty">No activity in this period.</p>}</div>
+    <p className="usage-note">Tracking starts when each category was introduced; earlier activity is not included. Agent, model, and pipeline runs count accepted starts, not completed work. Roles count changes made in the chat agent picker. Categories overlap and should not be added together.</p>
   </section>;
 }

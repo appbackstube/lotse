@@ -2,7 +2,7 @@
 import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { mockConvertFileSrc, mockWindows } from "@tauri-apps/api/mocks";
-import { mockIPC } from "./mockTauri";
+import { mockIPC, usageEvents } from "./mockTauri";
 import { emit } from "@tauri-apps/api/event";
 import { pipelinesStorageKey, type Pipeline } from "../src/pipelines";
 import { chatQueueStorageKey } from "../src/chatQueue";
@@ -30,6 +30,7 @@ const storage: Record<string, string> = {
   "chaoticreview.auth-onboarding-v1": "complete",
   [agentsStorageKey]: JSON.stringify([agent, reviewer]),
   [pipelinesStorageKey]: JSON.stringify([pipeline]),
+  "chaoticreview.usage": JSON.stringify([{ id: "old-pipeline", at: Date.now() - 86400000, kind: "pipeline", pipeline: { id: "build", title: "Build & review" } }]),
   [taskStorageKey(repo.rootPath)]: JSON.stringify([normalizeTask({ id: "existing", title: "Existing task", location: "workspace", chatAgent: agent, agentThreadId: "existing-thread" }), normalizeTask({ id: "target", title: "Background target", location: "workspace" }), normalizeTask({ id: "missing-start", title: "No start", location: "worktree" })]),
 };
 mockWindows("main"); mockConvertFileSrc("macos");
@@ -165,6 +166,9 @@ try {
   check(document.querySelector('.pipeline-run-card')?.textContent?.includes('Paused'), 'Interrupted pipeline must reopen paused');
   // All tools use the real dispatch and synthetic IPC; the target is not selected in the UI.
   const draftList = await request('get_pipelines', {});
+  const usage = await request('get_usage', { category: 'pipelines', period: '7d', id: 'build' });
+  check(!usage.error && usage.result.rows.length === 1 && usage.result.rows[0].count === 1, 'Usage tool must return filtered stored pipeline counts');
+  check((await request('get_usage', { category: 'invalid' })).error, 'Usage tool must reject invalid categories');
   check(!draftList.error && draftList.result.some((p: any) => p.id === pipeline.id && p.stepCount === 2 && p.messageCount === 4), 'List must expose the designer library and counts');
   const created = await request('create_pipeline', { title: 'Agent flow', description: 'Tool fixture', steps: [{ title: 'Inspect', agentId: null, messages: ['Tool first', 'Tool second'] }] });
   check(!created.error && created.result.id && created.result.steps[0].id, 'Create must return generated IDs');
@@ -183,6 +187,7 @@ try {
   const started = await request('start_task_pipeline', { taskId: 'target', pipelineId: template.id });
   check(!started.error && started.result.taskId === 'target' && started.result.messageIds.length === 2 && sends.length === index + 1 && sends[index].taskId === 'target', 'Explicit target must start without UI selection');
   const runId = started.result.runId;
+  check(usageEvents.some((event) => event.kind === 'pipeline' && event.id === runId && event.pipeline.id === template.id), 'Pipeline tool start must record one usage event');
   const observe = async (id = runId) => (await request('get_task_pipeline_run', { taskId: 'target', runId: id })).result;
   check((await observe()).status === 'running' && (await observe()).completedMessages === 0, 'Accepted turns are running, not completed');
   check((await request('start_task_pipeline', { taskId: 'target', pipelineId: template.id })).error, 'Busy tasks must reject another pipeline');

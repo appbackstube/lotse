@@ -3230,6 +3230,7 @@ fn thread_config(options: &ThreadOptions<'_>, thread_id: Option<&str>) -> Value 
             "get_playbook": { "approval_mode": "approve" },
             "create_playbook": { "approval_mode": "approve" },
             "update_playbook": { "approval_mode": "approve" },
+            "get_usage": { "approval_mode": "approve" },
             "get_agents": { "approval_mode": "approve" },
             "get_agent": { "approval_mode": "approve" },
             "create_agent": { "approval_mode": "approve" },

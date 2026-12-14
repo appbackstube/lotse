@@ -37,7 +37,7 @@ import { VoiceSettings, voiceAutoSendKey } from "./components/VoiceSettings";
 import { playSpeech, readCompletedResponse, stopAutomaticSpeech, stopChatSpeech, stopSpeech, useSpeechPlayback } from "./speech";
 import { WebsiteCredentialsSettings } from "./components/WebsiteCredentialsSettings";
 import { UsageSettings } from "./components/UsageSettings";
-import { recordUsage, type UsageItem } from "./usage";
+import { recordUsage, usageReport, type UsageItem } from "./usage";
 import { PipelineDesigner } from "./components/PipelineDesigner";
 import { getPipeline, pipelineMetadata, pipelineToolKeys } from "./pipelineControl";
 import { loadPipelineRuns, newPipelineRun, observePipelineRun, removePipelineRuns, savePipelineRun, updatePipelineMessage } from "./pipelineRuns";
@@ -5373,6 +5373,7 @@ function App() {
     try {
       const run = enqueuePipeline(root, selectedTaskId, pipeline);
       void fileStore.flush().then(() => {
+        void recordUsage({ id: run.runId, kind: "pipeline", at: Date.now(), pipeline: { id: pipeline.id, title: pipeline.title } }).catch((reason) => setError(`Usage could not be saved: ${message(reason)}`));
         if (repositoryRef.current?.rootPath !== root) return;
         const key = taskQueueKey(root, run.taskId);
         if (!chatQueuesRef.current[key]?.some((m) => m.pipeline?.runId === run.runId)) return;
@@ -6175,11 +6176,13 @@ function App() {
     execute: async (request, active) => {
       const toolKeys: Record<string, string[]> = {
         ...pipelineToolKeys,
+        get_usage: ["category", "period", "id"],
         get_agents: ["query"], get_agent: ["agentId"], create_agent: ["title", "prompt", "modelConfig", "approvalMode"], update_agent: ["agentId", "title", "prompt", "modelConfig", "approvalMode"],
         create_playbook: ["title", "description", "prompt", "variables"], update_playbook: ["playbookId", "title", "description", "prompt", "variables"],
         get_playbooks: ["query"], get_playbook: ["playbookId"], run_task_playbook: ["taskId", "playbookId", "values"], get_tasks: ["query", "status"], add_task: metadataKeys, update_task_comment: ["taskId", "commentId", "body"], get_github_notifications: [], get_task: ["taskId"], get_task_execution: ["taskId"], create_task: metadataKeys, update_task: ["taskId", ...metadataKeys], add_task_comment: ["taskId", "body"], delete_task: ["taskId"], handoff_task_agent: ["agentId", "prompt"], start_task_run: ["taskId", "prompt", "startPoint", "mode"], stop_task_run: ["taskId"], update_task_queue: ["taskId", "paused", "removeMessageIds"], get_task_start_context: [] };
       if (!Object.prototype.hasOwnProperty.call(toolKeys, request.name)) throw new Error("Unknown task control tool.");
       const args = argumentsFor(request.arguments, toolKeys[request.name]);
+      if (request.name === "get_usage") return usageReport(args);
       const ensureActive = async () => { if (!await active()) throw new Error("Task control stopped or repository changed."); };
       const commit = async (update: (current: RepositoryTask[]) => RepositoryTask[]) => {
         await ensureActive();
@@ -6214,8 +6217,10 @@ function App() {
         await ensureActive();
         const task = getTask(tasksRef.current, requiredText(args.taskId, "Task ID"));
         const path = request.callerTaskId ? taskRunsRef.current[request.callerTaskId]?.coordinationPath ?? [request.callerTaskId] : [];
-        const run = enqueuePipeline(request.repositoryRoot, task.id, getPipeline(loadPipelines(), args.pipelineId), path);
+        const pipeline = getPipeline(loadPipelines(), args.pipelineId);
+        const run = enqueuePipeline(request.repositoryRoot, task.id, pipeline, path);
         try { await fileStore.flush(); } catch (error) { throw new Error(`Operation outcome uncertain: ${message(error)}`); }
+        void recordUsage({ id: run.runId, kind: "pipeline", at: Date.now(), pipeline: { id: pipeline.id, title: pipeline.title } }).catch((reason) => setError(`Usage could not be saved: ${message(reason)}`));
         await ensureActive();
         const key = taskQueueKey(request.repositoryRoot, task.id);
         if (!chatQueuesRef.current[key]?.some((m) => m.pipeline?.runId === run.runId)) throw new Error("Pipeline stopped before dispatch.");

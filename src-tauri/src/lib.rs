@@ -402,7 +402,7 @@ fn set_frontend_storage(app: AppHandle, window: WebviewWindow, key: String, valu
 #[tauri::command]
 fn append_usage_event(app: AppHandle, event: Value) -> Result<(), String> {
     let id = event.get("id").and_then(Value::as_str).filter(|id| !id.is_empty() && id.len() <= 200).ok_or("Invalid usage event")?;
-    if !matches!(event.get("kind").and_then(Value::as_str), Some("run" | "role")) || !event.get("at").is_some_and(Value::is_number) {
+    if !matches!(event.get("kind").and_then(Value::as_str), Some("run" | "role" | "pipeline")) || !event.get("at").is_some_and(Value::is_number) {
         return Err("Invalid usage event".into());
     }
     let _guard = FRONTEND_STORAGE_LOCK.lock().map_err(|error| error.to_string())?;

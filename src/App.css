@@ -61,7 +61,7 @@
 .usage-heading p { margin: 5px 0 0; font-size: 12px; }
 .usage-heading label { display: flex; align-items: center; gap: 8px; color: var(--ios-secondary-label); white-space: nowrap; }
 .usage-heading select { border: 1px solid var(--ios-separator); border-radius: 7px; background: var(--ios-elevated-background); color: var(--ios-label); padding: 8px; }
-.usage-cards { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; }
+.usage-cards { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 12px; }
 .usage-card { display: flex; flex-direction: column; gap: 5px; min-width: 0; padding: 16px; border: 1px solid var(--ios-separator); border-radius: 10px; background: var(--ios-elevated-background); }
 .usage-card span, .usage-card small { color: var(--ios-secondary-label); }
 .usage-card strong { margin-top: 4px; font-size: 26px; line-height: 1; }
