@@ -576,7 +576,7 @@ pub fn tools() -> Vec<Value> {
     let id = json!({"type":"string", "description":"Schedule ID from list_prompt_schedules"});
     let mut tools = vec![];
     for (name, description, properties, required) in [
-        ("create_prompt_schedule", "Schedule a task prompt while its repository is open. Missed runs catch up once. Done tasks and failed runs pause. Recurrence uses fixed intervals, not local calendar days.", json!({"taskId":{"type":"string"},"title":{"type":"string"},"prompt":{"type":"string"},"runAt":{"type":"integer","description":"Future Unix milliseconds"},"intervalMinutes":{"type":"integer","minimum":1}}), vec!["taskId","title","prompt","runAt"]),
+        ("create_prompt_schedule", "Schedule a task prompt while its repository is open. Missed runs catch up once. Done tasks and failed runs pause. Recurrence uses fixed intervals, not local days.", json!({"taskId":{"type":"string"},"title":{"type":"string"},"prompt":{"type":"string"},"runAt":{"type":"integer","description":"Future Unix milliseconds"},"intervalMinutes":{"type":"integer","minimum":1}}), vec!["taskId","title","prompt","runAt"]),
         ("list_prompt_schedules", "List task prompt schedules for the current repository.", json!({}), vec![]),
         ("update_prompt_schedule", "Edit or pause/resume a task prompt schedule. intervalMinutes null makes it one-time. Reopen Done tasks before resuming.", json!({"id":id,"title":{"type":"string"},"prompt":{"type":"string"},"runAt":{"type":"integer"},"intervalMinutes":{"type":["integer","null"],"minimum":1},"enabled":{"type":"boolean"}}), vec!["id"]),
         ("delete_prompt_schedule", "Delete a schedule without cancelling a running agent.", json!({"id":id}), vec!["id"]),

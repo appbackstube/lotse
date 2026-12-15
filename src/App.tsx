@@ -100,7 +100,6 @@ import {
   Route,
   Pause,
   Bot,
-  CalendarDays,
   Check,
   CircleAlert,
   ChevronDown,
@@ -210,9 +209,8 @@ import type {
 import { branchPrefixStorageKey, defaultBranchStartStorageKey, loadDefaultBranchStart, saveDefaultBranchStart, loadBranchPrefix, saveBranchPrefix, taskNewBranchName, taskColors, taskStorageKey, customFieldsStorageKey, filterVisibleTasks, hasTaskCustomFieldLineBreaks, loadCloseKanbanModalOnOutsideClick, loadCollapsedTaskIds, loadOpenNewTaskInDrawer, loadTaskCustomFields, loadTaskLocationDefault, loadTaskView, loadTasks, mergeMcpTaskUpdates, moveTask, moveTaskCustomField, moveTaskProjected, moveTaskToBoardIndex, moveTaskWithinStatus, normalizeTask, removeTaskCustomFieldValues, saveCloseKanbanModalOnOutsideClick, saveCollapsedTaskIds, saveOpenNewTaskInDrawer, saveTaskCustomFields, saveTaskLocationDefault, saveTaskView, saveTasks, timestampTaskUpdates, taskAssetAttachments, taskBoardStatus, taskCustomFieldUrl, taskListMetadata, taskMcpContext, taskLocationFields, taskStartEditable, taskStartSelected, taskSubtreeIds, toggleTaskCommentCheckbox, type TaskBoardStatus, type TaskLocation, type TaskView } from "./tasks";
 
 const TelegramSettings = lazy(() => import("./components/TelegramSettings").then((module) => ({ default: module.TelegramSettings })));
-const CalendarWorkspace = lazy(() => import("./components/CalendarWorkspace"));
 const TaskArchive = lazy(() => import("./components/TaskArchive"));
-const workspaceModes = ["workspace", "tasks", "calendar", "memory"] as const;
+const workspaceModes = ["workspace", "tasks", "memory"] as const;
 type WorkspaceMode = (typeof workspaceModes)[number];
 const AgentsSettings = lazy(() => import("./components/AgentsSettings").then((module) => ({ default: module.AgentsSettings })));
 const UsageSettings = lazy(() => import("./components/UsageSettings").then((module) => ({ default: module.UsageSettings })));
@@ -2486,9 +2484,8 @@ function App() {
   const [agentUserInput, setAgentUserInput] = useState<AgentUserInput | null>(null);
   const [zenMode, setZenMode] = useState(false);
   const [workspaceMode, setWorkspaceMode] = useState<WorkspaceMode>("workspace");
-  const calendarMode = workspaceMode === "calendar";
   const tasksTabActive = workspaceMode === "tasks";
-  const taskMode = tasksTabActive || ((workspaceMode === "workspace" || calendarMode) && boardDrawerOpen);
+  const taskMode = tasksTabActive || (workspaceMode === "workspace" && boardDrawerOpen);
   const inlineTaskMode = tasksTabActive && taskView === "list" && !zenMode;
   const boardMode = taskMode && !zenMode;
   const memoryMode = workspaceMode === "memory";
@@ -2690,7 +2687,7 @@ function App() {
     return { mode: "auto", attachments: [...attachments, ...aiChatUploads] };
   }, [selectedFile, selection, aiChatUploads]);
   const activeQueueKey = taskMode ? selectedTaskId && repository ? taskQueueKey(repository.rootPath, selectedTaskId) : null : review ? reviewQueueKey(review) : null;
-  const visibleSpeechChat = repository && !settingsOpen && !memoryMode && !calendarMode
+  const visibleSpeechChat = repository && !settingsOpen && !memoryMode
     && (!taskMode || (selectedTaskId && (!boardMode || ((inlineTaskMode || boardDrawerOpen) && boardChatHost)))) ? activeQueueKey : null;
   const visibleSpeechChatRef = useRef(visibleSpeechChat);
   useLayoutEffect(() => {
@@ -3101,7 +3098,7 @@ function App() {
   useEffect(() => {
     const switchWorkspace = (event: KeyboardEvent) => {
       if (!repository || settingsOpen || !(event.metaKey || event.ctrlKey)) return;
-      const mode = /^[1-4]$/.test(event.key) ? workspaceModes[Number(event.key) - 1] : undefined;
+      const mode = /^[1-3]$/.test(event.key) ? workspaceModes[Number(event.key) - 1] : undefined;
       if (!mode) return;
       event.preventDefault();
       modeSwitchRef.current(mode);
@@ -6634,7 +6631,7 @@ function App() {
           <DropdownMenu>
             <DropdownMenuTrigger disabled={!selectedTask} className="task-modal-icon" aria-label="Task actions" title="Task actions"><Ellipsis size={18} /></DropdownMenuTrigger>
             <DropdownMenuContent align="end" className="w-52">
-              {!calendarMode && <DropdownMenuItem onClick={() => setZenMode(true)}><Maximize2 size={14} /> Enter Zen Mode</DropdownMenuItem>}
+              <DropdownMenuItem onClick={() => setZenMode(true)}><Maximize2 size={14} /> Enter Zen Mode</DropdownMenuItem>
               <DropdownMenuItem disabled={!selectedTask?.chatMessages.length && !(activeQueueKey && chatQueues[activeQueueKey]?.length) || !!selectedTaskRun} onClick={() => { if (selectedTask) clearTaskChat(selectedTask); }}><RotateCcw size={14} /> Clear conversation</DropdownMenuItem>
               <DropdownMenuSeparator />
               {selectedTask && renderArchiveTaskOption(selectedTask)}
@@ -6710,8 +6707,7 @@ function App() {
           >
             {Object.keys(taskRuns).length ? <LoaderCircle size={14} className="animate-spin" /> : <ListTodo size={14} />} Tasks
           </button>
-          <button type="button" onClick={() => selectWorkspaceMode("calendar")} aria-pressed={calendarMode} aria-keyshortcuts="Meta+3 Control+3" className="workspace-mode-button" title="Calendar (⌘3 / Ctrl+3)"><CalendarDays size={14} /> Calendar</button>
-          <button type="button" onClick={() => selectWorkspaceMode("memory")} aria-pressed={memoryMode} aria-keyshortcuts="Meta+4 Control+4" className="workspace-mode-button" title="Memory (⌘4 / Ctrl+4)"><FileText size={14} /> Memory</button>
+          <button type="button" onClick={() => selectWorkspaceMode("memory")} aria-pressed={memoryMode} aria-keyshortcuts="Meta+3 Control+3" className="workspace-mode-button" title="Memory (⌘3 / Ctrl+3)"><FileText size={14} /> Memory</button>
         </div>}
         <div className="ios-nav-actions relative flex shrink-0 items-center justify-end gap-1">
           {repository && taskStorageRoot === repository.rootPath && <SpotlightSearch key={repository.rootPath} repositoryRoot={repository.rootPath} repositoryName={repository.name} tasks={tasks} review={review} onOpening={() => { window.dispatchEvent(new Event("flush-task-fields")); }} onNavigate={openSearchDocument} />}
@@ -7104,16 +7100,9 @@ function App() {
           </div>
         </SettingsLayout>
       )}
-      {calendarMode && !settingsOpen && repository && <Suspense fallback={<p role="status" className="p-4">Loading calendar…</p>}>
-        {workspaceErrorBanner}
-        <CalendarWorkspace key={repository.rootPath} repositoryRoot={repository.rootPath} tasks={tasks} onOpenTask={(taskId) => {
-          const task = tasksRef.current.find(({ id }) => id === taskId);
-          if (task) openBoardTask(task, "detail");
-        }} />
-      </Suspense>}
       <div
         ref={taskGridRef}
-        className={`${settingsOpen || calendarMode ? "hidden" : "grid"} min-h-0 flex-1`}
+        className={`${settingsOpen ? "hidden" : "grid"} min-h-0 flex-1`}
         style={{
           gridTemplateColumns: memoryMode && repository
             ? `${sidebarWidths.left}px minmax(0, 1fr)`
@@ -7447,7 +7436,7 @@ function App() {
             </div>
           )}
           </div>
-          {terminalMounted && repository && <TerminalPanel key={repository.rootPath} rootPath={repository.rootPath} visible={terminalOpen && !taskMode && !memoryMode && !calendarMode && !settingsOpen && !zenMode} onClose={() => { setTerminalOpen(false); setTerminalMounted(false); }} />}
+          {terminalMounted && repository && <TerminalPanel key={repository.rootPath} rootPath={repository.rootPath} visible={terminalOpen && !taskMode && !memoryMode && !settingsOpen && !zenMode} onClose={() => { setTerminalOpen(false); setTerminalMounted(false); }} />}
           {taskMode && (inlineTaskMode || !boardMode) && repository && <button type="button" role="separator" aria-orientation="vertical" aria-label="Resize Tasks and Details columns" aria-valuenow={Math.round(taskColumns.tasks / taskGridWidth * 100)} aria-valuetext={`${Math.round(taskColumns.tasks)} pixels`} onPointerDown={(event) => startTaskResizing("tasks", event)} onKeyDown={(event) => { if (event.key === "ArrowLeft" || event.key === "ArrowRight") { event.preventDefault(); adjustTaskDivider("tasks", event.key === "ArrowRight" ? 16 : -16); } }} className="sidebar-resize-handle right-[-4px]" />}
         </section>
 

@@ -130,6 +130,20 @@ const root = (fixtureRoot = createRoot(document.getElementById("root")!));
 try {
   await initializeFileStore();
   await act(async () => root.render(<Profiler id="app" onRender={() => { appCommits++; }}><App /></Profiler>)); await settle(400);
+  if (listOnly) {
+    const modes = document.querySelector('[aria-label="Workspace mode"]')!;
+    check([...modes.querySelectorAll("button")].map((element) => element.textContent?.trim()).join(",") === "Workspace,Tasks,Memory", "Workspace navigation must contain exactly the supported modes");
+    check(button("Memory").getAttribute("aria-keyshortcuts") === "Meta+3 Control+3", "Memory must expose its updated shortcuts");
+    for (const modifier of [{ metaKey: true }, { ctrlKey: true }]) {
+      const event = new KeyboardEvent("keydown", { key: "3", cancelable: true, ...modifier });
+      await act(async () => window.dispatchEvent(event)); await settle();
+      check(event.defaultPrevented && button("Memory").getAttribute("aria-pressed") === "true", "Both shortcuts must open Memory");
+      await click(button("Workspace"));
+    }
+    const removedShortcut = new KeyboardEvent("keydown", { key: "4", metaKey: true, cancelable: true });
+    await act(async () => window.dispatchEvent(removedShortcut));
+    check(!removedShortcut.defaultPrevented && button("Workspace").getAttribute("aria-pressed") === "true", "The removed shortcut must not intercept keys or change views");
+  }
   await click(button("Tasks"));
   if (new URLSearchParams(location.search).has("filter-preview")) {
     document.getElementById("result")!.hidden = true;

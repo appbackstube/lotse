@@ -48,15 +48,15 @@ try {
   for (const [label, state] of [["Red", "working"], ["Orange", "waiting"], ["Yellow", "unread"]] as const) {
     const rowIcon = agentInRow(label);
     const barIcon = bar(label).querySelector('.task-gantt-agent-status')!;
-    check(rowIcon.querySelector(`[aria-label="${labels[state]}"]`) && barIcon.querySelector(`[aria-label="${labels[state]}"]`), `${label} agent state must appear in both the row and calendar bar`);
+    check(rowIcon.querySelector(`[aria-label="${labels[state]}"]`) && barIcon.querySelector(`[aria-label="${labels[state]}"]`), `${label} agent state must appear in both the row and Gantt bar`);
     const rowRect = rowIcon.getBoundingClientRect(), buttonRect = rowIcon.parentElement!.getBoundingClientRect();
     const barRect = barIcon.getBoundingClientRect(), barButtonRect = bar(label).getBoundingClientRect();
     check(Math.abs(rowRect.top + rowRect.height / 2 - buttonRect.top - buttonRect.height / 2) < 1, "Row indicators must be vertically centered");
-    check(Math.abs(barRect.top + barRect.height / 2 - barButtonRect.top - barButtonRect.height / 2) < 1, "Calendar indicators must be vertically centered");
+    check(Math.abs(barRect.top + barRect.height / 2 - barButtonRect.top - barButtonRect.height / 2) < 1, "Gantt indicators must be vertically centered");
     check(rowRect.right <= rowIcon.nextElementSibling!.getBoundingClientRect().left && barRect.right <= barIcon.nextElementSibling!.getBoundingClientRect().left, "Agent indicators must precede the title");
-    check(bar(label).getAttribute('aria-describedby') === barIcon.id, "Calendar bars must expose the agent indicator as an accessible description");
+    check(bar(label).getAttribute('aria-describedby') === barIcon.id, "Gantt bars must expose the agent indicator as an accessible description");
     check(getComputedStyle(barIcon.querySelector('svg')!).color === getComputedStyle(bar(label)).color, "Agent icons must use the readable bar foreground color");
-    if (state !== "working") check(getComputedStyle(barIcon.firstElementChild!).backgroundColor === "rgba(0, 0, 0, 0)", "Calendar alerts must not carry a conflicting badge background");
+    if (state !== "working") check(getComputedStyle(barIcon.firstElementChild!).backgroundColor === "rgba(0, 0, 0, 0)", "Gantt alerts must not carry a conflicting badge background");
   }
   check(document.querySelector('[title="Unscheduled purple task"] [aria-label="Agent awaiting input"]'), "Unscheduled tasks must show agent activity too");
   check(!document.querySelector('.task-gantt-task-status, .task-gantt-bar-status'), "Workflow status labels must not replace agent activity");
