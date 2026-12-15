@@ -1,8 +1,6 @@
 import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { mockIPC } from "./mockTauri";
-import { PomodoroSettings } from "../src/components/PomodoroTimer";
-import { defaultPomodoroSettings } from "../src/pomodoro";
 import { WebsiteCredentialsSettings } from "../src/components/WebsiteCredentialsSettings";
 import autofillScript from "../src-tauri/src/browser/autofill.js?raw";
 import pageScript from "../src-tauri/src/browser/page.js?raw";
@@ -36,7 +34,7 @@ const click = async (b: HTMLElement) => { await act(async () => b.click()); awai
 const submit = async () => { await act(async () => document.querySelector("form")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }))); await tick(); };
 let frame: HTMLIFrameElement | undefined;
 try {
-  await act(async () => root.render(<main className="min-h-screen bg-[#0B110E]"><div className="mx-auto w-full max-w-4xl px-6 py-7 sm:px-8 sm:py-8"><h1 className="text-2xl font-bold tracking-tight text-[#E8FFF0]">Settings</h1><WebsiteCredentialsSettings /><PomodoroSettings settings={defaultPomodoroSettings} onSave={() => {}} /></div></main>)); await tick();
+  await act(async () => root.render(<main className="min-h-screen bg-[#0B110E]"><div className="mx-auto w-full max-w-4xl px-6 py-7 sm:px-8 sm:py-8"><h1 className="text-2xl font-bold tracking-tight text-[#E8FFF0]">Settings</h1><WebsiteCredentialsSettings /></div></main>)); await tick();
   if (preview) {
     document.getElementById("result")!.textContent = "Synthetic Settings preview — no live credentials or Keychain access.";
   } else {

@@ -14,6 +14,7 @@ import App from "../src/App";
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 const repo = { rootPath: "/synthetic-settings", name: "Settings preview", currentBranch: "main", hasOrigin: true };
 const agent = { id: "owner", title: "Product Owner", prompt: "Clarify goals." };
+const taskControlAcknowledgements: { operationId: string; error: string | null; result: { id: string } | null }[] = [];
 const storage: Record<string, string> = {
   "chaoticreview.auth-onboarding-v1": "complete",
   [agentsStorageKey]: JSON.stringify([agent]),
@@ -28,6 +29,8 @@ mockIPC(async (command, args: any) => {
   if (command === "task_sandbox_supported" || command === "task_browser_supported") return true;
   if (command === "load_frontend_storage") return storage;
   if (command === "set_frontend_storage") { storage[args.key] = args.value; return; }
+  if (command === "task_control_active") return args.repositoryRoot === repo.rootPath && args.operationId === "default-agent-task";
+  if (command === "task_control_ack") { taskControlAcknowledgements.push(args); return; }
   if (command === "load_ai_settings") return { activeProvider: "openrouter", providers: [{ id: "openrouter", name: "OpenRouter", baseUrl: "https://openrouter.ai/api/v1", envKey: "OPENROUTER_API_KEY" }], repositoryProviders: {}, ripgrepAvailable: true, mcpUrl: "" };
   if (command === "current_repository" || command === "refresh_repository") return repo;
   if (command === "list_branch_refs") return { refs: ["main"], remoteRefs: ["origin/main"], defaultBase: "main", pullCount: 0, pushCount: 0 };
@@ -90,14 +93,10 @@ try {
   const usagePeriod = active()!.querySelector<HTMLSelectElement>("select")!;
   await act(async () => { usagePeriod.value = "7"; usagePeriod.dispatchEvent(new Event("change", { bubbles: true })); }); await settle();
   check(active()?.querySelectorAll(".usage-card strong")[0].textContent === "1", "Period must filter the overview");
-  await click(nav("Pomodoro"));
-  const focus = document.querySelector<HTMLInputElement>('input[name="focus"]')!;
-  await change(focus, "37");
   await click(nav("Model providers"));
   const provider = control("Provider display name") as HTMLInputElement;
   await change(provider, "Draft provider");
-  await click(nav("Pomodoro"));
-  check(document.querySelector('input[name="focus"]') === focus && focus.value === "37", "Page navigation must preserve unsaved form values");
+  await click(nav("General"));
   await click(nav("Model providers"));
   check(provider.value === "Draft provider", "Provider draft lost during navigation");
   check(document.activeElement === document.querySelector('.settings-page-title'), "Page navigation must focus its heading");
@@ -251,10 +250,6 @@ try {
   check(diff?.textContent?.includes("Unified"), "Existing setting controls must still work");
   await click(control("Close settings"));
   check(!document.querySelector('.settings-layout'), "Close settings must return to workspace");
-  await click(document.querySelector('[title="Pomodoro timer"]'));
-  await click(control("Pomodoro settings"));
-  check(active()?.dataset.settingsPage === "pomodoro", "Timer shortcut must open Pomodoro directly");
-  await click(control("Close settings"));
   await click(control("GitHub Inbox (0)"));
   await click([...document.querySelectorAll<HTMLElement>('.github-inbox-popover button')].find((item) => item.textContent === "Connect GitHub"));
   check(active()?.dataset.settingsPage === "github", "Inbox shortcut must open GitHub directly");
@@ -276,9 +271,12 @@ try {
   await click(control("New task"));
   await change(document.querySelector<HTMLInputElement>('input[placeholder="Task title"]')!, "With default agent");
   await click(document.querySelector<HTMLElement>('[role="dialog"] button[type="submit"]'));
-  await act(async () => { await emit("mcp-task-added", { repositoryRoot: repo.rootPath, task: { id: "mcp-new", title: "From MCP" } }); });
+  await act(async () => { await emit("task-control-request", { repositoryRoot: repo.rootPath, operationId: "default-agent-task", callerTaskId: null, name: "create_task", arguments: { title: "From MCP" } }); });
   await settle(); await fileStore.flush();
+  const taskControlAck = taskControlAcknowledgements.find((entry) => entry.operationId === "default-agent-task");
+  check(taskControlAck && !taskControlAck.error && taskControlAck.result?.id, `MCP task creation must succeed: ${taskControlAck?.error ?? "no acknowledgement"}`);
   const tasks = JSON.parse(storage[taskStorageKey(repo.rootPath)]);
+  check(tasks.find((task: any) => task.id === taskControlAck?.result?.id)?.title === "From MCP", "Acknowledged MCP task must be persisted");
   check(tasks.find((task: any) => task.id === "existing").chatAgent === null, "Existing tasks must keep their role");
   for (const title of ["With default agent", "From MCP"]) {
     check(tasks.find((task: any) => task.title === title)?.chatAgent?.prompt === agent.prompt, "New tasks must inherit the default agent prompt");

@@ -86,7 +86,7 @@ function RecordingTimer({ startedAt }: { startedAt: number }) {
     const timer = window.setInterval(() => setNow(Date.now()), 1000);
     return () => window.clearInterval(timer);
   }, []);
-  return <span className="pomodoro-toolbar-time" aria-hidden="true">{elapsedTime(now - startedAt)}</span>;
+  return <span className="recording-toolbar-time" aria-hidden="true">{elapsedTime(now - startedAt)}</span>;
 }
 
 function TranscriptView({ transcript, empty, live = false }: { transcript: Transcript | undefined; empty: string; live?: boolean }) {
@@ -349,7 +349,7 @@ export function AudioRecordings({ repositoryRoot, onOpenSettings }: { repository
 
   return <>
     <Popover open={open} onOpenChange={(nextOpen) => { setOpen(nextOpen); if (!nextOpen) { rowToFocus.current = null; setSelectedId(null); } }}>
-      <PopoverTrigger className="top-button github-inbox-trigger pomodoro-trigger" title="Meeting Notes" aria-label={running ? "Meeting Notes: recording in progress" : "Meeting Notes"}>
+      <PopoverTrigger className="top-button github-inbox-trigger" title="Meeting Notes" aria-label={running ? "Meeting Notes: recording in progress" : "Meeting Notes"}>
         <Mic size={15} aria-hidden="true" />
         {running && <RecordingTimer key={state.startedAt} startedAt={state.startedAt} />}
       </PopoverTrigger>
@@ -399,6 +399,5 @@ export function AudioRecordings({ repositoryRoot, onOpenSettings }: { repository
         </>}
       </PopoverContent>
     </Popover>
-    <span className="ios-nav-divider shrink-0" aria-hidden="true" />
   </>;
 }

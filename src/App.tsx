@@ -153,9 +153,7 @@ import { useGitHubInbox } from "./useGitHubInbox";
 import { previewGitHubImage, type GitHubLink } from "./github";
 import { GitHubInbox, GitHubSettings, GitHubTaskLink } from "./components/GitHubInbox";
 import { PromptScheduler } from "./components/PromptScheduler";
-import { PomodoroProvider, PomodoroSettings, PomodoroTimer } from "./components/PomodoroTimer";
 import { AudioRecordings } from "./components/AudioRecordings";
-import { normalizePomodoroSettings, pomodoroSettingsKey } from "./pomodoro";
 import { usePromptScheduler } from "./usePromptScheduler";
 import { useTaskControl } from "./useTaskControl";
 import { agentMetadata, argumentsFor, getTask, getTaskByReference, metadataKeys, playbookMetadata, requiredText, searchTasks, taskMetadata, taskObservation, taskStartPoint, taskStatusSettingsChange, taskSummary } from "./taskControl";
@@ -2381,12 +2379,6 @@ function App() {
   const [expandedFolders, setExpandedFolders] = useState<Set<string>>(() => new Set());
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [settingsPage, setSettingsPage] = useState<SettingsPage>("general");
-  const [pomodoroSettings, setPomodoroSettings] = useState(() => {
-    try { return normalizePomodoroSettings(JSON.parse(fileStore.getItem(pomodoroSettingsKey) ?? "null")); }
-    catch { return normalizePomodoroSettings(null); }
-  });
-  const [pomodoroRevision, setPomodoroRevision] = useState(0);
-  useEffect(() => { fileStore.setItem(pomodoroSettingsKey, JSON.stringify(pomodoroSettings)); }, [pomodoroSettings]);
   const [terminalMounted, setTerminalMounted] = useState(false);
   const [terminalOpen, setTerminalOpen] = useState(false);
   const [taskTerminals, setTaskTerminals] = useState<{ key: string; rootPath: string; taskId?: string }[]>([]);
@@ -2642,13 +2634,6 @@ function App() {
       })().finally(() => { notificationPermissionRef.current = null; });
     }
     return await notificationPermissionRef.current;
-  };
-
-  const notifyPomodoro = (body: string) => {
-    if (!systemNotificationsRef.current) return;
-    void (async () => {
-      if (await notificationAllowed() && systemNotificationsRef.current) sendNotification({ title: "Pomodoro", body });
-    })().catch((reason) => setError(message(reason)));
   };
 
   const notifyAgent = (taskId: string | null, body: string) => {
@@ -5729,9 +5714,6 @@ function App() {
     }
   };
 
-  const openPomodoroSettings = () => {
-    void openSettings("pomodoro");
-  };
 
   const saveMcpServers = async () => {
     if (mcpServersSaving || mcpLoginRef.current) return;
@@ -6618,8 +6600,7 @@ function App() {
           <Tabs.Tab value="changes" className="task-board-modal-tab">Changes{selectedTaskHasPendingChanges && <span className="ml-1 inline-block size-1.5 rounded-full bg-[#FFD28A]" aria-label="Uncommitted changes" />}</Tabs.Tab>
         </Tabs.List>
         <div className="task-modal-actions">
-          <PomodoroTimer onSettings={openPomodoroSettings} />
-          {boardMode && (inlineTaskMode || boardDrawerOpen) && taskGitToolbar && <><span className="task-modal-toolbar-divider" aria-hidden="true" />{taskGitToolbar}</>}
+          {boardMode && (inlineTaskMode || boardDrawerOpen) && taskGitToolbar}
           <span className="task-modal-toolbar-divider" aria-hidden="true" />
           <DropdownMenu>
             <DropdownMenuTrigger disabled={!selectedTask} aria-label={selectedTask?.worktree ? "Open task folder" : "Open repository folder"} title="Open folder" className="task-modal-icon"><FolderOpen size={17} /></DropdownMenuTrigger>
@@ -6676,7 +6657,6 @@ function App() {
   );
 
   return (
-    <PomodoroProvider settings={pomodoroSettings} revision={pomodoroRevision} onComplete={notifyPomodoro}>
     <TooltipProvider>
     <main className="ios-app flex h-screen min-h-0 flex-col overflow-hidden bg-[#050807] text-[#E8FFF0]">
       <header
@@ -6712,7 +6692,6 @@ function App() {
         <div className="ios-nav-actions relative flex shrink-0 items-center justify-end gap-1">
           {repository && taskStorageRoot === repository.rootPath && <SpotlightSearch key={repository.rootPath} repositoryRoot={repository.rootPath} repositoryName={repository.name} tasks={tasks} review={review} onOpening={() => { window.dispatchEvent(new Event("flush-task-fields")); }} onNavigate={openSearchDocument} />}
           <AudioRecordings repositoryRoot={repository?.rootPath} onOpenSettings={() => { void openSettings("meeting-notes", true); }} />
-          <PomodoroTimer onSettings={openPomodoroSettings} />
           {!settingsOpen && <>
           <span aria-hidden className="ios-nav-divider" />
           <GitHubInbox github={githubInbox} onSettings={() => { void openSettings("github"); }} />
@@ -6806,7 +6785,7 @@ function App() {
               <h2 className="mb-4 text-[17px] font-semibold text-[#E8FFF0]">Notifications</h2>
               <div className="overflow-hidden rounded-xl border border-[#294536] bg-[#111A15] px-5">
                 <label className="flex cursor-pointer items-center justify-between gap-5 py-5 text-[#E8FFF0]">
-                  <span><span className="block font-semibold">System notifications</span><span className="mt-1 block text-sm text-[#7C9B88]">Alert when an agent finishes, fails, or needs your input, and when a Pomodoro phase ends. Click an agent alert to open the chat.</span></span>
+                  <span><span className="block font-semibold">System notifications</span><span className="mt-1 block text-sm text-[#7C9B88]">Alert when an agent finishes, fails, or needs your input. Click an agent alert to open the chat.</span></span>
                   <Switch checked={systemNotifications} onCheckedChange={(enabled) => { systemNotificationsRef.current = enabled; setSystemNotifications(enabled); }} aria-label="System notifications" className="shrink-0" />
                 </label>
               </div>
@@ -6913,9 +6892,6 @@ function App() {
           </div>
           <div hidden={settingsPage !== "pipelines"} data-settings-page="pipelines">
             <PipelineDesigner pipelines={pipelines} agents={agents} onChange={(next) => { setPipelines(next); fileStore.setJSON(pipelinesStorageKey, next); }} onConfirm={setConfirmation} />
-          </div>
-          <div hidden={settingsPage !== "pomodoro"} data-settings-page="pomodoro">
-            <PomodoroSettings settings={pomodoroSettings} onSave={(settings) => { setPomodoroSettings(settings); setPomodoroRevision((revision) => revision + 1); }} />
           </div>
           <div hidden={settingsPage !== "providers"} data-settings-page="providers">
             <section className="mt-10">
@@ -7451,7 +7427,7 @@ function App() {
               {sandboxSupported && <button id="task-sandbox-tab" type="button" role="tab" aria-controls="task-sandbox-panel" aria-selected={taskDetailsTab === "sandbox"} tabIndex={taskDetailsTab === "sandbox" ? 0 : -1} onClick={() => setTaskDetailsTab("sandbox")} className="task-board-modal-tab">Sandbox</button>}
               {browserSupported && <button id="task-browser-tab" type="button" role="tab" aria-controls="task-browser-panel" aria-selected={taskDetailsTab === "browser"} tabIndex={taskDetailsTab === "browser" ? 0 : -1} onClick={() => setTaskDetailsTab("browser")} className="task-board-modal-tab">Browser</button>}
             </div>
-            <div className="ml-auto flex min-w-0 items-center gap-1"><PomodoroTimer onSettings={openPomodoroSettings} />{taskMode && !boardMode && !zenMode && taskGitToolbar && <><span className="task-modal-toolbar-divider" aria-hidden="true" />{taskGitToolbar}</>}</div>
+            {taskMode && !boardMode && !zenMode && taskGitToolbar && <div className="ml-auto flex min-w-0 items-center gap-1">{taskGitToolbar}</div>}
           </div>
           <div id="task-details-panel" role="tabpanel" aria-labelledby="task-details-tab" data-active={taskDetailsTab === "details"} className="task-tab-panel min-h-0 flex-1" style={{ display: taskDetailsTab === "details" ? undefined : "none" }}>
           <TaskSurface board={boardMode} target={boardDetailHost}><TaskDetailsPanel active={taskVisualSessionOpen && (boardMode ? boardTab === "detail" : taskDetailsTab === "details")} commentSortDefault={taskCommentSortDefault} statusOptions={boardStatusColumns} commentDrafts={commentDrafts.current} key={repository.rootPath} branchPrefix={branchPrefix} onBranchNameChange={(newBranchName) => { if (selectedTask && taskStartEditable(selectedTask, taskStartingRef.current.has(selectedTask.id))) updateTaskAtRoot(repository.rootPath, selectedTask.id, (task) => ({ ...task, newBranchName })); }} onScheduleChange={(schedule) => { if (selectedTask) updateTaskAtRoot(repository.rootPath, selectedTask.id, (task) => ({ ...task, ...schedule })); }} customFields={customFields} onCustomFieldChange={(id, value) => { if (selectedTask) changeTaskCustomField(repository.rootPath, selectedTask.id, id, value); }} assetBusy={selectedTaskRootBusy} task={selectedTask} branches={branchRefs?.refs ?? []} remoteBranches={branchRefs?.remoteRefs ?? []} workspaceBranch={repository.currentBranch} startLocked={!taskStartEditable(selectedTask, !!(selectedTask && taskStartingIds.has(selectedTask.id)))} onTitleChange={(title) => { if (selectedTask) { updateTask(selectedTask.id, (task) => ({ ...task, title })); } }} onDescriptionChange={(description) => { if (selectedTask) updateTaskAtRoot(repository.rootPath, selectedTask.id, (task) => ({ ...task, description })); }} onStatusChange={(status) => { if (selectedTask) setTaskStatus(selectedTask.id, status); }} onColorChange={(color) => { if (selectedTask) updateTask(selectedTask.id, (task) => ({ ...task, color })); }} onLocationChange={(location) => { if (selectedTask && taskStartEditable(selectedTask, taskStartingRef.current.has(selectedTask.id))) updateTask(selectedTask.id, (task) => ({ ...task, ...taskLocationFields(location, loadDefaultBranchStart(repository.rootPath)), worktree: null })); }} onStartChange={(worktreeStart) => { if (selectedTask && taskStartEditable(selectedTask, taskStartingRef.current.has(selectedTask.id))) updateTask(selectedTask.id, (task) => ({ ...task, worktreeStart })); }} onStartOpen={() => { void invoke<BranchRefs>("list_branch_refs").then(setBranchRefs).catch((reason) => setError(message(reason))); }} onAddAssets={(paths) => { if (selectedTask) void addTaskAssets(selectedTask.id, paths); }} onRemoveAsset={(assetId) => { if (selectedTask) void removeTaskAsset(selectedTask, assetId); }} onAddComment={(body) => { if (selectedTask) updateTask(selectedTask.id, (task) => ({ ...task, comments: [...task.comments, { id: crypto.randomUUID(), author: "user", body, createdAt: Date.now() }] })); }} onUpdateComment={(commentId, body) => { if (selectedTask) updateTask(selectedTask.id, (task) => ({ ...task, comments: task.comments.map((comment) => comment.id === commentId ? { ...comment, body } : comment) })); }} onDeleteComment={(commentId) => { if (selectedTask) updateTask(selectedTask.id, (task) => ({ ...task, comments: task.comments.filter((comment) => comment.id !== commentId) })); }} /></TaskSurface>
@@ -7792,7 +7768,6 @@ function App() {
       )}
     </main>
     </TooltipProvider>
-    </PomodoroProvider>
   );
 }
 

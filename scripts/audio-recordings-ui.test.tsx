@@ -110,7 +110,7 @@ try {
   await act(async () => root.render(<App />));
   await act(async () => { await wait(600); });
   const trigger = button("Meeting Notes");
-  check(trigger?.nextElementSibling?.classList.contains("ios-nav-divider") && trigger.nextElementSibling.nextElementSibling?.getAttribute("title") === "Pomodoro timer", "Widget and divider must be immediately before the main Pomodoro");
+  check(trigger?.closest(".ios-nav-actions"), "Meeting Notes must remain in the main toolbar");
   await click("Meeting Notes");
   await click("Meeting Notes settings");
   const language = document.querySelector<HTMLSelectElement>("#meeting-language");
