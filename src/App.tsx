@@ -36,7 +36,6 @@ import { insertComposerTranscript } from "./composerTranscript";
 import { VoiceSettings, voiceAutoSendKey } from "./components/VoiceSettings";
 import { playSpeech, readCompletedResponse, stopAutomaticSpeech, stopChatSpeech, stopSpeech, useSpeechPlayback } from "./speech";
 import { WebsiteCredentialsSettings } from "./components/WebsiteCredentialsSettings";
-import { UsageSettings } from "./components/UsageSettings";
 import { recordUsage, usageReport, type UsageItem } from "./usage";
 import { PipelineDesigner } from "./components/PipelineDesigner";
 import { getPipeline, pipelineMetadata, pipelineToolKeys } from "./pipelineControl";
@@ -215,6 +214,7 @@ const TaskArchive = lazy(() => import("./components/TaskArchive"));
 const workspaceModes = ["workspace", "tasks", "calendar", "memory"] as const;
 type WorkspaceMode = (typeof workspaceModes)[number];
 const AgentsSettings = lazy(() => import("./components/AgentsSettings").then((module) => ({ default: module.AgentsSettings })));
+const UsageSettings = lazy(() => import("./components/UsageSettings").then((module) => ({ default: module.UsageSettings })));
 const PlaybooksSettings = lazy(() => import("./components/PlaybooksSettings").then((module) => ({ default: module.PlaybooksSettings })));
 const message = (reason: unknown) =>
   reason instanceof Error ? reason.message : String(reason);
@@ -6892,7 +6892,7 @@ function App() {
             {settingsPage === "agents" && <Suspense fallback={null}><AgentsSettings agents={agents} draft={agentDraft} setDraft={setAgentDraft} models={chatModels} modelsLoaded={modelsLoaded} modelsStatus={modelsStatus} onChange={setAgents} onConfirm={setConfirmation} /></Suspense>}
           </div>
           <div hidden={settingsPage !== "usage"} data-settings-page="usage">
-            {settingsPage === "usage" && <UsageSettings />}
+            {settingsPage === "usage" && <Suspense fallback={null}><UsageSettings /></Suspense>}
           </div>
           <div hidden={settingsPage !== "playbooks"} data-settings-page="playbooks">
             {settingsPage === "playbooks" && <Suspense fallback={null}><PlaybooksSettings playbooks={playbooks} setPlaybooks={setPlaybooks} selectedPlaybookId={selectedPlaybookId} playbookDraft={playbookDraft} setPlaybookDraft={setPlaybookDraft} playbookError={playbookError} playbookSaveNotice={playbookSaveNotice} createPlaybook={createPlaybook} selectPlaybook={selectPlaybook} savePlaybook={savePlaybook} deletePlaybook={deletePlaybook} /></Suspense>}
