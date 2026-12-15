@@ -2,7 +2,7 @@ import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { mockConvertFileSrc, mockWindows } from "@tauri-apps/api/mocks";
 import { mockIPC } from "./mockTauri";
-import { initializeFileStore } from "../src/fileStore";
+import { fileStore, initializeFileStore } from "../src/fileStore";
 import { normalizeTask, taskStorageKey } from "../src/tasks";
 import App from "../src/App";
 
@@ -31,7 +31,11 @@ Object.defineProperty(navigator, "clipboard", { value: { writeText: async (text:
 mockWindows("main"); mockConvertFileSrc("macos");
 mockIPC(async (command, args: any) => {
   if (command === "load_frontend_storage") return storage;
-  if (command === "set_frontend_storage") { storage[args.key] = args.value; return; }
+  if (command === "set_frontend_storage") {
+    if (!args.key.startsWith("chaoticreview.")) throw new Error("Invalid frontend storage key");
+    storage[args.key] = args.value;
+    return;
+  }
   if (command === "list_audio_recordings") return history;
   if (command === "audio_recording_languages") return ["de-DE", "en-US"];
   if (command === "live_audio_transcript") return transcript;
@@ -98,6 +102,8 @@ try {
     language.value = "de-DE";
     language.dispatchEvent(new Event("change", { bubbles: true }));
   });
+  await fileStore.flush();
+  check(storage["chaoticreview.audio-recording-language"] === "de-DE", "The selected transcription language must be saved");
   await click("Start recording");
   const liveText = document.querySelector('[aria-label="Transcript segments"]')?.textContent;
   check(liveText?.includes("Microphone") && liveText.includes("System audio"), "Live transcript must show both sources");

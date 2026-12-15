@@ -25,7 +25,7 @@ type Transcript = {
   warning?: string | null;
 };
 
-const languageKey = "audio-recording-language";
+const languageKey = "chaoticreview.audio-recording-language";
 const languageNames = new Intl.DisplayNames(undefined, { type: "language" });
 
 type AudioRecordingState =
