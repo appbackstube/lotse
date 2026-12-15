@@ -57,6 +57,8 @@ Organize work in List, Kanban, or Gantt. Keep descriptions, attachments, dates, 
 
 Scheduled prompts run once or at an interval while the repository is open.
 
+Enable the optional Feed in **Settings → General** to read status updates posted by task agents with `post_feed_entry`. Entries are stored locally per repository; you can open the originating task or delete an entry. Disabling the Feed keeps existing entries.
+
 ### Review the result
 
 Use **Archive task** on an individual task or **Archive all tasks** in a board column menu. Archiving removes clean local task worktrees, including ignored files inside them, without deleting their branches. Tasks with unsaved Git changes or running agents are skipped. The **Archive** in the Tasks toolbar keeps task history and attachments available to read, but does not restore tasks to the board.

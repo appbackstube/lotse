@@ -208,7 +208,7 @@ import { branchPrefixStorageKey, defaultBranchStartStorageKey, loadDefaultBranch
 
 const TelegramSettings = lazy(() => import("./components/TelegramSettings").then((module) => ({ default: module.TelegramSettings })));
 const TaskArchive = lazy(() => import("./components/TaskArchive"));
-const workspaceModes = ["workspace", "tasks", "memory"] as const;
+const workspaceModes = ["workspace", "tasks", "memory", "feed"] as const;
 type WorkspaceMode = (typeof workspaceModes)[number];
 const AgentsSettings = lazy(() => import("./components/AgentsSettings").then((module) => ({ default: module.AgentsSettings })));
 const UsageSettings = lazy(() => import("./components/UsageSettings").then((module) => ({ default: module.UsageSettings })));
@@ -759,6 +759,40 @@ function ChatCodeBlock({ code, language }: { code: string; language?: string }) 
 
 function ExternalLink({ href, children }: { href?: string; children?: ReactNode }) {
   return <a href={href} onClick={(event) => { event.preventDefault(); event.stopPropagation(); if (href) void openUrl(href); }}>{children}</a>;
+}
+
+type FeedEntry = { id: string; taskId: string; taskTitle: string; taskNumber: number | null; agentName: string | null; createdAt: number; markdown: string };
+
+function FeedWorkspace({ repositoryRoot, tasks, onOpenTask }: { repositoryRoot: string; tasks: RepositoryTask[]; onOpenTask: (task: RepositoryTask) => void }) {
+  const [entries, setEntries] = useState<FeedEntry[]>([]);
+  const [error, setError] = useState("");
+  const [deleting, setDeleting] = useState<FeedEntry | null>(null);
+  useEffect(() => {
+    let active = true;
+    let revision = 0;
+    const refresh = () => {
+      const current = ++revision;
+      void invoke<FeedEntry[]>("list_feed_entries").then((value) => { if (active && current === revision) { setEntries(value); setError(""); } }).catch((reason: unknown) => { if (active && current === revision) setError(message(reason)); });
+    };
+    const subscription = listen<string>("feed-changed", (event) => { if (event.payload === repositoryRoot) refresh(); });
+    void subscription.then(() => { if (active) refresh(); }).catch((reason: unknown) => { if (active) setError(message(reason)); });
+    return () => { active = false; void subscription.then((unlisten) => unlisten()).catch(() => {}); };
+  }, [repositoryRoot]);
+  return <section className="min-h-0 flex-1 overflow-auto p-6" aria-label="Feed">
+    <div className="mx-auto max-w-3xl"><h1 className="mb-5 text-xl font-semibold">Feed</h1>
+      {error && <p role="alert" className="mb-4 text-sm text-[#FB7185]">{error}</p>}
+      {!error && entries.length === 0 && <p className="text-sm text-[#7C9B88]">No feed entries yet.</p>}
+      <ol className="space-y-3">{entries.map((entry) => {
+        const task = tasks.find((item) => item.id === entry.taskId);
+        const label = `${entry.taskNumber == null ? "" : `#${entry.taskNumber} `}${entry.taskTitle}`;
+        return <li key={entry.id} className="rounded-xl border border-[#294536] bg-[#111A15] p-4">
+          <div className="mb-3 flex items-start justify-between gap-3 text-sm"><div><span className="font-semibold">{entry.agentName || "Task"}</span>{" · "}{task ? <button type="button" className="underline" onClick={() => onOpenTask(task)}>{label}</button> : <span>{label}</span>}<time className="ml-2 text-[#7C9B88]" dateTime={new Date(entry.createdAt).toISOString()}>{new Date(entry.createdAt).toLocaleString()}</time></div><button type="button" onClick={() => setDeleting(entry)} aria-label="Delete feed entry" className="text-[#7C9B88] hover:text-[#FB7185]"><Trash2 size={15} /></button></div>
+          <div className="chat-markdown text-sm"><ReactMarkdown remarkPlugins={[remarkGfm]} components={{ img: () => null, a: ({ href, children }) => <ExternalLink href={href}>{children}</ExternalLink> }}>{entry.markdown}</ReactMarkdown></div>
+        </li>;
+      })}</ol>
+    </div>
+    <AlertDialog open={deleting !== null} onOpenChange={(open) => { if (!open) setDeleting(null); }}><AlertDialogContent><AlertDialogHeader><AlertDialogTitle>Delete feed entry?</AlertDialogTitle><AlertDialogDescription>This cannot be undone.</AlertDialogDescription></AlertDialogHeader><AlertDialogFooter><AlertDialogCancel>Cancel</AlertDialogCancel><AlertDialogAction onClick={() => { if (deleting) void invoke("delete_feed_entry", { id: deleting.id }).catch((reason: unknown) => setError(message(reason))); }}>Delete</AlertDialogAction></AlertDialogFooter></AlertDialogContent></AlertDialog>
+  </section>;
 }
 
 function TaskCustomFieldValue({ task, field }: { task: RepositoryTask; field: TaskCustomField }) {
@@ -2476,6 +2510,15 @@ function App() {
   const [agentUserInput, setAgentUserInput] = useState<AgentUserInput | null>(null);
   const [zenMode, setZenMode] = useState(false);
   const [workspaceMode, setWorkspaceMode] = useState<WorkspaceMode>("workspace");
+  const [feedEnabled, setFeedEnabled] = useState(false);
+  useEffect(() => {
+    let active = true;
+    let revision = 0;
+    const update = (enabled: boolean) => { if (!active) return; setFeedEnabled(enabled); if (!enabled) setWorkspaceMode((current) => current === "feed" ? "tasks" : current); };
+    const subscription = listen<boolean>("feed-settings-changed", (event) => { revision++; update(event.payload); });
+    void subscription.then(() => { const current = revision; return invoke<boolean>("get_feed_enabled").then((value) => { if (current === revision) update(value); }); }).catch(() => update(false));
+    return () => { active = false; void subscription.then((unlisten) => unlisten()).catch(() => {}); };
+  }, []);
   const tasksTabActive = workspaceMode === "tasks";
   const taskMode = tasksTabActive || (workspaceMode === "workspace" && boardDrawerOpen);
   const inlineTaskMode = tasksTabActive && taskView === "list" && !zenMode;
@@ -4516,7 +4559,7 @@ function App() {
     if (request.prepareStart) await request.prepareStart();
     if (request.beforeStart && !request.beforeStart()) throw new Error("The request was not started because the conversation or workspace changed.");
     const responseTiming = measureCodexResponse(onEvent);
-    const accepted = await invoke<AiChatAccepted>("ai_chat_send", { input: { baseOid: comparison!.baseOid, mode: comparison!.mode, baseRef: comparison!.baseRef, compareRef: comparison!.compareRef, snapshotId: comparison!.snapshotId, agentThreadId: request.threadId, model: request.model, effort: request.effort, collaborationMode: request.mode, goal: request.mode === "default" ? request.goalSettings ?? defaultChatGoal : defaultChatGoal, prompt: request.prompt, userRules, agentPrompt: request.chatAgent?.prompt ?? "", chatContext: request.context, comments: review!.comments, allowLongPrompt: request.allowLongPrompt, taskId: request.taskId, taskLocation: request.taskLocation, taskTitle: request.taskTitle, taskDescription: request.taskDescription, approvalMode: approvalForAgent(request.chatAgent, approvalReviewerOverrides[request.taskId ?? "review"], approvalReviewerDefault, request.pipeline), telegramConnectionId: request.telegramConnectionId }, events: new Channel<AgentTurnEvent>(responseTiming.onEvent) }).catch((reason: unknown) => {
+    const accepted = await invoke<AiChatAccepted>("ai_chat_send", { input: { baseOid: comparison!.baseOid, mode: comparison!.mode, baseRef: comparison!.baseRef, compareRef: comparison!.compareRef, snapshotId: comparison!.snapshotId, agentThreadId: request.threadId, model: request.model, effort: request.effort, collaborationMode: request.mode, goal: request.mode === "default" ? request.goalSettings ?? defaultChatGoal : defaultChatGoal, prompt: request.prompt, userRules, agentPrompt: request.chatAgent?.prompt ?? "", chatAgent: request.taskId ? request.chatAgent : null, chatContext: request.context, comments: review!.comments, allowLongPrompt: request.allowLongPrompt, taskId: request.taskId, taskLocation: request.taskLocation, taskTitle: request.taskTitle, taskDescription: request.taskDescription, approvalMode: approvalForAgent(request.chatAgent, approvalReviewerOverrides[request.taskId ?? "review"], approvalReviewerDefault, request.pipeline), telegramConnectionId: request.telegramConnectionId }, events: new Channel<AgentTurnEvent>(responseTiming.onEvent) }).catch((reason: unknown) => {
       responseTiming.startFailed();
       if (typeof reason === "object" && reason !== null && "message" in reason && typeof reason.message === "string" && "kind" in reason) {
         if (reason.kind === "notStarted") throw new ChatNotStartedError(reason.message);
@@ -6688,6 +6731,7 @@ function App() {
             {Object.keys(taskRuns).length ? <LoaderCircle size={14} className="animate-spin" /> : <ListTodo size={14} />} Tasks
           </button>
           <button type="button" onClick={() => selectWorkspaceMode("memory")} aria-pressed={memoryMode} aria-keyshortcuts="Meta+3 Control+3" className="workspace-mode-button" title="Memory (⌘3 / Ctrl+3)"><FileText size={14} /> Memory</button>
+          {feedEnabled && <button type="button" onClick={() => selectWorkspaceMode("feed")} aria-pressed={workspaceMode === "feed"} className="workspace-mode-button"><ListTodo size={14} /> Feed</button>}
         </div>}
         <div className="ios-nav-actions relative flex shrink-0 items-center justify-end gap-1">
           {repository && taskStorageRoot === repository.rootPath && <SpotlightSearch key={repository.rootPath} repositoryRoot={repository.rootPath} repositoryName={repository.name} tasks={tasks} review={review} onOpening={() => { window.dispatchEvent(new Event("flush-task-fields")); }} onNavigate={openSearchDocument} />}
@@ -6781,6 +6825,7 @@ function App() {
       {settingsOpen && (
         <SettingsLayout page={settingsPage} onPageChange={setSettingsPage} onClose={closeSettings} browserSupported={browserSupported}>
           <div hidden={settingsPage !== "general"} data-settings-page="general">
+            <section className="mt-10"><h2 className="mb-4 text-[17px] font-semibold text-[#E8FFF0]">Feed</h2><div className="overflow-hidden rounded-xl border border-[#294536] bg-[#111A15] px-5"><label className="flex cursor-pointer items-center justify-between gap-5 py-5 text-[#E8FFF0]"><span><span className="block font-semibold">Enable Feed</span><span className="mt-1 block text-sm text-[#7C9B88]">Show task agent updates in the Feed tab.</span></span><Switch checked={feedEnabled} onCheckedChange={(enabled) => { void invoke("set_feed_enabled", { enabled }).catch((reason: unknown) => setError(message(reason))); }} aria-label="Enable Feed" className="shrink-0" /></label></div></section>
             <section className="mt-10">
               <h2 className="mb-4 text-[17px] font-semibold text-[#E8FFF0]">Notifications</h2>
               <div className="overflow-hidden rounded-xl border border-[#294536] bg-[#111A15] px-5">
@@ -7076,9 +7121,10 @@ function App() {
           </div>
         </SettingsLayout>
       )}
+      {workspaceMode === "feed" && !settingsOpen && repository && <FeedWorkspace key={repository.rootPath} repositoryRoot={repository.rootPath} tasks={tasks} onOpenTask={(task) => { setWorkspaceMode("tasks"); if (taskView !== "list") openBoardTask(task); else selectTask(task); }} />}
       <div
         ref={taskGridRef}
-        className={`${settingsOpen ? "hidden" : "grid"} min-h-0 flex-1`}
+        className={`${settingsOpen || workspaceMode === "feed" ? "hidden" : "grid"} min-h-0 flex-1`}
         style={{
           gridTemplateColumns: memoryMode && repository
             ? `${sidebarWidths.left}px minmax(0, 1fr)`

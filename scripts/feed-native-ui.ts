@@ -1,0 +1,123 @@
+import { Channel, invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
+import { createElement } from "react";
+import { createRoot } from "react-dom/client";
+import App from "../src/App";
+import { fileStore, initializeFileStore } from "../src/fileStore";
+import { normalizeTask, taskStorageKey } from "../src/tasks";
+
+const taskId = "11111111-1111-4111-8111-111111111111";
+const role = { id: "reviewer", title: "Native Reviewer", prompt: "Check the task." };
+const checks: string[] = [];
+const check = (condition: unknown, description: string) => { if (!condition) throw new Error(description); checks.push(description); };
+const wait = (milliseconds: number) => new Promise((resolve) => setTimeout(resolve, milliseconds));
+const storage = await invoke<{ values: Record<string, string> }>("load_frontend_storage", { origin: "feed-native-fixture", legacy: {} });
+const phase = storage.values["chaoticreview.feed-native-phase"] || "initial";
+try {
+  const opened = await invoke<any>("open_repository", { path: import.meta.env.VITE_FEED_NATIVE_REPO, initialize: false });
+  const repositoryRoot = opened.repository.rootPath;
+  await invoke("set_mcp_context", { input: { repositoryRoot, context: { scope: "diff", items: [] }, comments: [], customFields: [], tasks: [{ id: taskId, number: 42, title: "Native feed task", color: "green", completed: false, planReady: false }] } });
+  if (phase === "initial") {
+    check(!(await invoke<boolean>("get_feed_enabled")), "Feed defaults to off");
+    await invoke("save_ai_provider_settings", { activeProvider: "nativefixture", providers: [{ id: "nativefixture", name: "Native fixture", baseUrl: import.meta.env.VITE_FEED_NATIVE_PROVIDER, envKey: "LOTSE_FEED_NATIVE_KEY" }], repositoryProviders: {} });
+    const comparison = await invoke<any>("compare_working_copy");
+    let updates = 0;
+    const unlisten = await listen("feed-changed", () => { updates++; });
+    const turn = async (threadId: string | null) => {
+      let completed: any;
+      const events = new Channel<any>();
+      events.onmessage = (event) => { if (event.type === "chat" && ["completed", "failed"].includes(event.payload.kind)) completed = event.payload; };
+      const accepted = await invoke<any>("ai_chat_send", { input: { baseOid: comparison.baseOid, mode: "workingCopy", snapshotId: comparison.snapshotId, agentThreadId: threadId, model: "gpt-5.1-codex-mini", effort: "low", collaborationMode: "default", prompt: "Run the native feed fixture", userRules: "", agentPrompt: role.prompt, chatAgent: role, chatContext: { mode: "auto", attachments: [] }, comments: [], taskId, taskLocation: "workspace", taskTitle: "Native feed task", approvalMode: "yolo" }, events });
+      const deadline = Date.now() + 45000;
+      while (!completed && Date.now() < deadline) await wait(100);
+      check(completed?.kind === "completed", `Agent turn completes: ${JSON.stringify(completed)}`);
+      return accepted.threadId as string;
+    };
+    const thread = await turn(null);
+    check((await invoke<any[]>("list_feed_entries")).length === 0, "Disabled turn creates no entry");
+    await invoke("set_feed_enabled", { enabled: true });
+    await turn(thread);
+    const entries = await invoke<any[]>("list_feed_entries");
+    check(entries.length === 1 && entries[0].taskId === taskId && entries[0].taskNumber === 42 && entries[0].agentName === role.title && entries[0].markdown === "**Native status**", `Agent post preserves task and role snapshots: ${JSON.stringify(entries)}`);
+    check(updates === 1, "Native post emits a feed update");
+    await invoke("set_feed_enabled", { enabled: false });
+    await turn(thread);
+    check((await invoke<any[]>("list_feed_entries")).length === 1, "Disabling blocks later posts and preserves entries");
+    await invoke("set_feed_enabled", { enabled: true });
+    await fetch(`${import.meta.env.VITE_FEED_NATIVE_CONTROL}/arm`);
+    const pending = turn(thread);
+    const deadline = Date.now() + 30000;
+    while ((await (await fetch(`${import.meta.env.VITE_FEED_NATIVE_CONTROL}/state`)).text()) !== "held" && Date.now() < deadline) await wait(100);
+    check(Date.now() < deadline, "Model receives enabled tool before the feed is disabled");
+    await invoke("set_feed_enabled", { enabled: false });
+    await fetch(`${import.meta.env.VITE_FEED_NATIVE_CONTROL}/release`);
+    await pending;
+    check((await invoke<any[]>("list_feed_entries")).length === 1 && updates === 1, "Cached tool call after disabling creates no entry or update");
+    unlisten();
+    await initializeFileStore();
+    fileStore.setItem("chaoticreview.auth-onboarding-v1", "complete");
+    fileStore.setJSON(taskStorageKey(repositoryRoot), [normalizeTask({ id: taskId, number: 42, title: "Native feed task" })]);
+    await fileStore.flush();
+    const root = createRoot(document.getElementById("root")!);
+    root.render(createElement(App));
+    const find = (label: string) => document.querySelector<HTMLElement>(`[aria-label="${label}"]`);
+    const button = (label: string) => [...document.querySelectorAll<HTMLButtonElement>("button")].find((item) => item.textContent?.trim() === label);
+    const until = async (test: () => unknown, description: string) => {
+      const end = Date.now() + 15000;
+      while (!test() && Date.now() < end) await wait(100);
+      check(test(), description);
+    };
+    const click = async (element: HTMLElement | null | undefined, description: string) => {
+      check(element, description); element!.click(); await wait(300);
+    };
+    await until(() => find("Settings") && find("Workspace mode"), "Actual app loads the fixture repository");
+    check(!button("Feed"), "Actual navigation hides the disabled feed");
+    await click(find("Settings"), "Settings opens");
+    await until(() => find("Enable Feed"), "Actual Feed setting is available");
+    await click(find("Enable Feed"), "Feed setting enables the feed");
+    await click(find("Settings"), "Settings closes");
+    await until(() => button("Feed"), "Actual navigation displays the enabled feed");
+    await click(button("Feed"), "Feed opens");
+    await until(() => find("Feed")?.textContent?.includes("#42 Native feed task"), "Actual feed shows the saved task snapshot");
+    check(find("Feed")?.querySelector("strong")?.textContent === "Native status", "Actual native view renders Markdown");
+    check(!!find("Feed")?.querySelector("time")?.getAttribute("datetime"), "Actual native view renders the timestamp");
+    await click([...find("Feed")!.querySelectorAll<HTMLButtonElement>("button")].find((item) => item.textContent?.includes("Native feed task")), "Task link is actionable");
+    await until(() => find("Workspace mode")?.querySelector('[aria-pressed="true"]')?.textContent?.includes("Tasks"), "Task link navigates to Tasks");
+    await click(button("Feed"), "Feed reopens");
+    await click(find("Delete feed entry"), "Delete confirmation opens");
+    await until(() => document.querySelector('[role="alertdialog"]'), "Delete requires confirmation");
+    await click([...document.querySelectorAll<HTMLButtonElement>('[role="alertdialog"] button')].find((item) => item.textContent?.trim() === "Cancel"), "Delete can be cancelled");
+    await click(find("Settings"), "Settings opens while Feed is active");
+    await click(find("Enable Feed"), "Feed setting disables the open feed");
+    await click(find("Settings"), "Settings closes after disabling");
+    await until(() => !button("Feed") && find("Workspace mode")?.querySelector('[aria-pressed="true"]')?.textContent?.includes("Tasks"), "Disabling the open feed returns to Tasks");
+    await click(find("Settings"), "Settings reopens");
+    await click(find("Enable Feed"), "Feed can be re-enabled");
+    await click(find("Settings"), "Settings closes after re-enabling");
+    await until(() => button("Feed"), "Feed returns after re-enabling");
+    await click(button("Feed"), "Feed reopens with its saved entry");
+    await until(() => find("Feed")?.querySelectorAll("li").length === 1, "Saved entry survives disabling");
+    await turn(null);
+    await until(() => find("Feed")?.querySelectorAll("li").length === 2, "Agent post refreshes the actual native feed without reload");
+    await click(find("Delete feed entry"), "Delete confirmation opens for the new entry");
+    await click([...document.querySelectorAll<HTMLButtonElement>('[role="alertdialog"] button')].find((item) => item.textContent?.trim() === "Delete"), "Deletion is confirmed");
+    await until(() => find("Feed")?.querySelectorAll("li").length === 1, "Deleting refreshes the actual feed");
+    root.unmount();
+    await fileStore.flush();
+    await invoke("set_feed_enabled", { enabled: false });
+    await invoke("set_frontend_storage", { key: "chaoticreview.feed-native-phase", value: "restart" });
+  } else if (phase === "restart") {
+    check(!(await invoke<boolean>("get_feed_enabled")), "Disabled setting survives restart");
+    const entries = await invoke<any[]>("list_feed_entries");
+    check(entries.length === 1 && entries[0].markdown === "**Native status**", "Post survives restart");
+    await invoke("set_feed_enabled", { enabled: true });
+    check(await invoke<boolean>("delete_feed_entry", { id: entries[0].id }), "Native deletion succeeds");
+    check((await invoke<any[]>("list_feed_entries")).length === 0, "Deleted entry is absent");
+    await invoke("set_frontend_storage", { key: "chaoticreview.feed-native-phase", value: "deleted" });
+  } else {
+    check((await invoke<any[]>("list_feed_entries")).length === 0, "Deletion survives restart");
+  }
+  await invoke("set_frontend_storage", { key: "chaoticreview.feed-native-report", value: JSON.stringify({ phase, passed: true, checks }) });
+} catch (error) {
+  await invoke("set_frontend_storage", { key: "chaoticreview.feed-native-report", value: JSON.stringify({ phase, passed: false, checks, error: error instanceof Error ? error.message : JSON.stringify(error), stack: error instanceof Error ? error.stack : null }) });
+}

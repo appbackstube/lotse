@@ -14,6 +14,8 @@ import App from "../src/App";
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 const repo = { rootPath: "/synthetic-settings", name: "Settings preview", currentBranch: "main", hasOrigin: true };
 const agent = { id: "owner", title: "Product Owner", prompt: "Clarify goals." };
+let feedEnabled = false;
+let feedEntries = [{ id: "entry", taskId: "existing", taskTitle: "Original task", taskNumber: 7, agentName: "Reviewer", createdAt: 1797330000000, markdown: "**Status** ![external](https://example.com/image.png)" }];
 const taskControlAcknowledgements: { operationId: string; error: string | null; result: { id: string } | null }[] = [];
 const storage: Record<string, string> = {
   "chaoticreview.auth-onboarding-v1": "complete",
@@ -26,6 +28,10 @@ const storage: Record<string, string> = {
 };
 mockWindows("main"); mockConvertFileSrc("macos");
 mockIPC(async (command, args: any) => {
+  if (command === "get_feed_enabled") return feedEnabled;
+  if (command === "set_feed_enabled") { feedEnabled = args.enabled; await emit("feed-settings-changed", feedEnabled); return; }
+  if (command === "list_feed_entries") return [...feedEntries];
+  if (command === "delete_feed_entry") { feedEntries = feedEntries.filter((entry) => entry.id !== args.id); await emit("feed-changed", repo.rootPath); return true; }
   if (command === "task_sandbox_supported" || command === "task_browser_supported") return true;
   if (command === "load_frontend_storage") return storage;
   if (command === "set_frontend_storage") { storage[args.key] = args.value; return; }
@@ -60,7 +66,41 @@ const active = () => document.querySelector<HTMLElement>('[data-settings-page]:n
 const root = createRoot(document.getElementById("root")!);
 try {
   await initializeFileStore(); await act(async () => root.render(<App />)); await settle();
-  if (new URLSearchParams(location.search).has("focused")) {
+  if (location.pathname.endsWith("feed-ui.html")) {
+    check(![...document.querySelectorAll("button")].some((button) => button.textContent?.trim() === "Feed"), "Feed must start hidden");
+    await click(control("Settings"));
+    await click(control("Enable Feed"));
+    await click(control("Settings"));
+    const feedButton = () => [...document.querySelectorAll<HTMLButtonElement>("button")].find((button) => button.textContent?.trim() === "Feed");
+    await click(feedButton());
+    check(document.querySelector('[aria-label="Feed"] strong')?.textContent === "Status", "Feed Markdown must render");
+    check(!document.querySelector('[aria-label="Feed"] img'), "Feed images must not load");
+    check(document.querySelector('[aria-label="Feed"]')?.textContent?.includes("#7 Original task"), "Task snapshot must appear");
+    check(!document.querySelector('[aria-label="Feed"] textarea'), "Feed must not offer a composer");
+    feedEntries.unshift({ id: "live", taskId: "deleted", taskTitle: "Removed task", taskNumber: 8, agentName: "Agent", createdAt: 1797330001000, markdown: "Live update" });
+    await act(async () => { await emit("feed-changed", repo.rootPath); }); await settle();
+    check(document.querySelector('[aria-label="Feed"]')?.textContent?.includes("Live update"), "Feed must refresh on a post event");
+    check(![...document.querySelectorAll('[aria-label="Feed"] button')].some((button) => button.textContent?.includes("Removed task")), "Deleted tasks must not have a link");
+    feedEntries = feedEntries.filter((entry) => entry.id !== "live");
+    await act(async () => { await emit("feed-changed", repo.rootPath); }); await settle();
+    await click([...document.querySelectorAll<HTMLButtonElement>('[aria-label="Feed"] button')].find((button) => button.textContent?.includes("Original task")));
+    check(document.querySelector('[aria-label="Workspace mode"] button[aria-pressed="true"]')?.textContent?.includes("Tasks"), "Task link must open Tasks");
+    await click(feedButton());
+    await click(control("Delete feed entry"));
+    check(document.body.textContent?.includes("Delete feed entry?"), "Deletion must ask for confirmation");
+    await click([...document.querySelectorAll<HTMLButtonElement>('[role="alertdialog"] button')].find((button) => button.textContent === "Cancel"));
+    check(feedEntries.length === 1, "Cancel must keep the entry");
+    await click(control("Settings"));
+    await click(control("Enable Feed"));
+    await click(control("Settings"));
+    check(!feedButton() && document.querySelector('[aria-label="Workspace mode"] button[aria-pressed="true"]')?.textContent?.includes("Tasks"), "Disabling an open feed must switch to Tasks");
+    await click(control("Settings")); await click(control("Enable Feed")); await click(control("Settings")); await click(feedButton());
+    check(document.querySelector('[aria-label="Feed"]')?.textContent?.includes("Original task"), "Entries must remain after re-enabling");
+    await click(control("Delete feed entry"));
+    await click([...document.querySelectorAll<HTMLButtonElement>('[role="alertdialog"] button')].find((button) => button.textContent === "Delete"));
+    check(feedEntries.length === 0 && document.querySelector('[aria-label="Feed"]')?.textContent?.includes("No feed entries yet"), "Confirmed deletion must refresh the feed");
+    document.getElementById("result")!.textContent = "PASS: Feed settings, Markdown, retained entries and deletion";
+  } else if (new URLSearchParams(location.search).has("focused")) {
     await click(control("Settings"));
     await click(nav("Tasks"));
     const tasksPage = active()!;

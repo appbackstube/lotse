@@ -2,6 +2,7 @@
 compile_error!("browser-qa must never be enabled in a release build");
 
 mod agent_runtime;
+mod feed;
 mod performance;
 mod credentials;
 mod memory;
@@ -310,6 +311,37 @@ fn migrate_repository_tasks(path: &Path, storage: &mut FrontendStorage) -> Resul
 
 fn frontend_storage_file(app: &AppHandle) -> Result<PathBuf, String> {
     Ok(app.path().app_data_dir().map_err(|error| error.to_string())?.join("frontend-storage.json"))
+}
+
+fn feed_directory(app: &AppHandle) -> Result<PathBuf, String> {
+    app.path().app_data_dir().map_err(|error| error.to_string())
+}
+
+#[tauri::command]
+fn get_feed_enabled(app: AppHandle) -> Result<bool, String> {
+    feed::enabled(&feed_directory(&app)?)
+}
+
+#[tauri::command]
+fn set_feed_enabled(app: AppHandle, enabled: bool) -> Result<(), String> {
+    feed::set_enabled(&feed_directory(&app)?, enabled)?;
+    let _ = app.emit("feed-settings-changed", enabled);
+    Ok(())
+}
+
+#[tauri::command]
+fn list_feed_entries(app: AppHandle, window: WebviewWindow, state: State<'_, AppState>) -> Result<Vec<feed::FeedEntry>, String> {
+    let repository = repository_path(&state, &window)?;
+    feed::list(&feed_directory(&app)?, &repository.to_string_lossy())
+}
+
+#[tauri::command]
+fn delete_feed_entry(app: AppHandle, window: WebviewWindow, state: State<'_, AppState>, id: String) -> Result<bool, String> {
+    let repository = repository_path(&state, &window)?;
+    let repository = repository.to_string_lossy().to_string();
+    let deleted = feed::delete(&feed_directory(&app)?, &repository, &id)?;
+    if deleted { let _ = app.emit("feed-changed", &repository); }
+    Ok(deleted)
 }
 
 fn read_frontend_storage(path: &Path) -> Result<FrontendStorage, String> {
@@ -4935,6 +4967,7 @@ fn mcp_task_detail_payload(task: &McpTask, fields: &[McpCustomField]) -> Value {
     let details = task.details.clone().unwrap_or_default();
     serde_json::json!({
         "taskId": task.id,
+        "number": task.number,
         "createdAt": task.created_at,
         "updatedAt": task.updated_at,
         "title": task.title,
@@ -5304,6 +5337,19 @@ async fn task_mcp_handler(
     headers: HeaderMap,
     axum::Json(message): axum::Json<Value>,
 ) -> axum::response::Response {
+    task_mcp_request(state, window_label, task_id, location, None, headers, message).await
+}
+
+async fn task_mcp_capability_handler(
+    axum::extract::State(state): axum::extract::State<McpServerState>,
+    axum::extract::Path((window_label, task_id, location, capability)): axum::extract::Path<(String, String, String, String)>,
+    headers: HeaderMap,
+    axum::Json(message): axum::Json<Value>,
+) -> axum::response::Response {
+    task_mcp_request(state, window_label, task_id, location, Some(capability), headers, message).await
+}
+
+async fn task_mcp_request(state: McpServerState, window_label: String, task_id: String, location: String, capability: Option<String>, headers: HeaderMap, message: Value) -> axum::response::Response {
     if headers.get("authorization").and_then(|value| value.to_str().ok())
         != Some(format!("Bearer {}", state.token).as_str()) {
         return StatusCode::UNAUTHORIZED.into_response();
@@ -5317,9 +5363,29 @@ async fn task_mcp_handler(
             "protocolVersion": "2025-06-18", "capabilities": {"tools": {"listChanged": false}},
             "serverInfo": {"name": "chaoticreview-task", "version": "0.1.0"}
         })),
-        "tools/list" => mcp_response(id, { let mut tools = vec![selected_context_tool(), get_current_task_tool(), get_github_notifications_tool(), list_memory_tool(), read_memory_tool(), create_memory_folder_tool(), move_memory_entry_tool(), write_memory_tool()]; tools.extend(task_control::tools()); tools.extend(task_control::visual_tools()); tools.extend(scheduler::tools()); tools.extend(audio_recordings::tools()); serde_json::json!({"tools": tools}) }),
+        "tools/list" => mcp_response(id, { let mut tools = vec![selected_context_tool(), get_current_task_tool(), get_github_notifications_tool(), list_memory_tool(), read_memory_tool(), create_memory_folder_tool(), move_memory_entry_tool(), write_memory_tool()]; tools.extend(task_control::tools()); tools.extend(task_control::visual_tools()); tools.extend(scheduler::tools()); tools.extend(audio_recordings::tools()); if capability.is_some() && feed_directory(&state.app).and_then(|directory| feed::enabled(&directory)).unwrap_or(false) { tools.push(serde_json::json!({"name":"post_feed_entry","description":"Post a status update to this repository's feed as the current task agent.","inputSchema":{"type":"object","properties":{"markdown":{"type":"string","minLength":1,"maxLength":20000}},"required":["markdown"],"additionalProperties":false}})); } serde_json::json!({"tools": tools}) }),
         "tools/call" => {
             let name = message.pointer("/params/name").and_then(Value::as_str).unwrap_or_default();
+            if name == "post_feed_entry" {
+                #[derive(Deserialize)]
+                #[serde(deny_unknown_fields)]
+                struct Input { markdown: String }
+                let result = (|| -> Result<Value, String> {
+                    let input: Input = serde_json::from_value(message.pointer("/params/arguments").cloned().unwrap_or_else(|| serde_json::json!({}))).map_err(|error| error.to_string())?;
+                    let capability = capability.as_deref().ok_or("Feed posting requires the active task agent.")?;
+                    let root = repository_path_for_label(&state.app.state::<AppState>(), &window_label)?;
+                    let agent_name = state.app.state::<AgentRuntime>().feed_author(&window_label, &root, &task_id, capability)?;
+                    let task_state = McpServerState { window_label: window_label.clone(), ..state.clone() };
+                    let task = mcp_current_task(&task_state, &task_id)?;
+                    if repository_path_for_label(&state.app.state::<AppState>(), &window_label)? != root { return Err("The open repository changed.".into()); }
+                    let repository = root.to_string_lossy().to_string();
+                    let title = task["title"].as_str().ok_or("Current task title unavailable")?;
+                    let entry = feed::post(&feed_directory(&state.app)?, &repository, &task_id, title, task["number"].as_u64(), agent_name, &input.markdown)?;
+                    let _ = state.app.emit("feed-changed", &repository);
+                    serde_json::to_value(entry).map_err(|error| error.to_string())
+                })();
+                return axum::Json(mcp_response(id, match result { Ok(value) => mcp_tool_result(value, false), Err(error) => mcp_tool_result(Value::String(error), true) })).into_response();
+            }
             if matches!(name, "list_meeting_notes" | "get_meeting_note") {
                 let arguments = message.pointer("/params/arguments").cloned().unwrap_or_else(|| serde_json::json!({}));
                 let result = match audio_recordings::call_tool(&state.app, &window_label, name, arguments).await {
@@ -5392,6 +5458,7 @@ fn start_mcp_server(app: AppHandle, context: McpContextState, token: String, add
             .route("/sandbox/{token}", axum::routing::get(sandbox::preview_handler))
             .route("/mcp/{window}", axum::routing::post(mcp_handler))
             .route("/mcp/task/{window}/{task}/{location}", axum::routing::post(task_mcp_handler).layer(axum::extract::DefaultBodyLimit::max(8 * 1024 * 1024)))
+            .route("/mcp/task/{window}/{task}/{location}/{capability}", axum::routing::post(task_mcp_capability_handler).layer(axum::extract::DefaultBodyLimit::max(8 * 1024 * 1024)))
             .with_state(McpServerState {
                 context,
                 app: app.clone(),
@@ -6230,6 +6297,8 @@ struct AiChatInput {
     user_rules: String,
     #[serde(default)]
     agent_prompt: String,
+    #[serde(default)]
+    chat_agent: Option<ChatAgent>,
     chat_context: ChatRequestContext,
     comments: Vec<ReviewComment>,
     allow_long_prompt: Option<bool>,
@@ -6252,7 +6321,7 @@ async fn ai_chat_send(
     state: State<'_, AppState>,
     agent: State<'_, AgentRuntime>,
 ) -> Result<ChatAccepted, ChatStartError> {
-    let AiChatInput { base_oid, mode, base_ref, compare_ref, snapshot_id, agent_thread_id, model, effort, collaboration_mode, goal, prompt, user_rules, agent_prompt, chat_context, comments, allow_long_prompt, task_id, task_location, task_title, task_description, approval_mode, telegram_connection_id } = input;
+    let AiChatInput { base_oid, mode, base_ref, compare_ref, snapshot_id, agent_thread_id, model, effort, collaboration_mode, goal, prompt, user_rules, agent_prompt, chat_agent, chat_context, comments, allow_long_prompt, task_id, task_location, task_title, task_description, approval_mode, telegram_connection_id } = input;
     let has_images = chat_context
         .attachments
         .iter()
@@ -6268,6 +6337,7 @@ async fn ai_chat_send(
         || (!allow_long_prompt.unwrap_or(false) && prompt.len() > 20_000)
         || !valid_user_rules(&user_rules)
         || agent_prompt.chars().count() > 20_000
+        || chat_agent.as_ref().is_some_and(|agent| !agent.valid() || agent.prompt != agent_prompt || task_id.is_none())
         || task_title.as_deref().is_some_and(|title| title.trim().is_empty() || title.len() > 20_000 || task_id.is_none())
         || (task_description.is_some() && task_id.is_none())
         || (telegram_connection_id.is_some() && task_id.is_some())
@@ -6284,8 +6354,13 @@ async fn ai_chat_send(
     };
     let window_label = window.label().to_owned();
     let mcp_base_url = wait_for_mcp_url(&app).await?;
-    let mcp_url = if let (Some(id), Some(location)) = (task_id.as_deref(), task_location.as_deref()) {
-        format!("{mcp_base_url}/task/{window_label}/{id}/{location}")
+    let feed_capability = if task_id.is_some() {
+        let mut bytes = [0_u8; 32];
+        fs::File::open("/dev/urandom").and_then(|mut file| file.read_exact(&mut bytes)).map_err(|error| format!("Cannot create task capability: {error}"))?;
+        Some(bytes.iter().map(|byte| format!("{byte:02x}")).collect::<String>())
+    } else { None };
+    let mcp_url = if let (Some(id), Some(location), Some(capability)) = (task_id.as_deref(), task_location.as_deref(), feed_capability.as_deref()) {
+        format!("{mcp_base_url}/task/{window_label}/{id}/{location}/{capability}")
     } else { format!("{mcp_base_url}/{window_label}") };
     let agent = agent.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
@@ -6324,7 +6399,7 @@ async fn ai_chat_send(
             reject_archived_task(&app, &repository, id)?;
             Some(guard)
         } else { None };
-        let start = || agent.start_chat(&app, agent_runtime::ChatStart { window_label: window_label.clone(), task_id, root: &root, repository: &repository, mcp_url, prior_thread: agent_thread_id, model, effort, mode: agent_mode, goal, goal_objective: prompt, input, user_rules, agent_prompt, images, approval_mode, events });
+        let start = || agent.start_chat(&app, agent_runtime::ChatStart { window_label: window_label.clone(), task_id, root: &root, repository: &repository, mcp_url, prior_thread: agent_thread_id, model, effort, mode: agent_mode, goal, goal_objective: prompt, input, user_rules, agent_prompt, agent_name: chat_agent.map(|role| role.title), feed_capability, images, approval_mode, events });
         if let Some(connection_id) = telegram_connection_id {
             telegram::with_enabled_connection(&app, &window_label, &repository, &connection_id, || Ok(start()))?
         } else {
@@ -7417,6 +7492,10 @@ pub fn run() {
             }
         })
         .invoke_handler(tauri::generate_handler![
+            get_feed_enabled,
+            set_feed_enabled,
+            list_feed_entries,
+            delete_feed_entry,
             #[cfg(target_os = "macos")]
             audio_recordings::list_audio_recordings,
             #[cfg(target_os = "macos")]
@@ -8258,7 +8337,7 @@ mod tests {
     #[test]
     fn current_task_details_are_readable_without_expanding_task_list() {
         let mut task: McpTask = serde_json::from_value(serde_json::json!({
-            "id": "task-1", "title": "Fix screen", "parentId": null, "color": "clear",
+            "id": "task-1", "number": 42, "title": "Fix screen", "parentId": null, "color": "clear",
             "manualStatus": "inProgress", "completed": false, "planReady": false,
             "details": { "description": "## Goal\nFix the screen", "location": "worktree",
                 "sandboxHtml": "<h1>Prototype</h1>",
@@ -8269,6 +8348,7 @@ mod tests {
         })).unwrap();
         let current = mcp_task_detail_payload(&task, &[]);
         assert_eq!(current["taskId"], "task-1");
+        assert_eq!(current["number"], 42);
         assert_eq!(current["description"], "## Goal\nFix the screen");
         assert_eq!(get_task_drawing_tool()["name"], "get_task_drawing");
         assert_eq!(update_task_drawing_tool()["name"], "update_task_drawing");

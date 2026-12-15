@@ -30,6 +30,8 @@ pub struct ChatStart<'a> {
     pub input: String,
     pub user_rules: String,
     pub agent_prompt: String,
+    pub agent_name: Option<String>,
+    pub feed_capability: Option<String>,
     pub images: Vec<PathBuf>,
     pub approval_mode: ApprovalMode,
     pub events: Channel<AgentTurnEvent>,
@@ -409,6 +411,9 @@ struct ActiveTurn {
     turn_id: Option<String>,
     window_label: String,
     task_id: Option<String>,
+    agent_name: Option<String>,
+    feed_capability: Option<String>,
+    repository: PathBuf,
     root: PathBuf,
     events: Channel<AgentTurnEvent>,
     input: Vec<Value>,
@@ -1458,7 +1463,7 @@ impl AgentRuntime {
         custom_provider_completion(app, provider, &model, &instructions, &format!("<working_copy_diff>\n{diff}\n</working_copy_diff>"), &[])
     }
     pub fn start_chat(&self, app: &AppHandle, request: ChatStart<'_>) -> Result<ChatAccepted, ChatStartError> {
-        let ChatStart { window_label, task_id, root, repository, mcp_url, prior_thread, model, effort, mode, goal, goal_objective, input, user_rules, agent_prompt, images, approval_mode, events } = request;
+        let ChatStart { window_label, task_id, root, repository, mcp_url, prior_thread, model, effort, mode, goal, goal_objective, input, user_rules, agent_prompt, agent_name, feed_capability, images, approval_mode, events } = request;
         let developer_instructions = developer_instructions(&user_rules, &agent_prompt);
         let provider = self.active_provider(app, Some(repository))?;
         let input = chat_input(input, images);
@@ -1480,6 +1485,17 @@ impl AgentRuntime {
         }
         let mcp_servers = effective_mcp_servers(self.mcp_servers(app)?);
         let options = ThreadOptions { root, provider: &provider, model: &model, effort: &effort, mcp_url: &mcp_url, developer_instructions: &developer_instructions, mode, approval_mode, user_mcp_servers: &mcp_servers };
+        let prior_thread = if task_id.is_some() {
+            if let Some(id) = prior_thread.as_deref() {
+                match self.request_with_status("thread/unsubscribe", json!({"threadId":id}), Duration::from_secs(20), Some(generation)) {
+                    Ok(_) => prior_thread,
+                    Err(AppServerRequestError::Response { code: Some(-32600), message }) if message.starts_with("invalid thread id:") => None,
+                    Err(error) => return Err(error.into_message().into()),
+                }
+            } else {
+                prior_thread
+            }
+        } else { prior_thread };
         let resuming = prior_thread.is_some();
         let thread_id = match prior_thread {
             Some(id) => match self.request_for_generation(generation, "thread/resume", thread_config(&options, Some(&id)), Duration::from_secs(20)) {
@@ -1502,6 +1518,9 @@ impl AgentRuntime {
                     turn_id: None,
                     window_label,
                     task_id,
+                    agent_name,
+                    feed_capability,
+                    repository: repository.to_path_buf(),
                     root: root.to_path_buf(),
                     events,
                     input: input.clone(),
@@ -1837,6 +1856,12 @@ impl AgentRuntime {
             .lock()
             .map(|runtime| !runtime.active.is_empty() || !runtime.starting.is_empty())
             .unwrap_or(true)
+    }
+    pub(crate) fn feed_author(&self, window: &str, repository: &Path, task: &str, capability: &str) -> Result<Option<String>, String> {
+        let runtime = self.0.lock().map_err(|_| "Cannot access App Server turn")?;
+        let turn = runtime.active.values().find(|turn| turn.window_label == window && turn.repository == repository && turn.task_id.as_deref() == Some(task) && turn.feed_capability.as_deref() == Some(capability))
+            .ok_or("Feed posting requires the active task agent.")?;
+        Ok(turn.agent_name.clone())
     }
     pub(crate) fn performance_state(&self) -> Option<(Option<(u32, u64)>, usize)> {
         let runtime = self.0.try_lock().ok()?;
@@ -2834,7 +2859,7 @@ for line in sys.stdin:
         });
         let turn = ActiveTurn {
             request_id: "goal".into(), thread_id: "thread".into(), turn_id: Some("first".into()),
-            window_label: "main".into(), task_id: None, root: PathBuf::from("/tmp/goal"), events: events.clone(),
+            window_label: "main".into(), task_id: None, agent_name: None, feed_capability: None, repository: PathBuf::from("/tmp"), root: PathBuf::from("/tmp/goal"), events: events.clone(),
             input: Vec::new(), model: String::new(), effort: String::new(), mode: ChatMode::Default,
             approval_mode: ApprovalMode::User, attempt: 0, meaningful_activity: true, retry_pending: false,
             cancel_requested: false, goal_enabled: true, goal_initializing: false, watchdog: None,
@@ -3982,6 +4007,9 @@ mod tests {
                 turn_id: Some("turn-chat".into()),
                 window_label: "main".into(),
                 task_id: Some("first-task".into()),
+                agent_name: None,
+                feed_capability: None,
+                repository: PathBuf::from("/tmp"),
                 root: PathBuf::from("/tmp/main"),
                 events: events.clone(),
                 input: Vec::new(),
@@ -4006,6 +4034,9 @@ mod tests {
                 turn_id: Some("turn-other".into()),
                 window_label: "review-2".into(),
                 task_id: None,
+                agent_name: None,
+                feed_capability: None,
+                repository: PathBuf::from("/tmp"),
                 root: PathBuf::from("/tmp/main"),
                 events,
                 input: Vec::new(),
@@ -4076,11 +4107,30 @@ mod tests {
     fn track_turn(runtime: &AgentRuntime, request_id: &str, thread_id: &str, turn_id: Option<&str>) {
         runtime.0.lock().unwrap().active.insert(request_id.into(), ActiveTurn {
             request_id: request_id.into(), thread_id: thread_id.into(), turn_id: turn_id.map(str::to_owned),
-            window_label: "main".into(), task_id: None, root: PathBuf::from("/tmp").join(thread_id),
+            window_label: "main".into(), task_id: None, agent_name: None, feed_capability: None, repository: PathBuf::from("/tmp"), root: PathBuf::from("/tmp").join(thread_id),
             events: Channel::new(|_| Ok(())), input: Vec::new(), model: String::new(), effort: String::new(),
             mode: ChatMode::Default, approval_mode: ApprovalMode::User, attempt: 0, meaningful_activity: false,
             retry_pending: false, cancel_requested: false, goal_enabled: false, goal_initializing: false, watchdog: None,
         });
+    }
+
+    #[test]
+    fn feed_author_requires_the_active_task_capability_and_repository() {
+        let runtime = AgentRuntime::new("token".into());
+        track_turn(&runtime, "run", "thread", Some("turn"));
+        {
+            let mut state = runtime.0.lock().unwrap();
+            let turn = state.active.get_mut("run").unwrap();
+            turn.task_id = Some("task".into());
+            turn.agent_name = Some("Reviewer".into());
+            turn.feed_capability = Some("secret".into());
+        }
+        assert_eq!(runtime.feed_author("main", Path::new("/tmp"), "task", "secret").unwrap().as_deref(), Some("Reviewer"));
+        assert!(runtime.feed_author("main", Path::new("/other"), "task", "secret").is_err());
+        assert!(runtime.feed_author("main", Path::new("/tmp"), "other", "secret").is_err());
+        assert!(runtime.feed_author("main", Path::new("/tmp"), "task", "wrong").is_err());
+        runtime.0.lock().unwrap().active.clear();
+        assert!(runtime.feed_author("main", Path::new("/tmp"), "task", "secret").is_err());
     }
 
     fn attach_cleanup_test_server(runtime: &AgentRuntime, mut command: Command) -> (u64, u32, mpsc::Receiver<Value>) {

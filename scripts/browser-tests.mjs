@@ -8,7 +8,7 @@ import { startSandboxFixture } from "./sandboxFixture.mjs";
 let session;
 const directory = mkdtempSync(join(tmpdir(), "lotse-ui-results-"));
 const requested = process.argv.slice(2);
-const suites = readdirSync(new URL("./", import.meta.url)).filter((name) => name.endsWith("-ui.html") && !["production-ui.html", "drawing-export-ui.html", "task-browser-native-ui.html"].includes(name) && (!requested.length || requested.includes(name.replace("-ui.html", ""))));
+const suites = readdirSync(new URL("./", import.meta.url)).filter((name) => name.endsWith("-ui.html") && !["production-ui.html", "drawing-export-ui.html", "task-browser-native-ui.html", "feed-native-ui.html"].includes(name) && (!requested.length || requested.includes(name.replace("-ui.html", ""))));
 if (!suites.length) throw new Error("No matching browser suites");
 const browser = async (...args) => (await promisify(execFile)("agent-browser", ["--session", session, ...args], {
   encoding: "utf8", timeout: 190_000,
