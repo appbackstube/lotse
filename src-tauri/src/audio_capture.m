@@ -4,11 +4,54 @@
 #import <CoreAudio/CoreAudio.h>
 #include <stdio.h>
 #include <stdint.h>
+#include <stdatomic.h>
+#include <math.h>
+#include <string.h>
 
 typedef void (*LotseAudioSample)(uintptr_t, const void *, int, double);
 
+typedef struct {
+    atomic_bool muted;
+    BOOL enabled;
+    CMTime resumedAt;
+    CMTime levelAt;
+    float level;
+} LotseAudioSource;
+
+static float samplePeak(CMSampleBufferRef sample) {
+    const AudioStreamBasicDescription *format = CMAudioFormatDescriptionGetStreamBasicDescription(CMSampleBufferGetFormatDescription(sample));
+    CMBlockBufferRef data = CMSampleBufferGetDataBuffer(sample);
+    if (!format || format->mFormatID != kAudioFormatLinearPCM || !data) return 0;
+    const AudioFormatFlags flags = format->mFormatFlags;
+    if (flags & kAudioFormatFlagIsBigEndian) return 0;
+    float peak = 0;
+    for (size_t offset = 0, length = CMBlockBufferGetDataLength(data); offset < length;) {
+        char *bytes = NULL;
+        size_t count = 0;
+        if (CMBlockBufferGetDataPointer(data, offset, &count, NULL, &bytes) != noErr || !count) break;
+        if ((flags & kAudioFormatFlagIsFloat) && format->mBitsPerChannel == 32) {
+            for (size_t index = 0; index + sizeof(float) <= count; index += sizeof(float)) {
+                float value;
+                memcpy(&value, bytes + index, sizeof(value));
+                if (isfinite(value)) peak = fmaxf(peak, fabsf(value));
+            }
+        } else if ((flags & kAudioFormatFlagIsSignedInteger) && format->mBitsPerChannel == 16) {
+            for (size_t index = 0; index + sizeof(int16_t) <= count; index += sizeof(int16_t)) {
+                int16_t value;
+                memcpy(&value, bytes + index, sizeof(value));
+                peak = fmaxf(peak, fabsf((float)value) / 32768.0f);
+            }
+        }
+        offset += count;
+    }
+    return fminf(peak, 1);
+}
+
 API_AVAILABLE(macos(14.2))
-@interface LotseAudioCapture : NSObject <AVCaptureAudioDataOutputSampleBufferDelegate>
+@interface LotseAudioCapture : NSObject <AVCaptureAudioDataOutputSampleBufferDelegate> {
+@public
+    LotseAudioSource sources[2];
+}
 @property (strong) AVCaptureSession *microphoneSession;
 @property (strong) AVCaptureAudioDataOutput *microphoneOutput;
 @property (strong) id microphoneErrorObserver;
@@ -34,13 +77,16 @@ API_AVAILABLE(macos(14.2))
 @implementation LotseAudioCapture
 - (void)appendSample:(CMSampleBufferRef)sample microphone:(BOOL)microphone {
     if (self.failed || self.finalizing || !CMSampleBufferDataIsReady(sample) || CMSampleBufferGetNumSamples(sample) == 0) return;
+    LotseAudioSource *source = &sources[microphone != NO];
+    if (atomic_load(&source->muted)) return;
     AVAssetWriterInput *input = microphone ? self.microphoneInput : self.systemInput;
     CMTime timestamp = CMSampleBufferGetPresentationTimeStamp(sample);
-    if (!CMTIME_IS_NUMERIC(timestamp)) return;
+    if (!CMTIME_IS_NUMERIC(timestamp) || CMTimeCompare(timestamp, source->resumedAt) < 0) return;
+    source->level = samplePeak(sample);
+    source->levelAt = timestamp;
     if (self.writer.status == AVAssetWriterStatusUnknown) {
         if (![self.writer startWriting]) { self.failed = YES; return; }
-        self.sessionStart = timestamp;
-        [self.writer startSessionAtSourceTime:timestamp];
+        [self.writer startSessionAtSourceTime:self.sessionStart];
     }
     if (CMTimeCompare(timestamp, self.sessionStart) < 0) return;
     if (self.transcriptionSample) self.transcriptionSample(self.transcription, sample, microphone, CMTimeGetSeconds(CMTimeSubtract(timestamp, self.sessionStart)));
@@ -51,6 +97,7 @@ API_AVAILABLE(macos(14.2))
 }
 
 - (void)captureOutput:(AVCaptureOutput *)output didOutputSampleBuffer:(CMSampleBufferRef)sample fromConnection:(AVCaptureConnection *)connection {
+    if (atomic_load(&sources[1].muted) || self.finalizing) return;
     CMClockRef clock = self.microphoneSession.synchronizationClock;
     if (!clock) return;
     CMClockRef hostClock = CMClockGetHostTimeClock();
@@ -133,6 +180,8 @@ static const char *startSystemAudio(LotseAudioCapture *capture) {
     AudioDeviceIOProcID ioProc = NULL;
     status = AudioDeviceCreateIOProcIDWithBlock(&ioProc, device, NULL,
         ^(const AudioTimeStamp *now, const AudioBufferList *input, const AudioTimeStamp *inputTime, AudioBufferList *output, const AudioTimeStamp *outputTime) {
+            LotseAudioCapture *current = weakCapture;
+            if (!current || atomic_load(&current->sources[0].muted)) return;
             if (!input->mNumberBuffers || !(inputTime->mFlags & kAudioTimeStampHostTimeValid)) return;
             CMItemCount frames = input->mBuffers[0].mDataByteSize / format.mBytesPerFrame;
             if (!frames || !input->mBuffers[0].mData || dispatch_semaphore_wait(pending, DISPATCH_TIME_NOW) != 0) return;
@@ -144,7 +193,7 @@ static const char *startSystemAudio(LotseAudioCapture *capture) {
             dispatch_async(samples, ^{
                 LotseAudioCapture *current = weakCapture;
                 if (result == noErr) [current appendSample:sample microphone:NO];
-                else current.failed = YES;
+                else if (!current.finalizing && !atomic_load(&current->sources[0].muted)) current.failed = YES;
                 if (sample) CFRelease(sample);
                 dispatch_semaphore_signal(pending);
             });
@@ -170,7 +219,7 @@ static AVAssetWriterInput *audioInput(NSInteger channels) {
     return input;
 }
 
-const char *lotse_audio_start(const char *path, uintptr_t transcription, LotseAudioSample transcriptionSample) {
+const char *lotse_audio_start(const char *path, uintptr_t transcription, LotseAudioSample transcriptionSample, int microphoneMuted, int systemAudioMuted) {
     @autoreleasepool {
         if (@available(macOS 14.2, *)) {
             if (activeCapture) return "An audio recording is already running.";
@@ -203,6 +252,14 @@ const char *lotse_audio_start(const char *path, uintptr_t transcription, LotseAu
             [capture.microphoneSession addInput:microphoneInput];
             [capture.microphoneSession addOutput:capture.microphoneOutput];
 
+            capture.sessionStart = CMClockGetTime(CMClockGetHostTimeClock());
+            for (int index = 0; index < 2; index++) {
+                LotseAudioSource *source = &capture->sources[index];
+                BOOL muted = index == 1 ? microphoneMuted != 0 : systemAudioMuted != 0;
+                atomic_init(&source->muted, muted);
+                source->enabled = !muted;
+                source->resumedAt = capture.sessionStart;
+            }
             const char *error = startSystemAudio(capture);
             if (error) {
                 stopSources(capture);
@@ -228,18 +285,61 @@ const char *lotse_audio_start(const char *path, uintptr_t transcription, LotseAu
     }
 }
 
-const char *lotse_audio_stop(int *interrupted) {
+const char *lotse_audio_set_muted(int microphone, int muted, double *offset) {
+    if (@available(macOS 14.2, *)) {
+        LotseAudioCapture *capture = activeCapture;
+        if (!capture) return "No audio recording is running.";
+        dispatch_sync(capture.samples, ^{
+            CMTime now = CMClockGetTime(CMClockGetHostTimeClock());
+            LotseAudioSource *source = &capture->sources[microphone != 0];
+            if (atomic_exchange(&source->muted, muted != 0) != (muted != 0)) {
+                source->level = 0;
+                source->levelAt = kCMTimeInvalid;
+                if (!muted) {
+                    source->enabled = YES;
+                    source->resumedAt = now;
+                }
+            }
+            *offset = CMTimeGetSeconds(CMTimeSubtract(now, capture.sessionStart));
+        });
+        return NULL;
+    }
+    return "Audio recordings require macOS 14.2 or later.";
+}
+
+const char *lotse_audio_levels(float *microphone, float *systemAudio) {
+    if (@available(macOS 14.2, *)) {
+        LotseAudioCapture *capture = activeCapture;
+        if (!capture) return "No audio recording is running.";
+        dispatch_sync(capture.samples, ^{
+            CMTime now = CMClockGetTime(CMClockGetHostTimeClock());
+            float *outputs[] = {systemAudio, microphone};
+            for (int index = 0; index < 2; index++) {
+                LotseAudioSource *source = &capture->sources[index];
+                *outputs[index] = !atomic_load(&source->muted) && CMTIME_IS_NUMERIC(source->levelAt)
+                    && CMTimeGetSeconds(CMTimeSubtract(now, source->levelAt)) < 0.4 ? source->level : 0;
+            }
+        });
+        return NULL;
+    }
+    return "Audio recordings require macOS 14.2 or later.";
+}
+
+const char *lotse_audio_stop(int *interrupted, double *offset) {
     @autoreleasepool {
         if (@available(macOS 14.2, *)) {
             LotseAudioCapture *capture = activeCapture;
             if (!capture) return "No audio recording is running.";
             activeCapture = nil;
             dispatch_semaphore_t stopped = dispatch_semaphore_create(0);
+            dispatch_sync(capture.samples, ^{
+                capture.finalizing = YES;
+                *offset = CMTimeGetSeconds(CMTimeSubtract(CMClockGetTime(CMClockGetHostTimeClock()), capture.sessionStart));
+            });
             stopSources(capture);
             __block BOOL hasAudio;
             dispatch_sync(capture.samples, ^{
-                capture.finalizing = YES;
-                *interrupted = capture.interrupted || !capture.hasSystemAudio || !capture.hasMicrophone;
+                *interrupted = capture.interrupted || (capture->sources[0].enabled && !capture.hasSystemAudio) || (capture->sources[1].enabled && !capture.hasMicrophone);
                 hasAudio = !capture.failed && (capture.hasSystemAudio || capture.hasMicrophone) && capture.writer.status == AVAssetWriterStatusWriting;
                 if (hasAudio) {
                     [capture.systemInput markAsFinished];

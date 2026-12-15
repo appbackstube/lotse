@@ -23,8 +23,10 @@ const UNSUPPORTED: &str = "Local transcription requires Apple Silicon and macOS 
 type SampleCallback = unsafe extern "C" fn(usize, *const c_void, c_int, f64);
 
 extern "C" {
-    fn lotse_audio_start(path: *const c_char, transcription: usize, sample: Option<SampleCallback>) -> *const c_char;
-    fn lotse_audio_stop(interrupted: *mut c_int) -> *const c_char;
+    fn lotse_audio_start(path: *const c_char, transcription: usize, sample: Option<SampleCallback>, microphone_muted: c_int, system_audio_muted: c_int) -> *const c_char;
+    fn lotse_audio_set_muted(microphone: c_int, muted: c_int, offset: *mut f64) -> *const c_char;
+    fn lotse_audio_levels(microphone: *mut f32, system_audio: *mut f32) -> *const c_char;
+    fn lotse_audio_stop(interrupted: *mut c_int, offset: *mut f64) -> *const c_char;
     fn lotse_audio_export(source: *const c_char, target: *const c_char, offset: f64, length: f64, duration: *mut f64) -> *const c_char;
 }
 
@@ -49,9 +51,10 @@ struct Capture {
     started_at: u64,
     transcription: usize,
     language: Option<String>,
+    mute_intervals: Vec<Segment>,
 }
 
-#[derive(Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct Segment {
     start_ms: u64,
@@ -59,12 +62,48 @@ struct Segment {
     text: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     provisional: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    muted: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    end_ms: Option<u64>,
 }
+
+#[derive(Clone, Copy, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) enum AudioSource { Microphone, SystemAudio }
+
+impl AudioSource {
+    fn label(self) -> &'static str {
+        match self { Self::Microphone => "Microphone", Self::SystemAudio => "System audio" }
+    }
+}
+
+fn update_mute_interval(intervals: &mut Vec<Segment>, source: AudioSource, muted: bool, at_ms: u64) {
+    let source = source.label();
+    let open = intervals.iter_mut().rev().find(|segment| segment.source == source && segment.end_ms.is_none());
+    match (muted, open) {
+        (false, Some(segment)) => segment.end_ms = Some(at_ms.max(segment.start_ms)),
+        (true, None) => intervals.push(Segment { start_ms: at_ms, source: source.into(), text: "Not recorded (source muted).".into(), provisional: None, muted: Some(true), end_ms: None }),
+        _ => {},
+    }
+}
+
+#[derive(Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct AudioLevels { microphone: f32, system_audio: f32 }
 
 #[derive(Default, Deserialize, Serialize)]
 pub(crate) struct Transcript {
     segments: Vec<Segment>,
     warning: Option<String>,
+}
+
+impl Transcript {
+    fn with_mute_intervals(mut self, intervals: &[Segment]) -> Self {
+        self.segments.extend_from_slice(intervals);
+        self.segments.sort_by_key(|segment| segment.start_ms);
+        self
+    }
 }
 
 #[derive(Deserialize, Serialize)]
@@ -140,7 +179,33 @@ pub(crate) async fn live_audio_transcript(window: WebviewWindow) -> Result<Trans
     run_blocking(move || {
         let active = capture_lock()?;
         let capture = active.as_ref().filter(|capture| capture.owner == owner).ok_or("No audio recording is running in this window.")?;
-        local_transcription(Some((capture.transcription, false)))
+        local_transcription::<Transcript>(Some((capture.transcription, false)))
+            .map(|transcript| transcript.with_mute_intervals(&capture.mute_intervals))
+    }).await
+}
+
+#[tauri::command]
+pub(crate) async fn audio_recording_levels(window: WebviewWindow) -> Result<AudioLevels, String> {
+    let owner = window.label().to_owned();
+    run_blocking(move || {
+        let active = capture_lock()?;
+        if active.as_ref().is_none_or(|capture| capture.owner != owner) { return Err("No audio recording is running in this window.".into()); }
+        let mut levels = AudioLevels::default();
+        check_native(unsafe { lotse_audio_levels(&mut levels.microphone, &mut levels.system_audio) })?;
+        Ok(levels)
+    }).await
+}
+
+#[tauri::command]
+pub(crate) async fn set_audio_recording_muted(source: AudioSource, muted: bool, window: WebviewWindow) -> Result<(), String> {
+    let owner = window.label().to_owned();
+    run_blocking(move || {
+        let mut active = CAPTURE.lock().map_err(|_| "Audio recording state is unavailable.")?;
+        let capture = active.as_mut().filter(|capture| capture.owner == owner).ok_or("No audio recording is running in this window.")?;
+        let mut offset = 0.0;
+        check_native(unsafe { lotse_audio_set_muted(c_int::from(matches!(source, AudioSource::Microphone)), c_int::from(muted), &mut offset) })?;
+        update_mute_interval(&mut capture.mute_intervals, source, muted, (offset * 1000.0) as u64);
+        Ok(())
     }).await
 }
 
@@ -304,7 +369,10 @@ pub(super) async fn call_tool(app: &AppHandle, window_label: &str, name: &str, a
 }
 
 #[tauri::command]
-pub(crate) async fn start_audio_recording(language: String, app: AppHandle, window: WebviewWindow, state: State<'_, AppState>) -> Result<u64, String> {
+pub(crate) async fn start_audio_recording(language: String, microphone_muted: Option<bool>, system_audio_muted: Option<bool>, app: AppHandle, window: WebviewWindow, state: State<'_, AppState>) -> Result<u64, String> {
+    let microphone_muted = microphone_muted.unwrap_or(false);
+    let system_audio_muted = system_audio_muted.unwrap_or(false);
+    if microphone_muted && system_audio_muted { return Err("Enable at least one audio source before starting.".into()); }
     let repository = repository_path(&state, &window)?;
     let directory = recording_directory(&app, &repository)?;
     let owner = window.label().to_owned();
@@ -320,23 +388,31 @@ pub(crate) async fn start_audio_recording(language: String, app: AppHandle, wind
             let _ = local_transcription::<Transcript>(Some((transcription, true)));
             return Err(error.to_string());
         }
-        if let Err(error) = check_native(unsafe { lotse_audio_start(source.as_ptr(), transcription, SAMPLE) }) {
+        if let Err(error) = check_native(unsafe { lotse_audio_start(source.as_ptr(), transcription, SAMPLE, c_int::from(microphone_muted), c_int::from(system_audio_muted)) }) {
             let _ = local_transcription::<Transcript>(Some((transcription, true)));
             let _ = fs::remove_dir_all(&pending);
             return Err(error);
         }
         let started_at = task_timestamp().unwrap_or(started_at);
-        *capture = Some(Capture { owner, repository, directory, id, started_at, transcription, language: Some(language) });
+        let mut mute_intervals = Vec::new();
+        update_mute_interval(&mut mute_intervals, AudioSource::Microphone, microphone_muted, 0);
+        update_mute_interval(&mut mute_intervals, AudioSource::SystemAudio, system_audio_muted, 0);
+        *capture = Some(Capture { owner, repository, directory, id, started_at, transcription, language: Some(language), mute_intervals });
         Ok(started_at)
     }).await
 }
 
-fn stop_capture(capture: &Capture) -> Result<bool, String> {
+fn stop_capture(capture: &mut Capture) -> Result<bool, String> {
     let mut interrupted = 0;
-    if let Err(error) = check_native(unsafe { lotse_audio_stop(&mut interrupted) }) {
+    let mut offset = 0.0;
+    if let Err(error) = check_native(unsafe { lotse_audio_stop(&mut interrupted, &mut offset) }) {
         let _ = local_transcription::<Transcript>(Some((capture.transcription, true)));
         let _ = fs::remove_dir_all(capture.directory.join(format!(".{}", capture.id)));
         return Err(error);
+    }
+    let at_ms = (offset * 1000.0) as u64;
+    for source in [AudioSource::Microphone, AudioSource::SystemAudio] {
+        update_mute_interval(&mut capture.mute_intervals, source, false, at_ms);
     }
     Ok(interrupted != 0)
 }
@@ -344,6 +420,7 @@ fn stop_capture(capture: &Capture) -> Result<bool, String> {
 fn finish_transcript(capture: &Capture) -> Transcript {
     local_transcription(Some((capture.transcription, true)))
         .unwrap_or_else(|warning| Transcript { warning: Some(warning), ..Transcript::default() })
+        .with_mute_intervals(&capture.mute_intervals)
 }
 
 fn finish_capture(capture: &Capture, interrupted: bool, transcript: Transcript) -> Result<(PathBuf, Recording), String> {
@@ -385,10 +462,14 @@ fn generate_summary(app: &AppHandle, repository: &Path, directory: &Path) -> Res
     let _guard = SUMMARIZING.try_lock().map_err(|_| "A recording summary is already being generated. Try again when it finishes.")?;
     let mut recording = read_recording(directory)?;
     let transcript = read_transcript(directory)?;
-    if transcript.segments.is_empty() { return Err("No speech was found in the recording.".into()); }
+    if transcript.segments.iter().all(|segment| segment.muted == Some(true)) { return Err("No speech was found in the recording.".into()); }
     let mut text = String::new();
     for segment in transcript.segments {
-        let _ = writeln!(text, "[{}] {}", segment.source, segment.text);
+        if segment.muted == Some(true) {
+            let _ = writeln!(text, "[{}: {}–{} ms, NOT RECORDED]", segment.source, segment.start_ms, segment.end_ms.unwrap_or(segment.start_ms));
+        } else {
+            let _ = writeln!(text, "[{}] {}", segment.source, segment.text);
+        }
     }
     let language = recording.language.as_deref().ok_or("No transcript language was saved.")?;
     let Some(notes) = crate::agent_runtime::summarize_recording(app, repository, language, &text)? else { return Ok(false); };
@@ -417,8 +498,8 @@ pub(crate) async fn stop_audio_recording(app: AppHandle, window: WebviewWindow) 
     run_blocking(move || {
         let mut active = CAPTURE.lock().map_err(|_| "Audio recording state is unavailable.")?;
         if active.as_ref().is_none_or(|capture| capture.owner != owner) { return Err("No audio recording is running in this window.".into()); }
-        let capture = active.take().ok_or("No audio recording is running.")?;
-        let interrupted = stop_capture(&capture)?;
+        let mut capture = active.take().ok_or("No audio recording is running.")?;
+        let interrupted = stop_capture(&mut capture)?;
         let transcript = finish_transcript(&capture);
         drop(active);
         let (directory, recording) = finish_capture(&capture, interrupted, transcript)?;
@@ -437,8 +518,8 @@ pub(crate) fn close_window(app: &AppHandle, owner: &str) {
     tauri::async_runtime::spawn_blocking(move || {
         let Ok(mut active) = CAPTURE.lock() else { return; };
         if active.as_ref().is_none_or(|capture| capture.owner != owner) { return; }
-        let Some(capture) = active.take() else { return; };
-        let Ok(interrupted) = stop_capture(&capture) else { return; };
+        let Some(mut capture) = active.take() else { return; };
+        let Ok(interrupted) = stop_capture(&mut capture) else { return; };
         let transcript = finish_transcript(&capture);
         drop(active);
         let Ok((directory, _)) = finish_capture(&capture, interrupted, transcript) else { return; };
@@ -477,7 +558,26 @@ pub(crate) async fn delete_audio_recording(id: String, app: AppHandle, window: W
 
 #[cfg(test)]
 mod tests {
-    use super::{agent_id, fs, json, meeting_tool_result, publish_capture, read_recording, read_transcript, stored_recording, valid_id, Capture, AUDIO_FILE, CAPTURE_FILE, INFO_FILE, TRANSCRIPT_FILE};
+    use super::{agent_id, fs, json, meeting_tool_result, publish_capture, read_recording, read_transcript, stored_recording, update_mute_interval, valid_id, AudioSource, Capture, Transcript, AUDIO_FILE, CAPTURE_FILE, INFO_FILE, TRANSCRIPT_FILE};
+
+    #[test]
+    fn mute_intervals_are_independent_and_survive_serialization() {
+        let mut intervals = Vec::new();
+        update_mute_interval(&mut intervals, AudioSource::SystemAudio, true, 0);
+        update_mute_interval(&mut intervals, AudioSource::Microphone, true, 800);
+        update_mute_interval(&mut intervals, AudioSource::SystemAudio, true, 900);
+        update_mute_interval(&mut intervals, AudioSource::SystemAudio, false, 1500);
+        update_mute_interval(&mut intervals, AudioSource::SystemAudio, false, 1700);
+        let speech: Transcript = serde_json::from_value(json!({"segments":[{"startMs":300,"source":"Microphone","text":"Hello"}]})).unwrap();
+        let live = serde_json::to_value(speech.with_mute_intervals(&intervals)).unwrap();
+        assert_eq!(live["segments"][0]["endMs"], 1500);
+        assert_eq!(live["segments"][1]["text"], "Hello");
+        assert!(live["segments"][2].get("endMs").is_none());
+        update_mute_interval(&mut intervals, AudioSource::Microphone, false, 2300);
+        let saved = serde_json::to_value(Transcript::default().with_mute_intervals(&intervals)).unwrap();
+        assert_eq!(saved["segments"].as_array().unwrap().len(), 2);
+        assert_eq!(saved["segments"][1], json!({"startMs":800,"endMs":2300,"muted":true,"source":"Microphone","text":"Not recorded (source muted)."}));
+    }
 
     #[test]
     fn meeting_tools_list_metadata_and_page_saved_transcripts() -> Result<(), String> {
@@ -535,7 +635,7 @@ mod tests {
         let directory = std::env::temp_dir().join(format!("lotse-audio-test-{id}"));
         let pending = directory.join(format!(".{id}"));
         fs::create_dir_all(&pending).unwrap();
-        let capture = Capture { owner: String::new(), repository: directory.clone(), directory: directory.clone(), id, started_at: 1, transcription: 0, language: None };
+        let capture = Capture { owner: String::new(), repository: directory.clone(), directory: directory.clone(), id, started_at: 1, transcription: 0, language: None, mute_intervals: Vec::new() };
         fs::write(pending.join(CAPTURE_FILE), b"two tracks").unwrap();
         fs::write(pending.join(AUDIO_FILE), b"incomplete export").unwrap();
         fs::write(pending.join(TRANSCRIPT_FILE), br#"{"segments":[{"startMs":900,"source":"Microphone","text":"Hello"},{"startMs":1800,"source":"System audio","text":"Hi"}]}"#).unwrap();

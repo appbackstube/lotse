@@ -7423,6 +7423,8 @@ pub fn run() {
             audio_recordings::audio_recording_languages,
             #[cfg(target_os = "macos")]
             audio_recordings::live_audio_transcript,
+            audio_recordings::audio_recording_levels,
+            audio_recordings::set_audio_recording_muted,
             #[cfg(target_os = "macos")]
             audio_recordings::get_audio_transcript,
             #[cfg(target_os = "macos")]

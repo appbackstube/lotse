@@ -12,8 +12,10 @@ const comparison = { mode: "workingCopy", baseRef: null, compareRef: null, baseO
 const task = normalizeTask({ id: "12345678-1234-1234-1234-123456789abc", title: "Audio test task", manualStatus: "inbox", location: "workspace" })!;
 const storage: Record<string, string> = { "chaoticreview.auth-onboarding-v1": "complete", "chaoticreview.task-view": JSON.stringify({ [repo.rootPath]: "kanban" }), [taskStorageKey(repo.rootPath)]: JSON.stringify([task]) };
 const recording = { id: "agent-1-2-3", title: "Planung des nächsten Releases", startedAt: Date.now(), durationMs: 12000, language: "de-DE", hasTranscript: true, summary: "Das Team prüft das nächste Release." };
+const muteMarker = { startMs: 0, endMs: 2000, source: "System audio", muted: true, text: "Not recorded (source muted)." };
 const transcript = { segments: [
   { startMs: 0, source: "Microphone", text: "Was prüfen wir als Nächstes?" },
+  muteMarker,
   { startMs: 3000, source: "System audio", text: "Wir prüfen das nächste Release." },
 ] };
 const regenerated = "Nächster Schritt: Das Release prüfen.";
@@ -24,6 +26,9 @@ let downloaded: unknown;
 let deny = false;
 let starts = 0;
 let stops = 0;
+const muted = { microphone: false, systemAudio: false };
+let lastStart: { microphoneMuted: boolean; systemAudioMuted: boolean } | undefined;
+let acknowledgeMute: (() => void) | undefined;
 const permissionError = "Allow microphone access in System Settings.";
 const summaryError = "Audio saved, but the summary could not be generated.";
 Object.defineProperty(navigator, "clipboard", { value: { writeText: async (text: string) => { copied = text; } } });
@@ -38,7 +43,15 @@ mockIPC(async (command, args: any) => {
   }
   if (command === "list_audio_recordings") return history;
   if (command === "audio_recording_languages") return ["de-DE", "en-US"];
-  if (command === "live_audio_transcript") return transcript;
+  if (command === "live_audio_transcript") return muted.systemAudio ? { segments: [transcript.segments[0], { ...muteMarker, endMs: undefined }] } : transcript;
+  if (command === "audio_recording_levels") return { microphone: muted.microphone ? 0 : 0.25, systemAudio: muted.systemAudio ? 0 : 0.36 };
+  if (command === "set_audio_recording_muted") {
+    const source = args.source as keyof typeof muted;
+    check(source === "microphone" || source === "systemAudio", "Unknown source in mute request");
+    return new Promise<void>((resolve) => {
+      acknowledgeMute = () => { muted[source] = args.muted; resolve(); };
+    });
+  }
   if (command === "get_audio_transcript") { check(args.id === recording.id, "Requested the wrong transcript"); return transcript; }
   if (command === "regenerate_audio_summary") {
     check(args.id === recording.id, "Regeneration must target the saved transcript");
@@ -48,6 +61,9 @@ mockIPC(async (command, args: any) => {
   if (command === "start_audio_recording") {
     if (deny) throw permissionError;
     check(args.language === "de-DE" && !args.model, "Recording must use the selected Apple Speech locale without a cloud model");
+    lastStart = args;
+    muted.microphone = args.microphoneMuted;
+    muted.systemAudio = args.systemAudioMuted;
     starts++;
     return Date.now() - 12_000;
   }
@@ -107,7 +123,24 @@ try {
   check(storage["chaoticreview.audio-recording-language"] === "de-DE", "The selected transcription language must be saved");
   await click("Close settings");
   await click("Meeting Notes");
+  await click("Mute system audio");
+  check(button("Mute system audio")?.getAttribute("aria-pressed") === "true", "System audio can be muted before starting");
+  check(button("Mute system audio")?.nextElementSibling?.getAttribute("role") === "meter", "The source meter must follow its mute button");
   await click("Start recording");
+  check(lastStart?.systemAudioMuted === true && lastStart.microphoneMuted === false, "Native capture must start with the requested independent mute states");
+  const level = (source: string) => document.querySelector(`[aria-label="${source} level"]`)?.getAttribute("aria-valuenow");
+  check(level("Microphone") === "50" && level("System audio") === "0", "The unmuted microphone must meter independently");
+  check(document.querySelector('[aria-label="Transcript segments"]')?.textContent?.includes("Not recorded (source muted)."), "The live transcript must show the muted interval");
+  await hold();
+  await click("Mute microphone");
+  check(button("Mute microphone")?.getAttribute("aria-pressed") === "false", "Do not show muted until native capture confirms");
+  await act(async () => acknowledgeMute?.());
+  check(level("Microphone") === "0" && button("Mute system audio")?.getAttribute("aria-pressed") === "true", "Muting microphone must not unmute system audio");
+  for (const label of ["Mute system audio", "Mute microphone"]) {
+    await click(label);
+    await act(async () => acknowledgeMute?.());
+  }
+  await act(async () => { await wait(1100); });
   const liveText = document.querySelector('[aria-label="Transcript segments"]')?.textContent;
   check(liveText?.includes("Microphone") && liveText.includes("System audio"), "Live transcript must show both sources");
   if (!focused) {
@@ -139,7 +172,8 @@ try {
     check(copied.includes("00:00 · Microphone") && copied.includes("00:03 · System audio"), "Copied transcript must keep both timestamps and sources");
   }
   const savedText = panel?.querySelector('[aria-label="Transcript segments"]')?.textContent;
-  check(savedText?.includes(transcript.segments[0].text) && savedText.includes(transcript.segments[1].text), "Both sources must be present in the saved transcript");
+  check(savedText?.includes(transcript.segments[0].text) && savedText.includes(transcript.segments[2].text), "Both sources must be present in the saved transcript");
+  check(savedText.includes("00:00–00:02 · System audio"), "The saved transcript must show the exact muted source and interval");
   await click("Regenerate summary");
   check(panel?.textContent?.includes("Release-Termin und nächste Schritte"), "Regeneration must display the new meeting title");
   check(panel?.querySelector('[aria-label="Saved summary"]')?.textContent?.includes(regenerated), "Regeneration must display the new saved summary in the summary section");
@@ -160,7 +194,7 @@ try {
     check(button("Copy summary")?.disabled && !button("Download audio")?.disabled && button("Copy transcript") && button("Generate summary"), "Audio and transcript must remain available when summarization fails");
   }
   await hold();
-  result.textContent = focused ? "PASS: German language, two live sources, saved transcript unchanged after summary regeneration" : "PASS: language selection, live sources, recording across task modal, saved transcript, regeneration, download and errors";
+  result.textContent = focused ? "PASS: Independent mute controls, confirmed states, source meters, and saved mute interval after summary regeneration" : "PASS: language selection, source mute controls, recording across task modal, saved transcript, regeneration, download and errors";
 } catch (error) {
   result.textContent = `FAIL: ${error}`;
 } finally {

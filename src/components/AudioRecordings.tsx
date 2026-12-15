@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { ask } from "@tauri-apps/plugin-dialog";
-import { ChevronLeft, ChevronRight, Download, Mic, Music2 } from "lucide-react";
+import { ChevronLeft, ChevronRight, Download, Mic, MicOff, Music2, Volume2, VolumeX } from "lucide-react";
 import ReactMarkdown from "react-markdown";
 import { cn } from "@/lib/utils";
 import { meetingLanguage, meetingLanguageName } from "./MeetingNotesSettings";
@@ -20,10 +20,16 @@ type AudioRecording = {
   needsExport?: boolean;
 };
 
+type Segment = { startMs: number; endMs?: number; source: string; text: string; provisional?: boolean; muted?: boolean };
 type Transcript = {
-  segments: { startMs: number; source: string; text: string; provisional?: boolean }[];
+  segments: Segment[];
   warning?: string | null;
 };
+
+const sourceNames = { microphone: "Microphone", systemAudio: "System audio" } as const;
+type AudioSource = keyof typeof sourceNames;
+type AudioLevels = Record<AudioSource, number>;
+const silentLevels: AudioLevels = { microphone: 0, systemAudio: 0 };
 
 type AudioRecordingState =
   | { phase: "idle" | "starting" | "processing" }
@@ -41,6 +47,27 @@ const actionClass = "inline-flex min-h-7 items-center gap-1.5 rounded-[7px] bord
 function elapsedTime(milliseconds: number) {
   const seconds = Math.max(0, Math.floor(milliseconds / 1000));
   return `${String(Math.floor(seconds / 60)).padStart(2, "0")}:${String(seconds % 60).padStart(2, "0")}`;
+}
+
+function segmentHeading(segment: Segment) {
+  return `${elapsedTime(segment.startMs)}${segment.endMs === undefined ? "" : `–${elapsedTime(segment.endMs)}`} · ${segment.source}`;
+}
+
+function SourceControl({ source, muted, pending, disabled, recording, level, onToggle }: {
+  source: AudioSource; muted: boolean; pending: boolean; disabled: boolean; recording: boolean; level: number; onToggle: () => void;
+}) {
+  const label = sourceNames[source];
+  const Icon = source === "microphone" ? muted ? MicOff : Mic : muted ? VolumeX : Volume2;
+  const percent = recording && !muted ? Math.round(Math.sqrt(Math.max(0, Math.min(1, level))) * 100) : 0;
+  return <div className="min-w-0 space-y-1.5">
+    <button type="button" className={cn(actionClass, "w-full justify-center disabled:opacity-55", muted && "bg-muted")} aria-label={`Mute ${label.toLowerCase()}`} aria-pressed={muted} disabled={disabled} onClick={onToggle}>
+      <Icon size={14} aria-hidden="true" />{label}
+    </button>
+    <div role="meter" aria-label={`${label} level`} aria-valuemin={0} aria-valuemax={100} aria-valuenow={percent} className="h-1 overflow-hidden rounded-full bg-muted">
+      <div className="h-full rounded-full bg-primary transition-[width] motion-reduce:transition-none" style={{ width: `${percent}%` }} />
+    </div>
+    <p aria-live="polite" className="text-[11px] text-muted-foreground">{pending ? (muted ? "Unmuting…" : "Muting…") : muted ? "Muted · not recorded" : recording ? "Recording enabled" : "Enabled"}</p>
+  </div>;
 }
 
 function recordingDate(recording: AudioRecording) {
@@ -68,7 +95,7 @@ function TranscriptView({ transcript, empty, live = false }: { transcript: Trans
     {transcript?.warning && <p role="alert" className="mb-1.5 text-xs text-muted-foreground">{transcript.warning}</p>}
     {segments?.length ? <ol className="max-h-60 space-y-2 overflow-y-auto break-words leading-relaxed" aria-label="Transcript segments">
       {segments.map((segment, index) => <li key={`${segment.startMs}-${segment.source}-${index}`}>
-        <p className="text-xs text-muted-foreground">{elapsedTime(segment.startMs)} · {segment.source}{segment.provisional ? " · Draft" : ""}</p>
+        <p className="text-xs text-muted-foreground">{segmentHeading(segment)}{segment.provisional ? " · Draft" : ""}</p>
         <p className="whitespace-pre-wrap">{segment.text}</p>
       </li>)}
     </ol> : <p className="text-xs text-muted-foreground">{empty}</p>}
@@ -114,7 +141,7 @@ function RecordingDetails({ recording, onBack, onDownload, onDelete, onRegenerat
   const copyTranscript = async () => {
     if (!transcript?.segments.length) return;
     try {
-      await navigator.clipboard.writeText(transcript.segments.map((segment) => `${elapsedTime(segment.startMs)} · ${segment.source}\n${segment.text}`).join("\n\n"));
+      await navigator.clipboard.writeText(transcript.segments.map((segment) => `${segmentHeading(segment)}\n${segment.text}`).join("\n\n"));
       setCopyStatus("Transcript copied.");
     } catch { setCopyStatus("Could not copy the transcript."); }
   };
@@ -169,7 +196,7 @@ function RecordingDetails({ recording, onBack, onDownload, onDelete, onRegenerat
     <div role="region" aria-label="Saved summary" className="max-h-60 space-y-2 overflow-y-auto break-words leading-relaxed [&_h2]:font-semibold [&_ol]:list-decimal [&_ol]:pl-5 [&_p]:whitespace-pre-wrap [&_ul]:list-disc [&_ul]:pl-5">
       {recording.summary ? <ReactMarkdown skipHtml allowedElements={["h2", "p", "ul", "ol", "li", "strong", "em"]} unwrapDisallowed>{recording.summary}</ReactMarkdown> : <p>No summary available.</p>}
     </div>
-    {!!transcript?.segments.length && <button type="button" className={cn(actionClass, "mt-2 disabled:opacity-50")} disabled={summarizing || deleting} onClick={() => void regenerate()}>{summarizing ? "Generating summary…" : recording.summary ? "Regenerate summary" : "Generate summary"}</button>}
+    {transcript?.segments.some((segment) => !segment.muted) && <button type="button" className={cn(actionClass, "mt-2 disabled:opacity-50")} disabled={summarizing || deleting} onClick={() => void regenerate()}>{summarizing ? "Generating summary…" : recording.summary ? "Regenerate summary" : "Generate summary"}</button>}
     {summaryError && <p role="alert" className="mt-1.5 text-xs text-muted-foreground">{summaryError}</p>}
     <div className="mt-4 border-t border-border pt-3">
       <div className="mb-1.5 flex items-center justify-between gap-2 font-semibold">
@@ -199,6 +226,9 @@ export function AudioRecordings({ repositoryRoot, onOpenSettings }: { repository
   const [languages, setLanguages] = useState<string[]>();
   const [languageError, setLanguageError] = useState<string>();
   const [live, setLive] = useState<Transcript>();
+  const [muted, setMuted] = useState({ microphone: false, systemAudio: false });
+  const [levels, setLevels] = useState<AudioLevels>(silentLevels);
+  const [mutePending, setMutePending] = useState<AudioSource>();
   const [revision, setRevision] = useState(0);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const rowToFocus = useRef<string | null>(null);
@@ -207,6 +237,7 @@ export function AudioRecordings({ repositoryRoot, onOpenSettings }: { repository
   const running = state.phase === "recording";
   const busy = state.phase === "starting" || state.phase === "processing";
   const selectedLanguage = meetingLanguage(languages ?? []);
+  const bothMuted = muted.microphone && muted.systemAudio;
 
   useEffect(() => {
     if (!open || languages) return;
@@ -235,6 +266,23 @@ export function AudioRecordings({ repositoryRoot, onOpenSettings }: { repository
   }, [open, running, selectedId]);
 
   useEffect(() => {
+    if (!open || !running || selectedId) return;
+    let active = true;
+    let timer: number;
+    const refresh = async () => {
+      try {
+        const result = await invoke<AudioLevels>("audio_recording_levels");
+        if (active) setLevels(result);
+      } catch {
+        if (active) setLevels(silentLevels);
+      }
+      if (active) timer = window.setTimeout(() => void refresh(), 120);
+    };
+    void refresh();
+    return () => { active = false; window.clearTimeout(timer); };
+  }, [open, running, selectedId]);
+
+  useEffect(() => {
     const subscription = listen("audio-recordings-changed", () => setRevision((value) => value + 1));
     void subscription.catch(() => {});
     return () => { void subscription.then((unlisten) => unlisten()).catch(() => {}); };
@@ -251,12 +299,13 @@ export function AudioRecordings({ repositoryRoot, onOpenSettings }: { repository
 
   const start = async () => {
     const language = meetingLanguage(languages ?? []);
-    if (!repositoryRoot || busy || running || !language) return;
+    if (!repositoryRoot || busy || running || bothMuted || !language) return;
     setError(undefined);
     setLive(undefined);
+    setLevels(silentLevels);
     setState({ phase: "starting" });
     try {
-      const startedAt = await invoke<number>("start_audio_recording", { language });
+      const startedAt = await invoke<number>("start_audio_recording", { language, microphoneMuted: muted.microphone, systemAudioMuted: muted.systemAudio });
       setState({ phase: "recording", startedAt });
     } catch (reason) {
       setError(String(reason));
@@ -264,8 +313,27 @@ export function AudioRecordings({ repositoryRoot, onOpenSettings }: { repository
     }
   };
 
+  const toggleSource = async (source: AudioSource) => {
+    if (busy || mutePending) return;
+    const next = !muted[source];
+    setError(undefined);
+    if (running) {
+      setMutePending(source);
+      try {
+        await invoke("set_audio_recording_muted", { source, muted: next });
+      } catch (reason) {
+        setError(`Could not ${next ? "mute" : "unmute"} ${sourceNames[source].toLowerCase()}: ${String(reason)}`);
+        return;
+      } finally {
+        setMutePending(undefined);
+      }
+    }
+    setMuted((current) => ({ ...current, [source]: next }));
+    setLevels((current) => ({ ...current, [source]: 0 }));
+  };
+
   const stop = async () => {
-    if (!running) return;
+    if (!running || mutePending) return;
     setError(undefined);
     setState({ phase: "processing" });
     try {
@@ -301,7 +369,12 @@ export function AudioRecordings({ repositoryRoot, onOpenSettings }: { repository
           {languageError && <p role="alert" className="mb-2 text-xs text-muted-foreground">{languageError}</p>}
           {error && <p role="alert" className="mb-2 text-xs text-muted-foreground">{error}</p>}
           {!repositoryRoot && !running && <p className="mb-2 text-xs text-muted-foreground">Open a repository to record.</p>}
-          <button type="button" disabled={busy || (!running && (!repositoryRoot || !selectedLanguage))} className={cn("flex min-h-[34px] w-full items-center justify-center gap-2 rounded-lg border font-semibold focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring disabled:opacity-55", running ? "border-border bg-muted text-foreground" : "border-primary bg-primary text-primary-foreground")} onClick={() => void (running ? stop() : start())}>
+          <div className="mb-3 grid grid-cols-2 gap-2">
+            {(["microphone", "systemAudio"] as const).map((source) => <SourceControl key={source} source={source} muted={muted[source]} pending={mutePending === source} disabled={busy || mutePending !== undefined} recording={running} level={levels[source]} onToggle={() => void toggleSource(source)} />)}
+          </div>
+          {muted.systemAudio && !muted.microphone && <p className="mb-2 text-xs text-muted-foreground">Use headphones. The microphone can still pick up other voices in the room.</p>}
+          {!running && bothMuted && <p className="mb-2 text-xs text-muted-foreground">Enable at least one source to start recording.</p>}
+          <button type="button" disabled={busy || mutePending !== undefined || (!running && (!repositoryRoot || !selectedLanguage || bothMuted))} className={cn("flex min-h-[34px] w-full items-center justify-center gap-2 rounded-lg border font-semibold focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring disabled:opacity-55", running ? "border-border bg-muted text-foreground" : "border-primary bg-primary text-primary-foreground")} onClick={() => void (running ? stop() : start())}>
             <span className={cn("size-2 bg-current", running ? "rounded-xs" : "rounded-full")} aria-hidden="true" />
             <span aria-live="polite">{controls[state.phase]}</span>
           </button>
