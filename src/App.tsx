@@ -33,7 +33,7 @@ import { readTaskDrawing } from "./taskDrawing";
 import { applyTaskSandboxUpdate } from "./taskSandbox";
 import { useVoiceMessage } from "./components/VoiceMessage";
 import { insertComposerTranscript } from "./composerTranscript";
-import { VoiceSettings, voiceAutoSendKey } from "./components/VoiceSettings";
+import { RecordingSummaryModel, VoiceSettings, voiceAutoSendKey } from "./components/VoiceSettings";
 import { playSpeech, readCompletedResponse, stopAutomaticSpeech, stopChatSpeech, stopSpeech, useSpeechPlayback } from "./speech";
 import { WebsiteCredentialsSettings } from "./components/WebsiteCredentialsSettings";
 import { recordUsage, usageReport, type UsageItem } from "./usage";
@@ -5905,6 +5905,7 @@ function App() {
 
   const effectiveProvider = aiSettings?.repositoryProviders[repository?.rootPath ?? ""] ?? aiSettings?.activeProvider ?? "";
   const providerAvailable = !!aiSettings?.providers.some((provider) => provider.id === effectiveProvider);
+  const recordingSummaryModel = <RecordingSummaryModel key={effectiveProvider} provider={effectiveProvider} providerName={aiSettings?.providers.find(provider => provider.id === effectiveProvider)?.name} models={chatModels} />;
   const updateOnboardingProvider = (value: Partial<ProviderSettingsEntry>) => {
     setOnboardingProviderDraft((current) => ({ ...current, ...value }));
     setProviderTestResult(null);
@@ -6830,7 +6831,7 @@ function App() {
             </section>
           </div>
           <div hidden={settingsPage !== "voice"} data-settings-page="voice">
-            {settingsPage === "voice" && <VoiceSettings />}
+            {settingsPage === "voice" && <>{recordingSummaryModel}<VoiceSettings /></>}
           </div>
           <div hidden={settingsPage !== "tasks"} data-settings-page="tasks">
             {repository && <section className="mt-10">
@@ -6982,6 +6983,7 @@ function App() {
                       <p className="text-sm font-semibold text-[#E8FFF0]">Commit messages</p>
                       <ModelPicker value={commitMessageModel} models={chatModels} onChange={setCommitMessageModel} className="h-9 w-full truncate rounded-md border border-[#294536] bg-[#050807] px-3 text-[#E8FFF0] outline-none focus:border-[var(--ios-label)]" ariaLabel="Commit message model" />
                     </div>
+                    {settingsPage === "agent" && recordingSummaryModel}
                     <label className="flex items-center justify-between gap-5 py-4"><span><span className="block text-sm font-semibold text-[#E8FFF0]">Clear chat after commit</span><span className="mt-1 block text-xs text-[#7C9B88]">Off keeps the Working Copy conversation after a commit.</span></span><Switch checked={autoClearChatAfterCommit} onCheckedChange={setAutoClearChatAfterCommit} aria-label="Clear chat after commit" className="shrink-0" /></label>
                   </div>
                   <div className="mt-5">

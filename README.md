@@ -88,7 +88,7 @@ Repository memory keeps reusable project knowledge available for future conversa
 
 ### Record and transcribe locally
 
-Open **Audio recordings** in the toolbar and choose a transcription language. On Apple Silicon with macOS 26 or later, Lotse uses Apple Speech to transcribe the microphone and system audio separately as you record. The selected speech model may need a one-time download. Lotse stores the audio and timestamped transcript locally; Apple Intelligence generates the summary on this Mac and can regenerate it from the saved transcript without reprocessing audio. If Apple Intelligence is unavailable or does not support the selected language, you can still keep and copy the transcript.
+Open **Audio recordings** in the toolbar and choose a transcription language. On Apple Silicon with macOS 26 or later, Lotse uses Apple Speech to transcribe the microphone and system audio separately as you record. The selected speech model may need a one-time download. In **Settings → Voice** or **Agent preferences**, select a recording summary model for the active provider. Lotse sends the saved transcript, not the audio, to that provider to generate or regenerate the summary. Without a summary model, recordings and transcripts are still saved locally.
 
 Use **⌘K** to search the current repository's tasks, comments, chats, and memory. Search runs locally and supports partial words and small typing errors; filters narrow the results by type.
 

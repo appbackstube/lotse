@@ -1,12 +1,49 @@
 import { useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { fileStore } from "../fileStore";
+import type { ChatModel } from "../chatDefaults";
+import { ModelPicker } from "./ModelPicker";
 import { Switch } from "./ui/switch";
 import { SpeechSettings } from "./SpeechSettings";
 
 export const voiceModelKey = "chaoticreview.voice-stt-model";
 export const voiceLanguageKey = "chaoticreview.voice-stt-language";
 export const voiceAutoSendKey = "chaoticreview.voice-stt-auto-send";
+
+export function RecordingSummaryModel({ provider, providerName, models }: { provider: string; providerName?: string; models: ChatModel[] }) {
+  const storageKey = `chaoticreview.recording-summary-model.${provider}`;
+  const [model, setModel] = useState(() => fileStore.getItem(storageKey) ?? "");
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState("");
+
+  useEffect(() => {
+    const sync = (event: StorageEvent) => { if (event.key === storageKey) setModel(event.newValue ?? ""); };
+    window.addEventListener("storage", sync);
+    return () => window.removeEventListener("storage", sync);
+  }, [storageKey]);
+
+  const save = async (value: string) => {
+    const previous = fileStore.getItem(storageKey) ?? "";
+    setModel(value); setSaving(true); setError("");
+    fileStore.setItem(storageKey, value);
+    try { await fileStore.flush(); }
+    catch (reason) {
+      fileStore.setItem(storageKey, previous);
+      setModel(previous);
+      setError(`Could not save the summary model: ${String(reason)}`);
+    } finally { setSaving(false); }
+  };
+
+  return <section className="py-4">
+    <h3 className="text-sm font-semibold">Recording summaries</h3>
+    <p className="mt-1 text-xs text-[#7C9B88]">{providerName ? `Choosing a model sends the saved transcript to ${providerName} for summaries. Audio stays on this Mac. Charges may apply.` : "Configure a model provider to summarize audio recordings."}</p>
+    {providerName && <div className="mt-2 flex items-center gap-2">
+      <ModelPicker value={model} models={models} onChange={value => void save(value)} disabled={saving || !models.length} className="h-9 min-w-0 flex-1 truncate rounded-md border border-[#294536] bg-[#050807] px-3" ariaLabel="Recording summary model" />
+      {model && <button type="button" className="quiet-button" disabled={saving} onClick={() => void save("")}>Turn off</button>}
+    </div>}
+    {error && <p role="alert" className="mt-2 text-xs text-[#FB7185]">{error}</p>}
+  </section>;
+}
 
 export function VoiceSettings() {
   const [key, setKey] = useState("");

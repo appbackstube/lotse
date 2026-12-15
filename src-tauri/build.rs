@@ -40,6 +40,6 @@ fn build_local_speech() {
     println!("cargo:rustc-link-search=native={}", sdk.join("usr/lib/swift").display());
     println!("cargo:rustc-link-search=native={}", toolchain.join("lib/swift/macosx").display());
     println!("cargo:rustc-link-lib=static=lotse_audio_transcription");
-    println!("cargo:rustc-link-arg=-Wl,-weak_framework,Speech,-weak_framework,FoundationModels,-weak-lswift_Concurrency");
+    println!("cargo:rustc-link-arg=-Wl,-weak_framework,Speech,-weak-lswift_Concurrency");
     println!("cargo:rustc-link-arg=-Wl,-rpath,/usr/lib/swift");
 }

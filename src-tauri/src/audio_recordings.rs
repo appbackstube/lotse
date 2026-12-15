@@ -15,7 +15,6 @@ const INFO_FILE: &str = "recording.json";
 const TRANSCRIPT_FILE: &str = "transcript.json";
 const CHANGE_EVENT: &str = "audio-recordings-changed";
 static CAPTURE: Mutex<Option<Capture>> = Mutex::new(None);
-#[cfg(target_arch = "aarch64")]
 static SUMMARIZING: Mutex<()> = Mutex::new(());
 #[cfg(not(target_arch = "aarch64"))]
 const UNSUPPORTED: &str = "Local transcription requires Apple Silicon and macOS 26 or later.";
@@ -34,7 +33,6 @@ extern "C" {
     fn lotse_transcription_start(language: *const c_char, output: *mut usize) -> *mut c_char;
     fn lotse_transcription_sample(handle: usize, sample: *const c_void, microphone: c_int, offset: f64);
     fn lotse_transcription_read(handle: usize, finish: c_int, output: *mut *mut c_char) -> *mut c_char;
-    fn lotse_transcription_summarize(transcript: *const c_char, language: *const c_char, output: *mut *mut c_char) -> *mut c_char;
 }
 
 #[cfg(target_arch = "aarch64")]
@@ -44,6 +42,7 @@ const SAMPLE: Option<SampleCallback> = None;
 
 struct Capture {
     owner: String,
+    repository: PathBuf,
     directory: PathBuf,
     id: String,
     started_at: u64,
@@ -222,7 +221,8 @@ pub(crate) async fn list_audio_recordings(app: AppHandle, window: WebviewWindow,
 
 #[tauri::command]
 pub(crate) async fn start_audio_recording(language: String, app: AppHandle, window: WebviewWindow, state: State<'_, AppState>) -> Result<u64, String> {
-    let directory = recording_directory(&app, &repository_path(&state, &window)?)?;
+    let repository = repository_path(&state, &window)?;
+    let directory = recording_directory(&app, &repository)?;
     let owner = window.label().to_owned();
     run_blocking(move || {
         let mut capture = capture_lock()?;
@@ -242,7 +242,7 @@ pub(crate) async fn start_audio_recording(language: String, app: AppHandle, wind
             return Err(error);
         }
         let started_at = task_timestamp().unwrap_or(started_at);
-        *capture = Some(Capture { owner, directory, id, started_at, transcription, language: Some(language) });
+        *capture = Some(Capture { owner, repository, directory, id, started_at, transcription, language: Some(language) });
         Ok(started_at)
     }).await
 }
@@ -296,35 +296,34 @@ pub(crate) async fn get_audio_transcript(id: String, app: AppHandle, window: Web
     run_blocking(move || read_transcript(&stored_recording(root, &id)?)).await
 }
 
-fn generate_summary(app: &AppHandle, directory: &Path) -> Result<(), String> {
-    #[cfg(target_arch = "aarch64")]
-    {
-        use std::fmt::Write;
-        let _guard = SUMMARIZING.try_lock().map_err(|_| "A recording summary is already being generated. Try again when it finishes.")?;
-        let mut recording = read_recording(directory)?;
-        let transcript = read_transcript(directory)?;
-        if transcript.segments.is_empty() { return Err("No speech was found in the recording.".into()); }
-        let mut text = String::new();
-        for segment in transcript.segments {
-            let _ = writeln!(text, "[{}] {}", segment.source, segment.text);
-        }
-        let text = CString::new(text.replace('\0', "")).map_err(|_| "Invalid transcript.")?;
-        let language = CString::new(recording.language.as_deref().ok_or("No transcript language was saved.")?)
-            .map_err(|_| "Invalid transcript language.")?;
-        let summary = native_text(|output| unsafe { lotse_transcription_summarize(text.as_ptr(), language.as_ptr(), output) })?;
-        recording.summary = Some(summary);
-        write_recording(directory, &recording)?;
-        let _ = app.emit(CHANGE_EVENT, ());
-        Ok(())
+fn generate_summary(app: &AppHandle, repository: &Path, directory: &Path) -> Result<bool, String> {
+    use std::fmt::Write;
+    let _guard = SUMMARIZING.try_lock().map_err(|_| "A recording summary is already being generated. Try again when it finishes.")?;
+    let mut recording = read_recording(directory)?;
+    let transcript = read_transcript(directory)?;
+    if transcript.segments.is_empty() { return Err("No speech was found in the recording.".into()); }
+    let mut text = String::new();
+    for segment in transcript.segments {
+        let _ = writeln!(text, "[{}] {}", segment.source, segment.text);
     }
-    #[cfg(not(target_arch = "aarch64"))]
-    { let _ = (app, directory); Err(UNSUPPORTED.into()) }
+    let language = recording.language.as_deref().ok_or("No transcript language was saved.")?;
+    let Some(summary) = crate::agent_runtime::summarize_recording(app, repository, language, &text)? else { return Ok(false); };
+    recording.summary = Some(summary);
+    write_recording(directory, &recording)?;
+    let _ = app.emit(CHANGE_EVENT, ());
+    Ok(true)
 }
 
 #[tauri::command]
 pub(crate) async fn regenerate_audio_summary(id: String, app: AppHandle, window: WebviewWindow, state: State<'_, AppState>) -> Result<(), String> {
-    let root = recording_directory(&app, &repository_path(&state, &window)?)?;
-    run_blocking(move || generate_summary(&app, &stored_recording(root, &id)?)).await
+    let repository = repository_path(&state, &window)?;
+    let root = recording_directory(&app, &repository)?;
+    run_blocking(move || {
+        if !generate_summary(&app, &repository, &stored_recording(root, &id)?)? {
+            return Err("Choose a recording summary model in Settings → Voice or Agent preferences first.".into());
+        }
+        Ok(())
+    }).await
 }
 
 #[tauri::command]
@@ -339,7 +338,7 @@ pub(crate) async fn stop_audio_recording(app: AppHandle, window: WebviewWindow) 
         drop(active);
         let (directory, recording) = finish_capture(&capture, interrupted, transcript)?;
         let _ = app.emit(CHANGE_EVENT, ());
-        let summary = generate_summary(&app, &directory);
+        let summary = generate_summary(&app, &capture.repository, &directory);
         if !directory.is_dir() { return Ok(interrupted); }
         if recording.needs_export { return Err("The audio export failed. Open the saved recording and choose Download audio to retry.".into()); }
         summary.map_err(|error| format!("Recording and transcript saved, but no summary was generated: {error}"))?;
@@ -359,7 +358,7 @@ pub(crate) fn close_window(app: &AppHandle, owner: &str) {
         drop(active);
         let Ok((directory, _)) = finish_capture(&capture, interrupted, transcript) else { return; };
         let _ = app.emit(CHANGE_EVENT, ());
-        let _ = generate_summary(&app, &directory);
+        let _ = generate_summary(&app, &capture.repository, &directory);
     });
 }
 
@@ -409,7 +408,7 @@ mod tests {
         let directory = std::env::temp_dir().join(format!("lotse-audio-test-{id}"));
         let pending = directory.join(format!(".{id}"));
         fs::create_dir_all(&pending).unwrap();
-        let capture = Capture { owner: String::new(), directory: directory.clone(), id, started_at: 1, transcription: 0, language: None };
+        let capture = Capture { owner: String::new(), repository: directory.clone(), directory: directory.clone(), id, started_at: 1, transcription: 0, language: None };
         fs::write(pending.join(CAPTURE_FILE), b"two tracks").unwrap();
         fs::write(pending.join(AUDIO_FILE), b"incomplete export").unwrap();
         fs::write(pending.join(TRANSCRIPT_FILE), br#"{"segments":[{"startMs":900,"source":"Microphone","text":"Hello"},{"startMs":1800,"source":"System audio","text":"Hi"}]}"#).unwrap();
