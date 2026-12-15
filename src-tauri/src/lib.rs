@@ -7532,6 +7532,7 @@ pub fn run() {
             task_control::task_control_active,
             task_control::task_control_ack,
             scheduler::scheduler_list,
+            scheduler::scheduler_weekly_preview,
             scheduler::scheduler_update,
             scheduler::scheduler_delete,
             scheduler::scheduler_run_now,

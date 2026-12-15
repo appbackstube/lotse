@@ -647,6 +647,7 @@ dependencies = [
  "base64 0.22.1",
  "block2",
  "cc",
+ "jiff",
  "libc",
  "notify",
  "objc2",

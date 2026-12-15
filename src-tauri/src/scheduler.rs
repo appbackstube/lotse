@@ -13,6 +13,9 @@ use std::{
 };
 use tauri::{AppHandle, Emitter, Manager, WebviewWindow};
 
+mod weekly;
+use weekly::WeeklySchedule;
+
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct ScheduledRun {
@@ -35,6 +38,8 @@ pub struct PromptSchedule {
     pub prompt: String,
     pub run_at: u64,
     pub interval_minutes: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub weekly: Option<WeeklySchedule>,
     pub enabled: bool,
     pub next_run_at: Option<u64>,
     pub run_now_requested: bool,
@@ -48,8 +53,9 @@ struct CreateInput {
     task_id: String,
     title: String,
     prompt: String,
-    run_at: u64,
+    run_at: Option<u64>,
     interval_minutes: Option<u64>,
+    weekly: Option<WeeklySchedule>,
 }
 
 #[derive(Deserialize)]
@@ -60,15 +66,17 @@ struct UpdateInput {
     prompt: Option<String>,
     run_at: Option<u64>,
     // null switches a recurring schedule back to one-time.
-    #[serde(default, deserialize_with = "optional_interval")]
+    #[serde(default, deserialize_with = "optional_update")]
     interval_minutes: Option<Option<u64>>,
+    #[serde(default, deserialize_with = "optional_update")]
+    weekly: Option<Option<WeeklySchedule>>,
     enabled: Option<bool>,
 }
 
-fn optional_interval<'de, D: serde::Deserializer<'de>>(
+fn optional_update<'de, D: serde::Deserializer<'de>, T: Deserialize<'de>>(
     d: D,
-) -> Result<Option<Option<u64>>, D::Error> {
-    Option::<u64>::deserialize(d).map(Some)
+) -> Result<Option<Option<T>>, D::Error> {
+    Option::<T>::deserialize(d).map(Some)
 }
 
 pub fn now() -> u64 {
@@ -100,6 +108,10 @@ fn validate_time(run_at: u64, interval: Option<u64>, timestamp: u64) -> Result<(
 }
 
 impl PromptSchedule {
+    fn recurring(&self) -> bool {
+        self.interval_minutes.is_some() || self.weekly.is_some()
+    }
+
     fn running(&self) -> bool {
         self.latest_run
             .as_ref()
@@ -139,6 +151,7 @@ impl PromptSchedule {
         if !matches!(status, "completed" | "failed" | "cancelled" | "interrupted") {
             return Err("Invalid scheduled run status".into());
         }
+        let recurring = self.recurring();
         let Some(run) = self
             .latest_run
             .as_mut()
@@ -149,9 +162,11 @@ impl PromptSchedule {
         run.status = status.into();
         run.finished_at = Some(timestamp);
         run.error = error;
-        if status == "completed" || (status == "interrupted" && self.interval_minutes.is_some()) {
+        if status == "completed" || (status == "interrupted" && recurring) {
             let advance_from = if status == "interrupted" { run.started_at } else { timestamp };
-            self.next_run_at = self.interval_minutes.and_then(|minutes| {
+            self.next_run_at = if let Some(weekly) = &self.weekly {
+                weekly.next_run(advance_from.max(run.started_at)).ok()
+            } else { self.interval_minutes.and_then(|minutes| {
                 let interval = minutes.checked_mul(60_000)?;
                 let steps = if status == "interrupted" && advance_from < run.scheduled_at {
                     0
@@ -161,7 +176,7 @@ impl PromptSchedule {
                 run.scheduled_at
                     .checked_add(steps.checked_mul(interval)?)
                     .filter(|at| *at <= 8_640_000_000_000_000)
-            });
+            }) };
             if self.next_run_at.is_none() {
                 self.enabled = false;
             }
@@ -173,7 +188,7 @@ impl PromptSchedule {
     }
 
     fn interrupt(&mut self, occurrence_id: &str, reason: &str, timestamp: u64) -> Result<(), String> {
-        let detail = if self.interval_minutes.is_some() {
+        let detail = if self.recurring() {
             " This occurrence will not be replayed automatically."
         } else {
             " Inspect the task before retrying."
@@ -214,6 +229,7 @@ impl Scheduler {
                     || schedule
                         .interval_minutes
                         .is_some_and(|v| v == 0 || v > 525_600_000)
+                    || schedule.weekly.as_ref().is_some_and(|weekly| schedule.interval_minutes.is_some() || weekly.next_run(schedule.run_at).is_err())
                     || schedule.latest_run.as_ref().is_some_and(|run| {
                         !matches!(
                             run.status.as_str(),
@@ -369,17 +385,28 @@ fn apply(
                 serde_json::from_value(arguments).map_err(|e| format!("Invalid schedule: {e}"))?;
             eligible(tasks, &input.task_id)?;
             validate_text(&input.title, &input.prompt)?;
-            validate_time(input.run_at, input.interval_minutes, now())?;
+            let timestamp = now();
+            let run_at = if let Some(weekly) = &input.weekly {
+                if input.run_at.is_some() || input.interval_minutes.is_some() {
+                    return Err("Weekly schedules do not use runAt or intervalMinutes.".into());
+                }
+                weekly.next_run(timestamp)?
+            } else {
+                let run_at = input.run_at.ok_or("A one-time or interval schedule requires runAt.")?;
+                validate_time(run_at, input.interval_minutes, timestamp)?;
+                run_at
+            };
             let schedule = PromptSchedule {
                 id: super::mcp_bearer_token(),
                 repository_root: root.to_owned(),
                 task_id: input.task_id,
                 title: input.title.trim().into(),
                 prompt: input.prompt.trim().into(),
-                run_at: input.run_at,
+                run_at,
                 interval_minutes: input.interval_minutes,
+                weekly: input.weekly,
                 enabled: true,
-                next_run_at: Some(input.run_at),
+                next_run_at: Some(run_at),
                 run_now_requested: false,
                 pause_reason: None,
                 latest_run: None,
@@ -394,6 +421,7 @@ fn apply(
             if schedule.running()
                 && (input.run_at.is_some()
                     || input.interval_minutes.is_some()
+                    || input.weekly.is_some()
                     || input.prompt.is_some())
             {
                 return Err(
@@ -407,8 +435,28 @@ fn apply(
             if let Some(prompt) = input.prompt {
                 schedule.prompt = prompt.trim().into();
             }
+            let was_weekly = schedule.weekly.is_some();
             if let Some(interval) = input.interval_minutes {
                 schedule.interval_minutes = interval;
+            }
+            if let Some(weekly) = input.weekly {
+                if weekly.is_some() && input.interval_minutes.is_none() {
+                    schedule.interval_minutes = None;
+                }
+                if let Some(rule) = &weekly {
+                    if schedule.weekly.as_ref() != Some(rule) {
+                        let next_run_at = rule.next_run(now())?;
+                        schedule.run_at = next_run_at;
+                        schedule.next_run_at = Some(next_run_at);
+                    }
+                }
+                schedule.weekly = weekly;
+            }
+            if schedule.weekly.is_some() && (input.run_at.is_some() || schedule.interval_minutes.is_some()) {
+                return Err("Weekly schedules do not use runAt or intervalMinutes.".into());
+            }
+            if was_weekly && schedule.weekly.is_none() && input.run_at.is_none() {
+                return Err("Choose a future runAt when switching away from a weekly schedule.".into());
             }
             if let Some(run_at) = input.run_at {
                 validate_time(run_at, schedule.interval_minutes, now())?;
@@ -477,6 +525,11 @@ pub fn scheduler_list(
             .cloned()
             .collect())
     })
+}
+
+#[tauri::command]
+pub fn scheduler_weekly_preview(weekly: WeeklySchedule) -> Result<Vec<u64>, String> {
+    weekly.next_runs(now(), 3)
 }
 
 #[tauri::command]
@@ -574,11 +627,13 @@ pub fn interrupt_window(app: &AppHandle, label: &str) {
 
 pub fn tools() -> Vec<Value> {
     let id = json!({"type":"string", "description":"Schedule ID from list_prompt_schedules"});
+    let weekly = json!({"type":"object","properties":{"days":{"type":"array","minItems":1,"maxItems":7,"items":{"type":"integer","minimum":1,"maximum":7},"description":"ISO weekdays, Monday = 1"},"times":{"type":"array","minItems":1,"maxItems":1440,"items":{"type":"string","pattern":"^([01][0-9]|2[0-3]):[0-5][0-9]$"}},"timeZone":{"type":"string","description":"IANA time zone, e.g. Europe/Vienna"}},"required":["days","times","timeZone"],"additionalProperties":false});
+    let weekly_update = json!({"anyOf":[weekly,{"type":"null"}]});
     let mut tools = vec![];
     for (name, description, properties, required) in [
-        ("create_prompt_schedule", "Schedule a task prompt while its repository is open. Missed runs catch up once. Done tasks and failed runs pause. Recurrence uses fixed intervals, not local days.", json!({"taskId":{"type":"string"},"title":{"type":"string"},"prompt":{"type":"string"},"runAt":{"type":"integer","description":"Future Unix milliseconds"},"intervalMinutes":{"type":"integer","minimum":1}}), vec!["taskId","title","prompt","runAt"]),
+        ("create_prompt_schedule", "Schedule a task prompt while its repository is open. Set weekly for local weekdays and times, or runAt with an optional fixed interval. Missed runs catch up once. Done tasks and failed runs pause.", json!({"taskId":{"type":"string"},"title":{"type":"string"},"prompt":{"type":"string"},"runAt":{"type":"integer","description":"Future Unix milliseconds; omit for weekly schedules"},"intervalMinutes":{"type":"integer","minimum":1},"weekly":weekly}), vec!["taskId","title","prompt"]),
         ("list_prompt_schedules", "List task prompt schedules for the current repository.", json!({}), vec![]),
-        ("update_prompt_schedule", "Edit or pause/resume a task prompt schedule. intervalMinutes null makes it one-time. Reopen Done tasks before resuming.", json!({"id":id,"title":{"type":"string"},"prompt":{"type":"string"},"runAt":{"type":"integer"},"intervalMinutes":{"type":["integer","null"],"minimum":1},"enabled":{"type":"boolean"}}), vec!["id"]),
+        ("update_prompt_schedule", "Edit or pause/resume a task prompt schedule. Set weekly for calendar recurrence, or clear weekly with null and provide a future runAt to switch to a one-time or interval schedule. Clear intervalMinutes with null for one-time. Reopen Done tasks before resuming.", json!({"id":id,"title":{"type":"string"},"prompt":{"type":"string"},"runAt":{"type":"integer"},"intervalMinutes":{"type":["integer","null"],"minimum":1},"weekly":weekly_update,"enabled":{"type":"boolean"}}), vec!["id"]),
         ("delete_prompt_schedule", "Delete a schedule without cancelling a running agent.", json!({"id":id}), vec!["id"]),
     ] {
         tools.push(json!({"name":name,"description":description,"inputSchema":{"type":"object","properties":properties,"required":required,"additionalProperties":false}}));
@@ -600,12 +655,88 @@ mod tests {
             prompt: "Check the build again".into(),
             run_at: 100_000,
             interval_minutes: Some(1),
+            weekly: None,
             enabled: true,
             next_run_at: Some(100_000),
             run_now_requested: false,
             pause_reason: None,
             latest_run: None,
         }
+    }
+
+    fn timestamp(value: &str) -> u64 {
+        value.parse::<jiff::Timestamp>().unwrap().as_millisecond().try_into().unwrap()
+    }
+
+    fn vienna_weekly() -> WeeklySchedule {
+        serde_json::from_value(json!({"days":[1,2,3,4,5],"times":["15:30","09:00","09:00"],"timeZone":"Europe/Vienna"})).unwrap()
+    }
+
+    #[test]
+    fn weekly_preview_skips_weekends_and_keeps_wall_time_across_dst() {
+        assert_eq!(vienna_weekly().next_runs(timestamp("2026-03-27T09:00:00Z"), 3).unwrap(), [
+            timestamp("2026-03-27T14:30:00Z"),
+            timestamp("2026-03-30T07:00:00Z"),
+            timestamp("2026-03-30T13:30:00Z"),
+        ]);
+    }
+
+    #[test]
+    fn weekly_preview_skips_dst_gaps_and_never_repeats_a_fold() {
+        let weekly: WeeklySchedule = serde_json::from_value(json!({"days":[7],"times":["02:30"],"timeZone":"Europe/Vienna"})).unwrap();
+        assert_eq!(weekly.next_run(timestamp("2026-03-28T00:00:00Z")).unwrap(), timestamp("2026-04-05T00:30:00Z"));
+        let runs = weekly.next_runs(timestamp("2026-10-24T00:00:00Z"), 2).unwrap();
+        assert_eq!(runs, [timestamp("2026-10-25T00:30:00Z"), timestamp("2026-11-01T01:30:00Z")]);
+        assert_eq!(weekly.next_run(runs[0]).unwrap(), runs[1]);
+    }
+
+    #[test]
+    fn weekly_catch_up_and_early_manual_runs_do_not_shift_the_calendar() {
+        let mut schedule = PromptSchedule {
+            weekly: Some(vienna_weekly()), interval_minutes: None,
+            next_run_at: Some(timestamp("2026-03-27T08:00:00Z")), ..schedule()
+        };
+        let caught_up_at = timestamp("2026-03-30T12:00:00Z");
+        let run = schedule.claim(caught_up_at, "main").unwrap();
+        schedule.finish(&run.id, "completed", None, caught_up_at).unwrap();
+        assert_eq!(schedule.next_run_at, Some(timestamp("2026-03-30T13:30:00Z")));
+        assert!(schedule.claim(caught_up_at, "main").is_none());
+
+        schedule.run_now_requested = true;
+        let manual = schedule.claim(caught_up_at, "main").unwrap();
+        schedule.finish(&manual.id, "completed", None, caught_up_at).unwrap();
+        assert_eq!(schedule.next_run_at, Some(timestamp("2026-03-30T13:30:00Z")));
+        let started_at = timestamp("2026-03-30T13:30:00Z");
+        let run = schedule.claim(started_at, "main").unwrap();
+        schedule.interrupt(&run.id, "closed", started_at + 1000).unwrap();
+        assert_eq!(schedule.next_run_at, Some(timestamp("2026-03-31T07:00:00Z")));
+        assert!(schedule.enabled);
+    }
+
+    #[test]
+    fn weekly_rules_can_be_created_edited_and_cleared() {
+        let mut entries = vec![];
+        let task = schedule().task_id;
+        let tasks = HashMap::from([(task.clone(), false)]);
+        for invalid in [
+            json!({"days":[],"times":["09:00"],"timeZone":"Europe/Vienna"}),
+            json!({"days":[1],"times":["24:00"],"timeZone":"Europe/Vienna"}),
+            json!({"days":[1],"times":["09:00"],"timeZone":"Unknown/Zone"}),
+        ] {
+            assert!(apply(&mut entries, "/repo", &tasks, "create_prompt_schedule", json!({"taskId":task,"title":"Weekly","prompt":"Check","weekly":invalid})).is_err());
+        }
+        apply(&mut entries, "/repo", &tasks, "create_prompt_schedule", json!({"taskId":task,"title":"Weekly","prompt":"Check","weekly":vienna_weekly()})).unwrap();
+        let id = entries[0].id.clone();
+        let start = entries[0].next_run_at;
+        apply(&mut entries, "/repo", &tasks, "update_prompt_schedule", json!({"id":id,"title":"New title","enabled":false})).unwrap();
+        assert_eq!(entries[0].next_run_at, start);
+        let run_at = now() + 60_000;
+        apply(&mut entries, "/repo", &tasks, "update_prompt_schedule", json!({"id":id,"weekly":null,"runAt":run_at,"intervalMinutes":60})).unwrap();
+        assert_eq!(entries[0].next_run_at, Some(run_at));
+        assert_eq!(entries[0].interval_minutes, Some(60));
+        assert!(entries[0].weekly.is_none() && !entries[0].enabled);
+        apply(&mut entries, "/repo", &tasks, "update_prompt_schedule", json!({"id":id,"weekly":vienna_weekly()})).unwrap();
+        assert!(entries[0].weekly.is_some() && entries[0].interval_minutes.is_none() && !entries[0].enabled);
     }
 
     fn temp() -> std::path::PathBuf {

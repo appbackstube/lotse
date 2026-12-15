@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { localScheduleTime, scheduleChanges, scheduleDue, scheduleBlockReason, scheduledMessage, scheduleInterval, type PromptSchedule } from "../src/promptSchedules.ts";
+import { localScheduleTime, scheduleChanges, scheduleDue, scheduleBlockReason, scheduledMessage, scheduleInterval, weeklyDraft, type PromptSchedule } from "../src/promptSchedules.ts";
 import { normalizeTask } from "../src/tasks.ts";
 
 const task = normalizeTask({ id: "12345678-1234-1234-1234-123456789abc", title: "Check", chatMode: "plan", attachments: [{ kind: "image", path: "/synthetic/draft.png", name: "draft.png" }] })!;
@@ -40,4 +40,10 @@ assert.throws(() => scheduleChanges(recurring, { ...draft, nextRun: "2026-12-16T
 assert.throws(() => scheduleChanges(recurring, { ...draft, nextRun: "2026-02-31T14:05" }, nextRunAt - 365 * 86_400_000), /valid future/);
 assert.throws(() => scheduleChanges(recurring, { ...draft, interval: "1.5" }, nextRunAt), /whole number/);
 assert.throws(() => scheduleChanges(recurring, { ...draft, title: "ä".repeat(101) }, nextRunAt), /200 bytes/);
+const weekly = weeklyDraft([5, 1, 1], "15:30, 09:00,09:00", " Europe/Vienna ");
+assert.deepEqual(weekly, { days: [1, 5], times: ["09:00", "15:30"], timeZone: "Europe/Vienna" });
+assert.deepEqual(scheduleChanges(recurring, { ...draft, weekly }, nextRunAt), { weekly, intervalMinutes: null });
+const calendarSchedule = { ...recurring, weekly, intervalMinutes: null };
+assert.deepEqual(scheduleChanges(calendarSchedule, { ...draft, weekly }, nextRunAt), {});
+assert.deepEqual(scheduleChanges(calendarSchedule, { ...draft, interval: "" }, nextRunAt - 1), { weekly: null, runAt: nextRunAt });
 console.log("Prompt scheduler tests passed");

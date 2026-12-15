@@ -1,4 +1,5 @@
-import { useState } from "react";
+import { useEffect, useMemo, useState } from "react";
+import { invoke } from "@tauri-apps/api/core";
 import { Clock3, Pause, Pencil, Play, RefreshCw, Trash2, X } from "lucide-react";
 import { Button } from "./ui/button";
 import { Popover, PopoverContent, PopoverTitle, PopoverTrigger } from "./ui/popover";
@@ -7,7 +8,7 @@ import { Input } from "./ui/input";
 import { ScrollArea } from "./ui/scroll-area";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "./ui/select";
 import { Textarea } from "./ui/textarea";
-import { localScheduleTime, scheduleChanges, scheduleDue, scheduleInterval, type PromptSchedule } from "../promptSchedules";
+import { localScheduleTime, scheduleChanges, scheduleDue, scheduleInterval, weekdays, weeklyDraft, type PromptSchedule, type WeeklySchedule } from "../promptSchedules";
 import type { PromptSchedulerController } from "../usePromptScheduler";
 import type { RepositoryTask } from "../types";
 
@@ -50,7 +51,7 @@ export function PromptScheduler({ scheduler, tasks, onOpenTask }: {
       <div className="min-w-0">
         <Button variant="ghost" className="github-inbox-title" disabled={!task} title={`Open task: ${task?.title ?? "Deleted task"}`} onClick={() => { if (task) openTask(task); }}><span>{schedule.title}</span></Button>
         <div className="github-inbox-meta scheduler-task-name">{task?.title ?? "Deleted task"}</div>
-        <div className="github-inbox-meta"><span>{schedule.nextRunAt === null ? "No next run" : new Date(schedule.nextRunAt).toLocaleString()}</span><span>{scheduleInterval(schedule.intervalMinutes)}</span></div>
+        <div className="github-inbox-meta"><span>{schedule.nextRunAt === null ? "No next run" : new Date(schedule.nextRunAt).toLocaleString()}</span><span>{schedule.weekly ? "Weekly" : scheduleInterval(schedule.intervalMinutes)}</span></div>
         <div className="github-inbox-row-footer">
           <span className="github-inbox-meta" role="status">{status}</span>
           <div className="github-inbox-actions">
@@ -90,11 +91,49 @@ export function PromptScheduler({ scheduler, tasks, onOpenTask }: {
   </>;
 }
 
+type RepeatMode = "once" | "interval" | "weekly";
+const repeatLabels = { once: "One-time", interval: "Fixed interval", weekly: "Weekly" };
+
+function WeeklyPreview({ weekly }: { weekly: WeeklySchedule }) {
+  const [preview, setPreview] = useState<{ rule: WeeklySchedule; runs: number[]; error: string }>();
+  const complete = weekly.days.length > 0 && weekly.times.length > 0 && !!weekly.timeZone;
+  useEffect(() => {
+    if (!complete) return;
+    let active = true;
+    const timer = window.setTimeout(() => {
+      void invoke<number[]>("scheduler_weekly_preview", { weekly }).then(
+        (runs) => { if (active) setPreview({ rule: weekly, runs, error: "" }); },
+        (error: unknown) => { if (active) setPreview({ rule: weekly, runs: [], error: String(error) }); },
+      );
+    }, 200);
+    return () => { active = false; window.clearTimeout(timer); };
+  }, [weekly, complete]);
+
+  return <div className="rounded-lg bg-muted/50 p-3 text-sm" aria-live="polite">
+    <p className="font-medium">Next three runs</p>
+    {!complete ? <p className="text-muted-foreground">Choose days, times and a time zone.</p>
+      : preview?.rule !== weekly ? <p className="text-muted-foreground">Calculating…</p>
+      : preview.error ? <p className="github-inbox-item-error">{preview.error}</p>
+      : <ol className="mt-1 grid gap-1" aria-label="Next three runs">{preview.runs.map((run) => <li key={run}>{formatWeeklyRun(run, weekly.timeZone)}</li>)}</ol>}
+  </div>;
+}
+
+function formatWeeklyRun(timestamp: number, timeZone: string) {
+  const date = new Date(timestamp);
+  try { return date.toLocaleString(undefined, { weekday: "short", month: "short", day: "numeric", hour: "numeric", minute: "2-digit", timeZone, timeZoneName: "short" }); }
+  catch { return date.toISOString(); }
+}
+
 function ScheduleEditor({ schedule, scheduler, onClose }: { schedule: PromptSchedule; scheduler: PromptSchedulerController; onClose: () => void }) {
   const [title, setTitle] = useState(schedule.title);
   const [prompt, setPrompt] = useState(schedule.prompt);
   const [nextRun, setNextRun] = useState(localScheduleTime(schedule.nextRunAt));
   const [interval, setInterval] = useState(schedule.intervalMinutes?.toString() ?? "");
+  const [repeat, setRepeat] = useState<RepeatMode>(schedule.weekly ? "weekly" : schedule.intervalMinutes === null ? "once" : "interval");
+  const [days, setDays] = useState(schedule.weekly?.days ?? [1, 2, 3, 4, 5]);
+  const [times, setTimes] = useState(schedule.weekly?.times.join(", ") ?? "09:00");
+  const [timeZone, setTimeZone] = useState(() => schedule.weekly?.timeZone ?? (Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC"));
+  const weekly = useMemo(() => weeklyDraft(days, times, timeZone), [days, times, timeZone]);
   const [error, setError] = useState("");
   const current = scheduler.schedules.find((entry) => entry.id === schedule.id);
   const running = current?.latestRun?.status === "running";
@@ -104,8 +143,8 @@ function ScheduleEditor({ schedule, scheduler, onClose }: { schedule: PromptSche
     setError("");
     if (!current || !scheduler.ready || scheduler.actionBusy) return;
     try {
-      const changes = scheduleChanges(schedule, { title, prompt, nextRun, interval }, Date.now());
-      if (running && (changes.prompt !== undefined || changes.runAt !== undefined || changes.intervalMinutes !== undefined)) {
+      const changes = scheduleChanges(schedule, { title, prompt, nextRun, interval: repeat === "interval" ? interval : "", weekly: repeat === "weekly" ? weekly : undefined }, Date.now());
+      if (running && (changes.prompt !== undefined || changes.runAt !== undefined || changes.intervalMinutes !== undefined || changes.weekly !== undefined)) {
         setError("Wait for the current run to finish before changing the prompt or timing.");
       } else if (!Object.keys(changes).length || await scheduler.update(schedule, changes)) {
         onClose();
@@ -122,12 +161,29 @@ function ScheduleEditor({ schedule, scheduler, onClose }: { schedule: PromptSche
   }}>
     <DialogContent className="max-h-[85vh] overflow-y-auto sm:max-w-lg" showCloseButton={false}>
       <DialogTitle>Edit scheduled prompt</DialogTitle>
-      <DialogDescription>Times use your local time zone. Leave the repeat interval blank for a one-time schedule. Saving keeps the schedule’s current pause state.</DialogDescription>
+      <DialogDescription>Saving keeps the schedule’s current pause state.</DialogDescription>
       <form className="grid gap-3" onSubmit={(event) => { event.preventDefault(); void save(); }}>
         <label className="grid gap-1.5">Title<Input required value={title} onChange={(event) => setTitle(event.target.value)} disabled={scheduler.actionBusy} /></label>
         <label className="grid gap-1.5">Prompt<Textarea required rows={4} className="max-h-48 field-sizing-fixed" value={prompt} onChange={(event) => setPrompt(event.target.value)} disabled={scheduler.actionBusy || running} /></label>
-        <label className="grid gap-1.5">Next run<Input type="datetime-local" value={nextRun} onChange={(event) => setNextRun(event.target.value)} disabled={scheduler.actionBusy || running} /></label>
-        <label className="grid gap-1.5">Repeat every (minutes)<Input type="number" min={1} max={525600000} step={1} placeholder="One-time" value={interval} onChange={(event) => setInterval(event.target.value)} disabled={scheduler.actionBusy || running} /></label>
+        <div className="grid gap-1.5"><span>Repeat</span><Select<RepeatMode> value={repeat} onValueChange={(value) => { if (value) setRepeat(value); }} disabled={scheduler.actionBusy || running}>
+          <SelectTrigger aria-label="Repeat" className="w-full"><SelectValue>{repeatLabels[repeat]}</SelectValue></SelectTrigger>
+          <SelectContent>{(Object.keys(repeatLabels) as RepeatMode[]).map((mode) => <SelectItem key={mode} value={mode}>{repeatLabels[mode]}</SelectItem>)}</SelectContent>
+        </Select></div>
+        {repeat !== "weekly" && <label className="grid gap-1.5">Next run (local time)<Input type="datetime-local" value={nextRun} onChange={(event) => setNextRun(event.target.value)} disabled={scheduler.actionBusy || running} /></label>}
+        {repeat === "interval" && <label className="grid gap-1.5">Repeat every (minutes)<Input type="number" required min={1} max={525600000} step={1} value={interval} onChange={(event) => setInterval(event.target.value)} disabled={scheduler.actionBusy || running} /></label>}
+        {repeat === "weekly" && <>
+          <fieldset disabled={scheduler.actionBusy || running} className="grid gap-1.5">
+            <legend>Days</legend>
+            <div className="flex flex-wrap gap-1">{weekdays.map((day, index) => {
+              const number = index + 1;
+              const pressed = days.includes(number);
+              return <Button key={day} type="button" size="sm" variant={pressed ? "default" : "outline"} aria-pressed={pressed} onClick={() => setDays(pressed ? days.filter((value) => value !== number) : [...days, number])}>{day}</Button>;
+            })}</div>
+          </fieldset>
+          <label className="grid gap-1.5">Times (24-hour, separated by commas)<Input required placeholder="09:00, 15:30" value={times} onChange={(event) => setTimes(event.target.value)} disabled={scheduler.actionBusy || running} /></label>
+          <label className="grid gap-1.5">Time zone<Input required placeholder="Europe/Vienna" value={timeZone} onChange={(event) => setTimeZone(event.target.value)} disabled={scheduler.actionBusy || running} /></label>
+          <WeeklyPreview weekly={weekly} />
+        </>}
         {running && <p className="text-muted-foreground">The prompt and timing can be changed when the current run finishes.</p>}
         {(!current || error || scheduler.actionError) && <p className="github-inbox-item-error" role="alert">{!current ? "This schedule is no longer available." : error || scheduler.actionError}</p>}
         <div className="flex justify-end gap-2">

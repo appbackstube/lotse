@@ -55,7 +55,7 @@ You need a Mac, a local Git repository, and an API key for OpenRouter or another
 
 Organize work in List, Kanban, or Gantt. Keep descriptions, attachments, dates, and conversations with each task. Save agent roles for recurring responsibilities and playbooks for reusable prompts. Ask a task agent or the Workspace chat to split work, start other task agents, and collect their results.
 
-Scheduled prompts run once or at an interval while the repository is open.
+Scheduled prompts run once, at a fixed interval, or on selected weekdays at local times in a chosen time zone while the repository is open.
 
 Enable the optional Feed in **Settings → General** to read status updates posted by task agents with `post_feed_entry`. Entries are stored locally per repository; you can open the originating task or delete an entry. Disabling the Feed keeps existing entries.
 

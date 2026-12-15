@@ -6,13 +6,16 @@ export type ScheduledRun = {
   id: string; scheduledAt: number; startedAt: number; finishedAt: number | null;
   status: "running" | "completed" | "failed" | "cancelled" | "interrupted"; error: string | null;
 };
+export type WeeklySchedule = { days: number[]; times: string[]; timeZone: string };
+export const weekdays = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
 export type PromptSchedule = {
   id: string; repositoryRoot: string; taskId: string; title: string; prompt: string;
   runAt: number; intervalMinutes: number | null; enabled: boolean; nextRunAt: number | null;
   runNowRequested: boolean; pauseReason: string | null; latestRun: ScheduledRun | null;
+  weekly?: WeeklySchedule | null;
 };
 
-export type PromptScheduleChanges = Partial<Pick<PromptSchedule, "title" | "prompt" | "runAt" | "intervalMinutes">>;
+export type PromptScheduleChanges = Partial<Pick<PromptSchedule, "title" | "prompt" | "runAt" | "intervalMinutes" | "weekly">>;
 
 export function localScheduleTime(timestamp: number | null): string {
   if (timestamp === null) return "";
@@ -21,21 +24,32 @@ export function localScheduleTime(timestamp: number | null): string {
   return `${String(date.getFullYear()).padStart(4, "0")}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}`;
 }
 
-export function scheduleChanges(schedule: PromptSchedule, draft: { title: string; prompt: string; nextRun: string; interval: string }, now: number): PromptScheduleChanges {
+export function weeklyDraft(days: number[], times: string, timeZone: string): WeeklySchedule {
+  return { days: [...new Set(days)].sort((left, right) => left - right), times: [...new Set(times.split(",").map((time) => time.trim()).filter(Boolean))].sort(), timeZone: timeZone.trim() };
+}
+
+export function scheduleChanges(schedule: PromptSchedule, draft: { title: string; prompt: string; nextRun: string; interval: string; weekly?: WeeklySchedule }, now: number): PromptScheduleChanges {
   const title = draft.title.trim(), prompt = draft.prompt.trim();
   const encoder = new TextEncoder();
   if (!title || !prompt || encoder.encode(title).length > 200 || encoder.encode(prompt).length > 20_000) {
     throw new Error("Provide a title (up to 200 bytes) and prompt (up to 20,000 bytes).");
   }
-  const intervalMinutes = draft.interval === "" ? null : Number(draft.interval);
-  if (intervalMinutes !== null && (!Number.isInteger(intervalMinutes) || intervalMinutes < 1 || intervalMinutes > 525_600_000)) {
-    throw new Error("Enter a positive whole number of minutes, or leave it blank for a one-time schedule.");
-  }
   const changes: PromptScheduleChanges = {};
   if (title !== schedule.title) changes.title = title;
   if (prompt !== schedule.prompt) changes.prompt = prompt;
+  if (draft.weekly) {
+    const savedWeekly = schedule.weekly && weeklyDraft(schedule.weekly.days, schedule.weekly.times.join(","), schedule.weekly.timeZone);
+    if (JSON.stringify(draft.weekly) !== JSON.stringify(savedWeekly)) changes.weekly = draft.weekly;
+    if (schedule.intervalMinutes !== null) changes.intervalMinutes = null;
+    return changes;
+  }
+  if (schedule.weekly) changes.weekly = null;
+  const intervalMinutes = draft.interval === "" ? null : Number(draft.interval);
+  if (intervalMinutes !== null && (!Number.isInteger(intervalMinutes) || intervalMinutes < 1 || intervalMinutes > 525_600_000)) {
+    throw new Error("Enter a positive whole number of minutes for the repeat interval.");
+  }
   if (intervalMinutes !== schedule.intervalMinutes) changes.intervalMinutes = intervalMinutes;
-  if (draft.nextRun !== localScheduleTime(schedule.nextRunAt)) {
+  if (schedule.weekly || draft.nextRun !== localScheduleTime(schedule.nextRunAt)) {
     const runAt = new Date(draft.nextRun).getTime();
     if (!Number.isFinite(runAt) || runAt <= now || localScheduleTime(runAt) !== draft.nextRun) {
       throw new Error("Choose a valid future date and time for the next run.");

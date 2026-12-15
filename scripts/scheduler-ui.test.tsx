@@ -47,6 +47,7 @@ mockWindows("main");
 mockIPC(async (command, args: any) => {
   if (command === "load_frontend_storage") return storage;
   if (command === "set_frontend_storage") { storage[args.key] = args.value; return; }
+  if (command === "scheduler_weekly_preview") return [1, 2, 3].map((days) => Date.now() + days * 86_400_000);
   if (command === "scheduler_list") {
     listReads++;
     for (const s of saved.filter((s) => s.repositoryRoot === root)) {
@@ -83,6 +84,7 @@ mockIPC(async (command, args: any) => {
     const { id: _id, ...changes } = args.arguments;
     Object.assign(s, changes);
     if (changes.runAt !== undefined) s.nextRunAt = changes.runAt;
+    if (changes.weekly) s.nextRunAt = Date.now() + 86_400_000;
     if (changes.enabled !== undefined) s.pauseReason = s.enabled ? null : "Paused";
     return structuredClone(s);
   }
@@ -143,8 +145,13 @@ try {
   if (!preview) {
     await click("Edit Check tests");
     const editDialog = () => [...document.querySelectorAll<HTMLElement>('[role="dialog"][data-open]')].find((dialog) => dialog.querySelector('[data-slot="dialog-title"]')?.textContent === "Edit scheduled prompt")!;
-    const editFields = () => [...editDialog().querySelectorAll<HTMLInputElement | HTMLTextAreaElement>("input, textarea")];
+    const editFields = () => [...editDialog().querySelectorAll<HTMLInputElement | HTMLTextAreaElement>('input[data-slot="input"], textarea')];
     const editButton = (label: string) => [...editDialog().querySelectorAll("button")].find((button) => button.textContent === label)!;
+    const selectRepeat = async (label: string) => {
+      await click("Repeat");
+      const option = [...document.querySelectorAll<HTMLElement>('[role="option"]')].find((entry) => entry.textContent === label)!;
+      await act(async () => option.click()); await settle();
+    };
     const fill = async (field: HTMLInputElement | HTMLTextAreaElement, value: string) => {
       await act(async () => {
         Object.getOwnPropertyDescriptor(Object.getPrototypeOf(field), "value")!.set!.call(field, value);
@@ -158,6 +165,7 @@ try {
     await click("Edit Check tests");
     await fill(editFields()[0], "Check regression tests");
     await fill(editFields()[1], "Run the regression tests.");
+    await selectRepeat("Fixed interval");
     await fill(editFields()[3], "120");
     const nextRunAt = saved[1].nextRunAt;
     updateError = "Could not save schedule";
@@ -168,12 +176,20 @@ try {
     check(saved[1].title === "Check regression tests" && saved[1].prompt === "Run the regression tests." && saved[1].intervalMinutes === 120 && saved[1].nextRunAt === nextRunAt && saved[1].enabled, "Editing must persist only the changed fields");
     await click("Edit Check regression tests");
     await fill(editFields()[0], "Check tests");
-    await fill(editFields()[3], "");
+    await selectRepeat("Weekly");
+    await fill(editFields()[2], "09:00, 15:30");
+    await fill(editFields()[3], "Europe/Vienna");
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 250)); }); await settle();
+    check(editDialog().querySelectorAll('[aria-label="Next three runs"] li').length === 3, "Weekly editor must show three upcoming runs");
     await act(async () => editButton("Save changes").click()); await settle();
-    check(saved[1].intervalMinutes === null, "Clearing the repeat interval must make the schedule one-time");
+    check(saved[1].weekly?.times.join(",") === "09:00,15:30" && saved[1].weekly.days.join(",") === "1,2,3,4,5" && saved[1].weekly.timeZone === "Europe/Vienna" && saved[1].intervalMinutes === null, "Weekly settings must replace the fixed interval");
+    await click("Edit Check tests");
+    await selectRepeat("One-time");
+    await act(async () => editButton("Save changes").click()); await settle();
+    check(saved[1].intervalMinutes === null && saved[1].weekly === null, "Switching to one-time must clear the weekly rule");
   }
   if (editOnly) {
-    document.getElementById("result")!.textContent = "PASS: schedule edit, cancel, save error, retry and one-time recurrence.";
+    document.getElementById("result")!.textContent = "PASS: schedule editor, interval, weekly preview and save, and switching to one-time.";
   } else {
   if (!preview) {
     await click("Pause Check build");
