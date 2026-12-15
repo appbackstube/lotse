@@ -6734,7 +6734,10 @@ function App() {
           {feedEnabled && <button type="button" onClick={() => selectWorkspaceMode("feed")} aria-pressed={workspaceMode === "feed"} className="workspace-mode-button"><ListTodo size={14} /> Feed</button>}
         </div>}
         <div className="ios-nav-actions relative flex shrink-0 items-center justify-end gap-1">
-          {repository && taskStorageRoot === repository.rootPath && <SpotlightSearch key={repository.rootPath} repositoryRoot={repository.rootPath} repositoryName={repository.name} tasks={tasks} review={review} onOpening={() => { window.dispatchEvent(new Event("flush-task-fields")); }} onNavigate={openSearchDocument} />}
+          {repository && taskStorageRoot === repository.rootPath && <>
+            <SpotlightSearch key={repository.rootPath} repositoryRoot={repository.rootPath} repositoryName={repository.name} tasks={tasks} review={review} onOpening={() => { window.dispatchEvent(new Event("flush-task-fields")); }} onNavigate={openSearchDocument} />
+            <span aria-hidden className="ios-nav-divider" />
+          </>}
           <AudioRecordings repositoryRoot={repository?.rootPath} onOpenSettings={() => { void openSettings("meeting-notes", true); }} />
           {!settingsOpen && <>
           <span aria-hidden className="ios-nav-divider" />
