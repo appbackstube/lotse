@@ -272,7 +272,7 @@ fn finish_capture(capture: &Capture, interrupted: bool, transcript: Transcript) 
 
 fn publish_capture(capture: &Capture, interrupted: bool, pending: PathBuf, duration: Option<f64>) -> Result<(PathBuf, Recording), String> {
     let recording = Recording {
-        id: capture.id.clone(), title: "Audio recording".into(), started_at: capture.started_at,
+        id: capture.id.clone(), title: "Meeting".into(), started_at: capture.started_at,
         duration_ms: duration.map_or(0, |seconds| (seconds * 1000.0).ceil() as u64),
         summary: None, language: capture.language.clone(), has_transcript: pending.join(TRANSCRIPT_FILE).is_file(),
         interrupted, needs_export: duration.is_none(),
@@ -307,8 +307,9 @@ fn generate_summary(app: &AppHandle, repository: &Path, directory: &Path) -> Res
         let _ = writeln!(text, "[{}] {}", segment.source, segment.text);
     }
     let language = recording.language.as_deref().ok_or("No transcript language was saved.")?;
-    let Some(summary) = crate::agent_runtime::summarize_recording(app, repository, language, &text)? else { return Ok(false); };
-    recording.summary = Some(summary);
+    let Some(notes) = crate::agent_runtime::summarize_recording(app, repository, language, &text)? else { return Ok(false); };
+    recording.title = notes.title;
+    recording.summary = Some(notes.summary);
     write_recording(directory, &recording)?;
     let _ = app.emit(CHANGE_EVENT, ());
     Ok(true)
@@ -320,7 +321,7 @@ pub(crate) async fn regenerate_audio_summary(id: String, app: AppHandle, window:
     let root = recording_directory(&app, &repository)?;
     run_blocking(move || {
         if !generate_summary(&app, &repository, &stored_recording(root, &id)?)? {
-            return Err("Choose a recording summary model in Settings → Voice or Agent preferences first.".into());
+            return Err("Choose a summary model in Settings → Meeting Notes first.".into());
         }
         Ok(())
     }).await

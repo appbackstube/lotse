@@ -11,7 +11,7 @@ const repo = { rootPath: "/synthetic-audio", name: "Audio fixture", currentBranc
 const comparison = { mode: "workingCopy", baseRef: null, compareRef: null, baseOid: "a".repeat(40), baseCommitOid: "a".repeat(40), compareCommitOid: "a".repeat(40), snapshotId: "snapshot", files: [] };
 const task = normalizeTask({ id: "12345678-1234-1234-1234-123456789abc", title: "Audio test task", manualStatus: "inbox", location: "workspace" })!;
 const storage: Record<string, string> = { "chaoticreview.auth-onboarding-v1": "complete", "chaoticreview.task-view": JSON.stringify({ [repo.rootPath]: "kanban" }), [taskStorageKey(repo.rootPath)]: JSON.stringify([task]) };
-const recording = { id: "agent-1-2-3", title: "Audio recording", startedAt: Date.now(), durationMs: 12000, language: "de-DE", hasTranscript: true, summary: "Das Team prüft das nächste Release." };
+const recording = { id: "agent-1-2-3", title: "Planung des nächsten Releases", startedAt: Date.now(), durationMs: 12000, language: "de-DE", hasTranscript: true, summary: "Das Team prüft das nächste Release." };
 const transcript = { segments: [
   { startMs: 0, source: "Microphone", text: "Was prüfen wir als Nächstes?" },
   { startMs: 3000, source: "System audio", text: "Wir prüfen das nächste Release." },
@@ -42,7 +42,7 @@ mockIPC(async (command, args: any) => {
   if (command === "get_audio_transcript") { check(args.id === recording.id, "Requested the wrong transcript"); return transcript; }
   if (command === "regenerate_audio_summary") {
     check(args.id === recording.id, "Regeneration must target the saved transcript");
-    history = [{ ...recording, summary: regenerated }];
+    history = [{ ...recording, title: "Release-Termin und nächste Schritte", summary: regenerated }];
     return;
   }
   if (command === "start_audio_recording") {
@@ -93,10 +93,11 @@ try {
   await initializeFileStore();
   await act(async () => root.render(<App />));
   await act(async () => { await wait(600); });
-  const trigger = button("Audio recordings");
+  const trigger = button("Meeting Notes");
   check(trigger?.nextElementSibling?.classList.contains("ios-nav-divider") && trigger.nextElementSibling.nextElementSibling?.getAttribute("title") === "Pomodoro timer", "Widget and divider must be immediately before the main Pomodoro");
-  await click("Audio recordings");
-  const language = document.querySelector<HTMLSelectElement>('[data-slot="popover-content"] select');
+  await click("Meeting Notes");
+  await click("Meeting Notes settings");
+  const language = document.querySelector<HTMLSelectElement>("#meeting-language");
   check(language, "Missing transcription language selector");
   await act(async () => {
     language.value = "de-DE";
@@ -104,12 +105,14 @@ try {
   });
   await fileStore.flush();
   check(storage["chaoticreview.audio-recording-language"] === "de-DE", "The selected transcription language must be saved");
+  await click("Close settings");
+  await click("Meeting Notes");
   await click("Start recording");
   const liveText = document.querySelector('[aria-label="Transcript segments"]')?.textContent;
   check(liveText?.includes("Microphone") && liveText.includes("System audio"), "Live transcript must show both sources");
   if (!focused) {
     await hold();
-    await click("Audio recordings: recording in progress");
+    await click("Meeting Notes: recording in progress");
     await click("Tasks");
     const taskEntry = [...document.querySelectorAll<HTMLElement>("[role=button],button")].find(item => item.offsetWidth && item.textContent?.includes(task.title));
     check(taskEntry, "Missing test task");
@@ -117,7 +120,7 @@ try {
     await act(async () => { await wait(300); });
     await hold();
     await click("Close task modal");
-    await click("Audio recordings: recording in progress");
+    await click("Meeting Notes: recording in progress");
     check(starts === 1 && stops === 0, "Opening a task must not restart or stop capture");
   }
   await click("Stop recording");
@@ -138,6 +141,7 @@ try {
   const savedText = panel?.querySelector('[aria-label="Transcript segments"]')?.textContent;
   check(savedText?.includes(transcript.segments[0].text) && savedText.includes(transcript.segments[1].text), "Both sources must be present in the saved transcript");
   await click("Regenerate summary");
+  check(panel?.textContent?.includes("Release-Termin und nächste Schritte"), "Regeneration must display the new meeting title");
   check(panel?.querySelector('[aria-label="Saved summary"]')?.textContent?.includes(regenerated), "Regeneration must display the new saved summary in the summary section");
   check(panel?.querySelector('[aria-label="Transcript segments"]')?.textContent === savedText, "Regeneration must not change the saved transcript");
   if (!focused) {

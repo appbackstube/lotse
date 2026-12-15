@@ -5,7 +5,7 @@ import { ask } from "@tauri-apps/plugin-dialog";
 import { ChevronLeft, ChevronRight, Download, Mic, Music2 } from "lucide-react";
 import ReactMarkdown from "react-markdown";
 import { cn } from "@/lib/utils";
-import { fileStore } from "../fileStore";
+import { meetingLanguage, meetingLanguageName } from "./MeetingNotesSettings";
 import { Popover, PopoverContent, PopoverDescription, PopoverTitle, PopoverTrigger } from "./ui/popover";
 
 type AudioRecording = {
@@ -24,9 +24,6 @@ type Transcript = {
   segments: { startMs: number; source: string; text: string; provisional?: boolean }[];
   warning?: string | null;
 };
-
-const languageKey = "chaoticreview.audio-recording-language";
-const languageNames = new Intl.DisplayNames(undefined, { type: "language" });
 
 type AudioRecordingState =
   | { phase: "idle" | "starting" | "processing" }
@@ -49,6 +46,11 @@ function elapsedTime(milliseconds: number) {
 function recordingDate(recording: AudioRecording) {
   const date = new Date(recording.startedAt).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
   return recording.needsExport ? date : `${date} · ${elapsedTime(recording.durationMs)}`;
+}
+
+function meetingTitle(recording: AudioRecording) {
+  if (recording.title && recording.title !== "Audio recording" && recording.title !== "Meeting") return recording.title;
+  return `Meeting · ${new Date(recording.startedAt).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" })}`;
 }
 
 function RecordingTimer({ startedAt }: { startedAt: number }) {
@@ -156,7 +158,7 @@ function RecordingDetails({ recording, onBack, onDownload, onDelete, onRegenerat
 
   return <>
     <button ref={back} type="button" className={cn(actionClass, "-ml-2.5 mb-2.5 w-fit border-transparent text-sm")} onClick={onBack}><ChevronLeft size={14} aria-hidden="true" />All recordings</button>
-    <PopoverTitle className="font-semibold">{recording.title}</PopoverTitle>
+    <PopoverTitle className="font-semibold">{meetingTitle(recording)}</PopoverTitle>
     <p className="mt-1 mb-3.5 text-xs text-muted-foreground">{recordingDate(recording)}</p>
     {recording.interrupted && <p className="mb-2 text-xs text-muted-foreground">This recording ended early.</p>}
     {recording.needsExport && <p className="mb-2 text-xs text-muted-foreground">The audio export failed. Choose Download audio to retry the export.</p>}
@@ -171,7 +173,7 @@ function RecordingDetails({ recording, onBack, onDownload, onDelete, onRegenerat
     {summaryError && <p role="alert" className="mt-1.5 text-xs text-muted-foreground">{summaryError}</p>}
     <div className="mt-4 border-t border-border pt-3">
       <div className="mb-1.5 flex items-center justify-between gap-2 font-semibold">
-        <span>Transcript{recording.language ? ` · ${languageNames.of(recording.language)}` : ""}</span>
+        <span>Transcript{recording.language ? ` · ${meetingLanguageName(recording.language)}` : ""}</span>
         {!!transcript?.segments.length && <button type="button" className={cn(actionClass, "font-normal")} aria-label="Copy transcript" onClick={() => void copyTranscript()}>Copy</button>}
       </div>
       {transcriptError ? <p role="alert" className="text-xs text-muted-foreground">{transcriptError}</p> : <TranscriptView transcript={transcript} empty={!recording.hasTranscript ? "No transcript was saved for this recording." : transcript ? "No speech was found." : "Loading transcript…"} />}
@@ -188,7 +190,7 @@ function RecordingDetails({ recording, onBack, onDownload, onDelete, onRegenerat
   </>;
 }
 
-export function AudioRecordings({ repositoryRoot }: { repositoryRoot?: string }) {
+export function AudioRecordings({ repositoryRoot, onOpenSettings }: { repositoryRoot?: string; onOpenSettings: () => void }) {
   const [state, setState] = useState<AudioRecordingState>({ phase: "idle" });
   const [history, setHistory] = useState<{ root: string; recordings: AudioRecording[] } | null>(null);
   const [loadError, setLoadError] = useState<string>();
@@ -196,7 +198,6 @@ export function AudioRecordings({ repositoryRoot }: { repositoryRoot?: string })
   const [open, setOpen] = useState(false);
   const [languages, setLanguages] = useState<string[]>();
   const [languageError, setLanguageError] = useState<string>();
-  const [language, setLanguage] = useState(() => fileStore.getItem(languageKey) ?? "");
   const [live, setLive] = useState<Transcript>();
   const [revision, setRevision] = useState(0);
   const [selectedId, setSelectedId] = useState<string | null>(null);
@@ -205,10 +206,7 @@ export function AudioRecordings({ repositoryRoot }: { repositoryRoot?: string })
   const selected = recordings.find((recording) => recording.id === selectedId);
   const running = state.phase === "recording";
   const busy = state.phase === "starting" || state.phase === "processing";
-  const defaultLanguage = languages?.find((locale) => locale === navigator.language)
-    ?? languages?.find((locale) => locale.split("-")[0] === navigator.language.split("-")[0])
-    ?? languages?.find((locale) => locale === "en-US") ?? languages?.[0] ?? "";
-  const selectedLanguage = languages?.includes(language) ? language : defaultLanguage;
+  const selectedLanguage = meetingLanguage(languages ?? []);
 
   useEffect(() => {
     if (!open || languages) return;
@@ -252,12 +250,13 @@ export function AudioRecordings({ repositoryRoot }: { repositoryRoot?: string })
   }, [repositoryRoot, revision]);
 
   const start = async () => {
-    if (!repositoryRoot || busy || running || !selectedLanguage) return;
+    const language = meetingLanguage(languages ?? []);
+    if (!repositoryRoot || busy || running || !language) return;
     setError(undefined);
     setLive(undefined);
     setState({ phase: "starting" });
     try {
-      const startedAt = await invoke<number>("start_audio_recording", { language: selectedLanguage });
+      const startedAt = await invoke<number>("start_audio_recording", { language });
       setState({ phase: "recording", startedAt });
     } catch (reason) {
       setError(String(reason));
@@ -281,8 +280,8 @@ export function AudioRecordings({ repositoryRoot }: { repositoryRoot?: string })
   };
 
   return <>
-    <Popover onOpenChange={(nextOpen) => { setOpen(nextOpen); if (!nextOpen) { rowToFocus.current = null; setSelectedId(null); } }}>
-      <PopoverTrigger className="top-button github-inbox-trigger pomodoro-trigger" title="Audio recordings" aria-label={running ? "Audio recordings: recording in progress" : "Audio recordings"}>
+    <Popover open={open} onOpenChange={(nextOpen) => { setOpen(nextOpen); if (!nextOpen) { rowToFocus.current = null; setSelectedId(null); } }}>
+      <PopoverTrigger className="top-button github-inbox-trigger pomodoro-trigger" title="Meeting Notes" aria-label={running ? "Meeting Notes: recording in progress" : "Meeting Notes"}>
         <Mic size={15} aria-hidden="true" />
         {running && <RecordingTimer key={state.startedAt} startedAt={state.startedAt} />}
       </PopoverTrigger>
@@ -297,16 +296,8 @@ export function AudioRecordings({ repositoryRoot }: { repositoryRoot?: string })
           rowToFocus.current = selected.id;
           setSelectedId(null);
         }} /> : <>
-          <PopoverTitle className="text-sm font-semibold">Audio recordings</PopoverTitle>
-          <PopoverDescription className="mt-1 mb-4 text-xs">Transcribe microphone and system audio separately as you record. Audio and text stay on this Mac. Apple may download the language model before the first recording.</PopoverDescription>
-          {!!languages?.length && <label className="mb-3 block text-xs font-semibold">Transcription language
-            <select className="mt-1 h-[34px] w-full rounded-lg border border-border bg-card px-2 text-sm" value={selectedLanguage} disabled={busy || running} onChange={(event) => {
-              setLanguage(event.target.value);
-              fileStore.setItem(languageKey, event.target.value);
-            }}>
-              {languages.map((locale) => <option key={locale} value={locale}>{languageNames.of(locale)}</option>)}
-            </select>
-          </label>}
+          <div className="flex items-center justify-between gap-2"><PopoverTitle className="text-sm font-semibold">Meeting Notes</PopoverTitle><button type="button" className={actionClass} aria-label="Meeting Notes settings" onClick={() => { setOpen(false); onOpenSettings(); }}>Settings</button></div>
+          <PopoverDescription className="mt-1 mb-4 text-xs">Transcribe microphone and system audio on this Mac. If you choose a summary model, only the transcript is sent to its provider.</PopoverDescription>
           {languageError && <p role="alert" className="mb-2 text-xs text-muted-foreground">{languageError}</p>}
           {error && <p role="alert" className="mb-2 text-xs text-muted-foreground">{error}</p>}
           {!repositoryRoot && !running && <p className="mb-2 text-xs text-muted-foreground">Open a repository to record.</p>}
@@ -319,7 +310,7 @@ export function AudioRecordings({ repositoryRoot }: { repositoryRoot?: string })
             <TranscriptView transcript={live} empty="Waiting for speech…" live />
           </div>}
           <div className="mt-4 border-t border-border pt-3.5">
-            <p className="mb-1.5 text-[11px] font-semibold tracking-[.04em] text-muted-foreground uppercase">Recent recordings</p>
+            <p className="mb-1.5 text-[11px] font-semibold tracking-[.04em] text-muted-foreground uppercase">Recent meetings</p>
             {loadError ? <p role="alert" className="py-2 text-xs text-muted-foreground">{loadError}</p> : !recordings.length && <p className="py-2 text-xs text-muted-foreground">No recordings yet.</p>}
             {recordings.map((recording) => <button key={recording.id} type="button" ref={(row) => {
               if (row && rowToFocus.current === recording.id) {
@@ -328,7 +319,7 @@ export function AudioRecordings({ repositoryRoot }: { repositoryRoot?: string })
               }
             }} className="flex w-full items-center gap-2.5 border-b border-border px-1 py-2.5 text-left last:border-b-0 hover:bg-muted focus-visible:outline-2 focus-visible:outline-ring" onClick={() => setSelectedId(recording.id)}>
               <span className="grid size-[30px] shrink-0 place-items-center rounded-lg bg-muted"><Music2 size={14} aria-hidden="true" /></span>
-              <span className="min-w-0"><strong className="block truncate font-semibold">{recording.title}</strong><small className="mt-0.5 block text-xs text-muted-foreground">{recordingDate(recording)}</small></span>
+              <span className="min-w-0"><strong className="block truncate font-semibold">{meetingTitle(recording)}</strong><small className="mt-0.5 block text-xs text-muted-foreground">{recordingDate(recording)}</small></span>
               <ChevronRight className="ml-auto shrink-0 text-muted-foreground" size={14} aria-hidden="true" />
             </button>)}
           </div>
