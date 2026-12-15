@@ -86,6 +86,10 @@ Add local or remote MCP servers to give agents access to the tools and documenta
 
 Repository memory keeps reusable project knowledge available for future conversations. Saved roles and playbooks are shared across repositories in the app.
 
+### Record and transcribe locally
+
+Open **Audio recordings** in the toolbar and choose a transcription language. On Apple Silicon with macOS 26 or later, Lotse uses Apple Speech to transcribe the microphone and system audio separately as you record. The selected speech model may need a one-time download. Lotse stores the audio and timestamped transcript locally; Apple Intelligence generates the summary on this Mac and can regenerate it from the saved transcript without reprocessing audio. If Apple Intelligence is unavailable or does not support the selected language, you can still keep and copy the transcript.
+
 Use **⌘K** to search the current repository's tasks, comments, chats, and memory. Search runs locally and supports partial words and small typing errors; filters narrow the results by type.
 
 ## Before you start
@@ -99,6 +103,7 @@ Use **⌘K** to search the current repository's tasks, comments, chats, and memo
 ## Building from source
 
 Use macOS with Git, Node.js 22, Rust through [rustup](https://rustup.rs/), and the [Tauri macOS prerequisites](https://v2.tauri.app/start/prerequisites/#macos). The repository pins its Rust toolchain in [`rust-toolchain.toml`](rust-toolchain.toml).
+Apple Silicon builds require Xcode 26 or newer for the local transcription backend.
 
 Install the `wasm32-unknown-unknown` Rust target with `rustup target add wasm32-unknown-unknown`; development and production builds compile the local audio filter to WebAssembly.
 

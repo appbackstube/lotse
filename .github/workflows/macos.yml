@@ -73,6 +73,17 @@ jobs:
     steps:
       - name: Check out source
         uses: actions/checkout@v4
+      - name: Select Xcode with the macOS 26 SDK
+        if: matrix.variant == 'arm64'
+        run: |
+          for xcode in /Applications/Xcode_26*.app; do
+            if [ -d "$xcode/Contents/Developer" ]; then
+              echo "DEVELOPER_DIR=$xcode/Contents/Developer" >> "$GITHUB_ENV"
+              exit 0
+            fi
+          done
+          echo 'Xcode 26 is required to build local audio transcription.' >&2
+          exit 1
       - name: Set up Node.js
         uses: actions/setup-node@v4
         with:

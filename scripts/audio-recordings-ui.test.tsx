@@ -3,7 +3,6 @@ import { createRoot } from "react-dom/client";
 import { mockConvertFileSrc, mockWindows } from "@tauri-apps/api/mocks";
 import { mockIPC } from "./mockTauri";
 import { initializeFileStore } from "../src/fileStore";
-import { voiceModelKey } from "../src/components/VoiceSettings";
 import { normalizeTask, taskStorageKey } from "../src/tasks";
 import App from "../src/App";
 
@@ -11,8 +10,13 @@ Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 const repo = { rootPath: "/synthetic-audio", name: "Audio fixture", currentBranch: "main", hasOrigin: true };
 const comparison = { mode: "workingCopy", baseRef: null, compareRef: null, baseOid: "a".repeat(40), baseCommitOid: "a".repeat(40), compareCommitOid: "a".repeat(40), snapshotId: "snapshot", files: [] };
 const task = normalizeTask({ id: "12345678-1234-1234-1234-123456789abc", title: "Audio test task", manualStatus: "inbox", location: "workspace" })!;
-const storage: Record<string, string> = { "chaoticreview.auth-onboarding-v1": "complete", "chaoticreview.task-view": JSON.stringify({ [repo.rootPath]: "kanban" }), [voiceModelKey]: "openai/whisper-1", [taskStorageKey(repo.rootPath)]: JSON.stringify([task]) };
-const recording = { id: "agent-1-2-3", title: "Audio recording", startedAt: Date.now(), durationMs: 12000, summary: "The team agreed to review the next release." };
+const storage: Record<string, string> = { "chaoticreview.auth-onboarding-v1": "complete", "chaoticreview.task-view": JSON.stringify({ [repo.rootPath]: "kanban" }), [taskStorageKey(repo.rootPath)]: JSON.stringify([task]) };
+const recording = { id: "agent-1-2-3", title: "Audio recording", startedAt: Date.now(), durationMs: 12000, language: "de-DE", hasTranscript: true, summary: "Das Team prüft das nächste Release." };
+const transcript = { segments: [
+  { startMs: 0, source: "Microphone", text: "Was prüfen wir als Nächstes?" },
+  { startMs: 3000, source: "System audio", text: "Wir prüfen das nächste Release." },
+] };
+const regenerated = "Nächster Schritt: Das Release prüfen.";
 let history: Array<Omit<typeof recording, "summary"> & { summary: string | null }> = [];
 let complete: (failed: boolean) => void;
 let copied = "";
@@ -29,9 +33,17 @@ mockIPC(async (command, args: any) => {
   if (command === "load_frontend_storage") return storage;
   if (command === "set_frontend_storage") { storage[args.key] = args.value; return; }
   if (command === "list_audio_recordings") return history;
+  if (command === "audio_recording_languages") return ["de-DE", "en-US"];
+  if (command === "live_audio_transcript") return transcript;
+  if (command === "get_audio_transcript") { check(args.id === recording.id, "Requested the wrong transcript"); return transcript; }
+  if (command === "regenerate_audio_summary") {
+    check(args.id === recording.id, "Regeneration must target the saved transcript");
+    history = [{ ...recording, summary: regenerated }];
+    return;
+  }
   if (command === "start_audio_recording") {
     if (deny) throw permissionError;
-    check(args.model === storage[voiceModelKey], "Widget must use the Composer model");
+    check(args.language === "de-DE" && !args.model, "Recording must use the selected Apple Speech locale without a cloud model");
     starts++;
     return Date.now() - 12_000;
   }
@@ -62,6 +74,7 @@ mockIPC(async (command, args: any) => {
 function check(condition: unknown, message: string): asserts condition { if (!condition) throw new Error(message); }
 const wait = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
 const evidence = new URLSearchParams(location.search).has("evidence");
+const focused = new URLSearchParams(location.search).has("focused");
 const hold = () => evidence ? act(async () => { await wait(1400); }) : Promise.resolve();
 const button = (label: string) => [...document.querySelectorAll<HTMLButtonElement>("button")].find(item => item.offsetWidth && (item.textContent?.trim() === label || item.getAttribute("aria-label") === label));
 const click = async (label: string) => {
@@ -79,44 +92,65 @@ try {
   const trigger = button("Audio recordings");
   check(trigger?.nextElementSibling?.classList.contains("ios-nav-divider") && trigger.nextElementSibling.nextElementSibling?.getAttribute("title") === "Pomodoro timer", "Widget and divider must be immediately before the main Pomodoro");
   await click("Audio recordings");
+  const language = document.querySelector<HTMLSelectElement>('[data-slot="popover-content"] select');
+  check(language, "Missing transcription language selector");
+  await act(async () => {
+    language.value = "de-DE";
+    language.dispatchEvent(new Event("change", { bubbles: true }));
+  });
   await click("Start recording");
-  await hold();
-  await click("Audio recordings: recording in progress");
-  await click("Tasks");
-  const taskEntry = [...document.querySelectorAll<HTMLElement>("[role=button],button")].find(item => item.offsetWidth && item.textContent?.includes(task.title));
-  check(taskEntry, "Missing test task");
-  await act(async () => taskEntry.click());
-  await act(async () => { await wait(300); });
-  await hold();
-  await click("Close task modal");
-  await click("Audio recordings: recording in progress");
-  check(starts === 1 && stops === 0, "Opening a task must not restart or stop capture");
+  const liveText = document.querySelector('[aria-label="Transcript segments"]')?.textContent;
+  check(liveText?.includes("Microphone") && liveText.includes("System audio"), "Live transcript must show both sources");
+  if (!focused) {
+    await hold();
+    await click("Audio recordings: recording in progress");
+    await click("Tasks");
+    const taskEntry = [...document.querySelectorAll<HTMLElement>("[role=button],button")].find(item => item.offsetWidth && item.textContent?.includes(task.title));
+    check(taskEntry, "Missing test task");
+    await act(async () => taskEntry.click());
+    await act(async () => { await wait(300); });
+    await hold();
+    await click("Close task modal");
+    await click("Audio recordings: recording in progress");
+    check(starts === 1 && stops === 0, "Opening a task must not restart or stop capture");
+  }
   await click("Stop recording");
-  check(button("Generating summary…")?.disabled, "Processing label must be in the disabled recording button");
+  check(button("Saving recording and generating summary…")?.disabled, "Processing label must be in the disabled recording button");
   await hold();
   await act(async () => complete(false));
   const row = () => [...document.querySelectorAll<HTMLButtonElement>("button")].find(item => item.offsetWidth && item.querySelector("strong")?.textContent === recording.title);
   check(row(), "Missing saved recording");
   await act(async () => row()!.click());
-  await click("Copy summary");
-  await click("Download audio");
   const panel = document.querySelector('[data-slot="popover-content"]');
-  check(copied === recording.summary && downloaded === recording.id && panel?.textContent?.includes("Summary copied.") && !button("Copy transcript"), "Summary copy and audio download must target the selected recording");
+  if (!focused) {
+    await click("Copy summary");
+    await click("Download audio");
+    check(copied === recording.summary && downloaded === recording.id && panel?.textContent?.includes("Summary copied."), "Summary copy and audio download must target the selected recording");
+    await click("Copy transcript");
+    check(copied.includes("00:00 · Microphone") && copied.includes("00:03 · System audio"), "Copied transcript must keep both timestamps and sources");
+  }
+  const savedText = panel?.querySelector('[aria-label="Transcript segments"]')?.textContent;
+  check(savedText?.includes(transcript.segments[0].text) && savedText.includes(transcript.segments[1].text), "Both sources must be present in the saved transcript");
+  await click("Regenerate summary");
+  check(panel?.querySelector('[aria-label="Saved summary"]')?.textContent?.includes(regenerated), "Regeneration must display the new saved summary in the summary section");
+  check(panel?.querySelector('[aria-label="Transcript segments"]')?.textContent === savedText, "Regeneration must not change the saved transcript");
+  if (!focused) {
+    await hold();
+    await click("All recordings");
+    deny = true;
+    await click("Start recording");
+    check(panel?.textContent?.includes(permissionError) && button("Start recording"), "Permission denial must restore the start control and explain the error");
+    await hold();
+    deny = false;
+    await click("Start recording");
+    await click("Stop recording");
+    await act(async () => complete(true));
+    check(panel?.textContent?.includes(summaryError), "Processing failure must be visible");
+    await act(async () => row()!.click());
+    check(button("Copy summary")?.disabled && !button("Download audio")?.disabled && button("Copy transcript") && button("Generate summary"), "Audio and transcript must remain available when summarization fails");
+  }
   await hold();
-  await click("All recordings");
-  deny = true;
-  await click("Start recording");
-  check(panel?.textContent?.includes(permissionError) && button("Start recording"), "Permission denial must restore the start control and explain the error");
-  await hold();
-  deny = false;
-  await click("Start recording");
-  await click("Stop recording");
-  await act(async () => complete(true));
-  check(panel?.textContent?.includes(summaryError), "Processing failure must be visible");
-  await act(async () => row()!.click());
-  check(button("Copy summary")?.disabled && !button("Download audio")?.disabled, "Audio must remain available when summarization fails");
-  await hold();
-  result.textContent = "PASS: toolbar placement, recording across task modal, processing state, copy, download, permission and summary errors";
+  result.textContent = focused ? "PASS: German language, two live sources, saved transcript unchanged after summary regeneration" : "PASS: language selection, live sources, recording across task modal, saved transcript, regeneration, download and errors";
 } catch (error) {
   result.textContent = `FAIL: ${error}`;
 } finally {

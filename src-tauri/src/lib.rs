@@ -7406,6 +7406,14 @@ pub fn run() {
             #[cfg(target_os = "macos")]
             audio_recordings::list_audio_recordings,
             #[cfg(target_os = "macos")]
+            audio_recordings::audio_recording_languages,
+            #[cfg(target_os = "macos")]
+            audio_recordings::live_audio_transcript,
+            #[cfg(target_os = "macos")]
+            audio_recordings::get_audio_transcript,
+            #[cfg(target_os = "macos")]
+            audio_recordings::regenerate_audio_summary,
+            #[cfg(target_os = "macos")]
             audio_recordings::start_audio_recording,
             #[cfg(target_os = "macos")]
             audio_recordings::stop_audio_recording,

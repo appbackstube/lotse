@@ -3,6 +3,9 @@
 #import <CoreAudio/CATapDescription.h>
 #import <CoreAudio/CoreAudio.h>
 #include <stdio.h>
+#include <stdint.h>
+
+typedef void (*LotseAudioSample)(uintptr_t, const void *, int, double);
 
 API_AVAILABLE(macos(14.2))
 @interface LotseAudioCapture : NSObject <AVCaptureAudioDataOutputSampleBufferDelegate>
@@ -24,6 +27,8 @@ API_AVAILABLE(macos(14.2))
 @property BOOL failed;
 @property BOOL interrupted;
 @property BOOL finalizing;
+@property uintptr_t transcription;
+@property LotseAudioSample transcriptionSample;
 @end
 
 @implementation LotseAudioCapture
@@ -37,7 +42,9 @@ API_AVAILABLE(macos(14.2))
         self.sessionStart = timestamp;
         [self.writer startSessionAtSourceTime:timestamp];
     }
-    if (CMTimeCompare(timestamp, self.sessionStart) < 0 || !input.readyForMoreMediaData) return;
+    if (CMTimeCompare(timestamp, self.sessionStart) < 0) return;
+    if (self.transcriptionSample) self.transcriptionSample(self.transcription, sample, microphone, CMTimeGetSeconds(CMTimeSubtract(timestamp, self.sessionStart)));
+    if (!input.readyForMoreMediaData) return;
     if (![input appendSampleBuffer:sample]) { self.failed = YES; return; }
     if (microphone) self.hasMicrophone = YES;
     else self.hasSystemAudio = YES;
@@ -163,7 +170,7 @@ static AVAssetWriterInput *audioInput(NSInteger channels) {
     return input;
 }
 
-const char *lotse_audio_start(const char *path) {
+const char *lotse_audio_start(const char *path, uintptr_t transcription, LotseAudioSample transcriptionSample) {
     @autoreleasepool {
         if (@available(macOS 14.2, *)) {
             if (activeCapture) return "An audio recording is already running.";
@@ -179,6 +186,8 @@ const char *lotse_audio_start(const char *path) {
             if (!microphone) return "No microphone is available.";
 
             LotseAudioCapture *capture = [LotseAudioCapture new];
+            capture.transcription = transcription;
+            capture.transcriptionSample = transcriptionSample;
             capture.samples = dispatch_queue_create("lotse.audio.samples", DISPATCH_QUEUE_SERIAL);
             capture.writer = [AVAssetWriter assetWriterWithURL:fileURL(path) fileType:AVFileTypeQuickTimeMovie error:NULL];
             capture.systemInput = audioInput(2);
@@ -227,20 +236,19 @@ const char *lotse_audio_stop(int *interrupted) {
             activeCapture = nil;
             dispatch_semaphore_t stopped = dispatch_semaphore_create(0);
             stopSources(capture);
-            __block BOOL hasBoth;
+            __block BOOL hasAudio;
             dispatch_sync(capture.samples, ^{
                 capture.finalizing = YES;
-                *interrupted = capture.interrupted;
-                hasBoth = !capture.failed && capture.hasSystemAudio && capture.hasMicrophone && capture.writer.status == AVAssetWriterStatusWriting;
-                if (hasBoth) {
+                *interrupted = capture.interrupted || !capture.hasSystemAudio || !capture.hasMicrophone;
+                hasAudio = !capture.failed && (capture.hasSystemAudio || capture.hasMicrophone) && capture.writer.status == AVAssetWriterStatusWriting;
+                if (hasAudio) {
                     [capture.systemInput markAsFinished];
                     [capture.microphoneInput markAsFinished];
                 } else {
                     [capture.writer cancelWriting];
                 }
             });
-            if (!capture.failed && !capture.hasSystemAudio) return "No system audio was received. Play audio during recording and check System Audio Recording Only in System Settings.";
-            if (!hasBoth) return "The recording was interrupted or did not receive audio from both sources.";
+            if (!hasAudio) return "The recording was interrupted or did not receive audio.";
             [capture.writer finishWritingWithCompletionHandler:^{ dispatch_semaphore_signal(stopped); }];
             dispatch_semaphore_wait(stopped, DISPATCH_TIME_FOREVER);
             if (capture.writer.status == AVAssetWriterStatusCompleted) return NULL;
