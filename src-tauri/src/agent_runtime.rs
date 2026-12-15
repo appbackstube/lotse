@@ -3308,6 +3308,9 @@ fn thread_config(options: &ThreadOptions<'_>, thread_id: Option<&str>) -> Value 
     for name in ["get_pipelines", "get_pipeline", "create_pipeline", "update_pipeline", "delete_pipeline", "start_task_pipeline", "get_task_pipeline_run", "stop_task_pipeline"] {
         mcp["tools"][name] = json!({"approval_mode":"approve"});
     }
+    for name in ["list_meeting_notes", "get_meeting_note"] {
+        mcp["tools"][name] = json!({"approval_mode":"approve"});
+    }
     let mut mcp_servers = serde_json::Map::new();
     mcp_servers.insert("chaoticreview".into(), mcp);
     for server in user_mcp_servers {
@@ -3623,6 +3626,7 @@ mod tests {
         let invalid = vec![McpServerSettings { name: "chaoticreview".into(), ..servers[0].clone() }];
         assert!(validate_mcp_servers(&invalid).is_err());
         assert_eq!(mcp["tools"]["get_tasks"]["approval_mode"], "approve");
+        for tool in crate::audio_recordings::tools() { assert_eq!(mcp["tools"][tool["name"].as_str().unwrap()]["approval_mode"], "approve"); }
         for tool in crate::task_control::tools() { assert_eq!(mcp["tools"][tool["name"].as_str().unwrap()]["approval_mode"], "approve"); }
         assert_eq!(mcp["tools"]["get_github_notifications"]["approval_mode"], "approve");
         for name in ["create_prompt_schedule", "list_prompt_schedules", "update_prompt_schedule", "delete_prompt_schedule"] {

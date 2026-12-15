@@ -5174,7 +5174,7 @@ async fn mcp_handler(
         ),
         "tools/list" => mcp_response(
             id,
-            { let mut tools = vec![selected_context_tool(), comments_with_diff_tool(), get_github_notifications_tool(), list_memory_tool(), read_memory_tool(), create_memory_folder_tool(), move_memory_entry_tool(), write_memory_tool(), add_comment_tool(), reply_to_comment_tool(), resolve_comment_tool()]; tools.extend(task_control::tools()); tools.extend(task_control::visual_tools()); tools.extend(scheduler::tools()); serde_json::json!({"tools": tools}) },
+            { let mut tools = vec![selected_context_tool(), comments_with_diff_tool(), get_github_notifications_tool(), list_memory_tool(), read_memory_tool(), create_memory_folder_tool(), move_memory_entry_tool(), write_memory_tool(), add_comment_tool(), reply_to_comment_tool(), resolve_comment_tool()]; tools.extend(task_control::tools()); tools.extend(task_control::visual_tools()); tools.extend(scheduler::tools()); tools.extend(audio_recordings::tools()); serde_json::json!({"tools": tools}) },
         ),
         "tools/call" => {
             let name = message
@@ -5187,7 +5187,13 @@ async fn mcp_handler(
                     else { task_control::visual_call(&state, None, name, arguments).await };
                 return axum::Json(mcp_response(id, match result { Ok(value) if matches!(name, "get_task_browser" | "control_task_browser" | "task_browser_credentials") => value, Ok(value) => mcp_tool_result(value, false), Err(error) => mcp_tool_result(Value::String(error), true) })).into_response();
             }
-            if matches!(name, "create_prompt_schedule" | "list_prompt_schedules" | "update_prompt_schedule" | "delete_prompt_schedule") {
+            if matches!(name, "list_meeting_notes" | "get_meeting_note") {
+                let arguments = message.pointer("/params/arguments").cloned().unwrap_or_else(|| serde_json::json!({}));
+                match audio_recordings::call_tool(&state.app, &state.window_label, name, arguments).await {
+                    Ok(value) => mcp_response(id, mcp_tool_result(value, false)),
+                    Err(error) => mcp_response(id, mcp_tool_result(Value::String(error), true)),
+                }
+            } else if matches!(name, "create_prompt_schedule" | "list_prompt_schedules" | "update_prompt_schedule" | "delete_prompt_schedule") {
                 let arguments = message.pointer("/params/arguments").cloned().unwrap_or_else(|| serde_json::json!({}));
                 match scheduler::call(&state.app, &state.window_label, name, arguments) {
                     Ok(value) => mcp_response(id, mcp_tool_result(value, false)),
@@ -5311,9 +5317,17 @@ async fn task_mcp_handler(
             "protocolVersion": "2025-06-18", "capabilities": {"tools": {"listChanged": false}},
             "serverInfo": {"name": "chaoticreview-task", "version": "0.1.0"}
         })),
-        "tools/list" => mcp_response(id, { let mut tools = vec![selected_context_tool(), get_current_task_tool(), get_github_notifications_tool(), list_memory_tool(), read_memory_tool(), create_memory_folder_tool(), move_memory_entry_tool(), write_memory_tool()]; tools.extend(task_control::tools()); tools.extend(task_control::visual_tools()); tools.extend(scheduler::tools()); serde_json::json!({"tools": tools}) }),
+        "tools/list" => mcp_response(id, { let mut tools = vec![selected_context_tool(), get_current_task_tool(), get_github_notifications_tool(), list_memory_tool(), read_memory_tool(), create_memory_folder_tool(), move_memory_entry_tool(), write_memory_tool()]; tools.extend(task_control::tools()); tools.extend(task_control::visual_tools()); tools.extend(scheduler::tools()); tools.extend(audio_recordings::tools()); serde_json::json!({"tools": tools}) }),
         "tools/call" => {
             let name = message.pointer("/params/name").and_then(Value::as_str).unwrap_or_default();
+            if matches!(name, "list_meeting_notes" | "get_meeting_note") {
+                let arguments = message.pointer("/params/arguments").cloned().unwrap_or_else(|| serde_json::json!({}));
+                let result = match audio_recordings::call_tool(&state.app, &window_label, name, arguments).await {
+                    Ok(value) => mcp_tool_result(value, false),
+                    Err(error) => mcp_tool_result(Value::String(error), true),
+                };
+                return axum::Json(mcp_response(id, result)).into_response();
+            }
             if task_control::handles(name) || task_control::visual_handles(name) {
                 let state = McpServerState { window_label: window_label.clone(), ..state.clone() };
                 let arguments = message.pointer("/params/arguments").cloned().unwrap_or_else(|| serde_json::json!({}));
