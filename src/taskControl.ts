@@ -1,6 +1,6 @@
 import type { RepositoryTask, TaskCustomField } from "./types.ts";
 import { moveTask, reparentTask, taskBoardStatus, taskColors, taskSubtreeIds } from "./tasks.ts";
-import { defaultTaskStatuses, taskStatusFields, type TaskStatusSettings } from "./taskStatuses.ts";
+import { defaultTaskStatuses, deleteTaskStatus, taskStatusFields, validateTaskStatuses, type TaskStatusSettings } from "./taskStatuses.ts";
 import { normalizeTaskDate } from "./taskSchedule.ts";
 import { normalizeAgent, switchChatAgent, type ChatAgent } from "./agents.ts";
 import type { Playbook } from "./playbooks.ts";
@@ -13,6 +13,20 @@ export function argumentsFor(value: unknown, keys: string[]): Record<string, unk
 export function requiredText(value: unknown, name: string, maximum = 20_000): string {
   if (typeof value !== "string" || !value.trim() || value.length > maximum) throw new Error(`${name} must be nonempty and at most ${maximum} characters.`);
   return value.trim();
+}
+
+export function taskStatusSettingsChange(settings: TaskStatusSettings, tool: "create_task_status" | "update_task_status" | "delete_task_status", args: Record<string, unknown>) {
+  const statusId = tool === "create_task_status" ? crypto.randomUUID() : requiredText(args.statusId, "Status ID", 100);
+  if (tool !== "create_task_status" && !settings.statuses.some((status) => status.id === statusId)) throw new Error("Task status not found.");
+  if (tool === "delete_task_status") {
+    const replacementStatusId = requiredText(args.replacementStatusId, "Replacement status ID", 100);
+    return { settings: deleteTaskStatus(settings, statusId, replacementStatusId), statusId, replacementStatusId };
+  }
+  const status = { id: statusId, label: requiredText(args.label, "Status name", 80) };
+  const statuses = tool === "create_task_status" ? [...settings.statuses, status] : settings.statuses.map((entry) => entry.id === statusId ? status : entry);
+  const next = { ...settings, statuses };
+  validateTaskStatuses(next);
+  return { settings: next, statusId };
 }
 export function agentMetadata(original: ChatAgent, args: Record<string, unknown>): ChatAgent {
   const title = requiredText("title" in args ? args.title : original.title, "Title", 200);

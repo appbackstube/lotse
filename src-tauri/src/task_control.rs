@@ -55,11 +55,14 @@ pub(super) fn tools() -> Vec<Value> {
         tool("update_task_comment","Edit an existing agent comment on any task; human comments are preserved.",json!({"taskId":id,"commentId":id,"body":{"type":"string","minLength":1,"maxLength":5000}}),&["taskId","commentId","body"]),
         tool("wait_task_runs","Wait up to 60 seconds for any selected task run to finish or need human input. Use messageId from start_task_run to follow that exact queued run. Read-only; never starts work.",json!({"targets":{"type":"array","minItems":1,"maxItems":8,"items":{"type":"object","additionalProperties":false,"required":["taskId"],"properties":{"taskId":id,"messageId":id}}},"timeoutMs":{"type":"integer","minimum":0,"maximum":60000}}),&["targets"]),
         tool("delete_task","Request explicit human confirmation before deleting a task and its subtasks. Protected tasks cannot be deleted.",json!({"taskId":id}),&["taskId"]),
+        tool("create_task_status","Add a named status to the current repository. Returns its generated ID and the updated status list. Does not move tasks or change the default.",json!({"label":{"type":"string","minLength":1,"maxLength":80}}),&["label"]),
+        tool("update_task_status","Rename a status in the current repository. Its ID, task assignments and order stay the same.",json!({"statusId":status,"label":{"type":"string","minLength":1,"maxLength":80}}),&["statusId","label"]),
+        tool("delete_task_status","Remove a status only when explicitly requested. Move its tasks to the specified existing replacement status without deleting any tasks. If it was the default, the replacement becomes the default. The completed status (done) cannot be removed.",json!({"statusId":status,"replacementStatusId":status}),&["statusId","replacementStatusId"]),
         tool("handoff_task_agent","Schedule a handoff in the calling task after the current turn completes successfully. Use only when the human explicitly authorized this delegation. Requires an empty queue and a different saved role. Preserves task, worktree and visible conversation; returns a pipeline run and message ID. Failures or cancellation leave the handoff paused.",json!({"agentId":id,"prompt":{"type":"string","minLength":1,"maxLength":20000}}),&["agentId","prompt"]),
         tool("start_task_run","Start or queue a prompt in another task using its existing agent. Only dispatch work within the human's requested scope. Do not send tasks messages solely to report back; read results with get_task or wait_task_runs. Use the existing task chat/model/effort; queue behind active work. startPoint explicitly sets an editable worktree start: current workspace snapshot, local branch, remote branch, or existing local or origin branch without resetting its work (set remote: true for origin). mode defaults to the task mode; use default for implementation and plan for planning.",json!({"taskId":id,"prompt":{"type":"string","minLength":1,"maxLength":20000},"startPoint":{"type":"object","additionalProperties":false,"required":["kind"],"properties":{"kind":{"type":"string","enum":["workspace","branch","remote","existing"]},"branch":{"type":"string"},"remote":{"type":"boolean"}}},"mode":{"type":"string","enum":["default","plan"]}}),&["taskId","prompt"]),
         tool("update_task_queue","Pause/resume a task's pending prompts or remove selected queued messages. Does not stop the active turn. Read the queue with get_task first.",json!({"taskId":id,"paused":{"type":"boolean"},"removeMessageIds":{"type":"array","maxItems":100,"items":id}}),&["taskId"]),
         tool("stop_task_run","Stop the current code-agent run of a task; partial work may remain.",json!({"taskId":id}),&["taskId"]),
-        tool("get_task_start_context","Read configured task defaults, custom-field definitions and available local/remote branch names; no repository code.",json!({}),&[]),
+        tool("get_task_start_context","Read configured status IDs and labels, task defaults, custom-field definitions and available local/remote branch names; no repository code.",json!({}),&[]),
     ]
 }
 struct Pending {
@@ -292,6 +295,12 @@ mod tests {
         assert!(validate_arguments("handoff_task_agent", &json!({"agentId":"reviewer","prompt":"Review","taskId":"other"})).is_err());
         assert!(validate_arguments("start_task_run", &json!({"taskId":"b","prompt":"Build","shell":"no"})).is_err());
         assert!(validate_arguments("update_task_comment", &json!({"body":"missing target"})).is_err());
+        assert!(validate_arguments("create_task_status", &json!({"label":"QA"})).is_ok());
+        assert!(validate_arguments("create_task_status", &json!({})).is_err());
+        assert!(validate_arguments("update_task_status", &json!({"statusId":"qa","label":"Testing"})).is_ok());
+        assert!(validate_arguments("update_task_status", &json!({"statusId":"qa"})).is_err());
+        assert!(validate_arguments("delete_task_status", &json!({"statusId":"qa","replacementStatusId":"inbox"})).is_ok());
+        assert!(validate_arguments("delete_task_status", &json!({"statusId":"qa"})).is_err());
         for name in ["create_task", "add_task", "update_task"] {
             let tool = tools.iter().find(|tool| tool["name"] == name).unwrap();
             assert_eq!(tool["inputSchema"]["properties"]["agentId"], json!({"type":["string","null"],"minLength":1}));

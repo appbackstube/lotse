@@ -3308,7 +3308,7 @@ fn thread_config(options: &ThreadOptions<'_>, thread_id: Option<&str>) -> Value 
     for name in ["get_pipelines", "get_pipeline", "create_pipeline", "update_pipeline", "delete_pipeline", "start_task_pipeline", "get_task_pipeline_run", "stop_task_pipeline"] {
         mcp["tools"][name] = json!({"approval_mode":"approve"});
     }
-    for name in ["list_meeting_notes", "get_meeting_note"] {
+    for name in ["list_meeting_notes", "get_meeting_note", "create_task_status", "update_task_status", "delete_task_status"] {
         mcp["tools"][name] = json!({"approval_mode":"approve"});
     }
     let mut mcp_servers = serde_json::Map::new();

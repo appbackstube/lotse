@@ -60,7 +60,9 @@ Use `\"` for a literal double quote and `\\` for a literal backslash in a quoted
 
 Use **Settings → Tasks → Task statuses** to add or rename statuses, reorder them by dragging or using the arrow buttons, and choose the default for new tasks. Settings belong to the current repository. The same names and order appear in List, Kanban, Gantt and task status menus; changing the default does not move existing tasks.
 
-Deleting a status requires a replacement for its tasks. The completion status can be renamed or reordered, but remains available for completed tasks. Keep at least one other status. Agents discover the configured status IDs with `get_task_start_context` or `get_tasks`.
+Deleting a status requires a replacement for its tasks. The completion status can be renamed or reordered, but remains available for completed tasks. Keep at least one other status.
+
+Agents can read the current repository's status IDs with `get_task_start_context` or `get_tasks`, then use `create_task_status` to add a status, `update_task_status` to rename it without changing its ID, or `delete_task_status` with a replacement ID to remove it. Deleting a status moves its tasks without deleting them and changes the default only if the removed status was the default. Use `update_task` to change the status of an individual task.
 
 ## Task browser (macOS 11+)
 

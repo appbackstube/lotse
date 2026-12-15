@@ -159,7 +159,7 @@ import { AudioRecordings } from "./components/AudioRecordings";
 import { normalizePomodoroSettings, pomodoroSettingsKey } from "./pomodoro";
 import { usePromptScheduler } from "./usePromptScheduler";
 import { useTaskControl } from "./useTaskControl";
-import { agentMetadata, argumentsFor, getTask, getTaskByReference, metadataKeys, playbookMetadata, requiredText, searchTasks, taskMetadata, taskObservation, taskStartPoint, taskSummary } from "./taskControl";
+import { agentMetadata, argumentsFor, getTask, getTaskByReference, metadataKeys, playbookMetadata, requiredText, searchTasks, taskMetadata, taskObservation, taskStartPoint, taskStatusSettingsChange, taskSummary } from "./taskControl";
 import { loadTaskStatuses, reconcileTaskStatuses, resolveTaskStatus, saveTaskStatuses, taskStatusFields, taskStatusStorageKey, type TaskStatusSettings as StatusSettings, type TaskStatus } from "./taskStatuses";
 import { TaskStatusSettings } from "./components/TaskStatusSettings";
 import { finishSchedule, type PromptSchedule } from "./promptSchedules";
@@ -6160,6 +6160,7 @@ function App() {
     cancelConfirmation: () => { if (taskControlConfirmationRef.current) { taskControlConfirmationRef.current(); taskControlConfirmationRef.current = null; setConfirmation(null); } },
     execute: async (request, active) => {
       const toolKeys: Record<string, string[]> = {
+        create_task_status: ["label"], update_task_status: ["statusId", "label"], delete_task_status: ["statusId", "replacementStatusId"],
         ...pipelineToolKeys,
         get_usage: ["category", "period", "id"],
         get_agents: ["query"], get_agent: ["agentId"], create_agent: ["title", "prompt", "modelConfig", "approvalMode"], update_agent: ["agentId", "title", "prompt", "modelConfig", "approvalMode"], delete_agent: ["agentId"],
@@ -6296,26 +6297,39 @@ function App() {
         return saved;
       }
       if (request.name === "get_github_notifications") return githubInbox.notificationsContext;
+      const currentStatuses = () => loadTaskStatuses(request.repositoryRoot);
+      if (request.name === "create_task_status" || request.name === "update_task_status" || request.name === "delete_task_status") {
+        await ensureActive();
+        const { settings, ...change } = taskStatusSettingsChange(currentStatuses(), request.name, args);
+        changeTaskStatusSettings(settings);
+        try { await fileStore.flush(); } catch (error) { throw new Error(`Operation outcome uncertain: ${message(error)}`); }
+        return { ...change, statuses: settings.statuses, defaultStatus: settings.defaultStatus };
+      }
       if (request.name === "get_tasks") {
+        const { statuses, defaultStatus } = currentStatuses();
         if (args.query !== undefined && typeof args.query !== "string") throw new Error("Query must be text.");
-        if (args.status !== undefined && !boardStatusColumns.some((status) => status.id === args.status)) throw new Error("Invalid task status.");
-        return { repositoryRoot: request.repositoryRoot, customFields, statuses: boardStatusColumns, defaultStatus: taskStatuses.defaultStatus, tasks: searchTasks(tasksRef.current, String(args.query ?? ""), args.status).map(taskSummary) };
+        if (args.status !== undefined && !statuses.some((status) => status.id === args.status)) throw new Error("Invalid task status.");
+        return { repositoryRoot: request.repositoryRoot, customFields, statuses, defaultStatus, tasks: searchTasks(tasksRef.current, String(args.query ?? ""), args.status).map(taskSummary) };
       }
       if (request.name === "get_task_execution") { const task = getTask(tasksRef.current, args.taskId); return { id: task.id, execution: snapshot(task) }; }
       if (request.name === "get_task") { const task = getTaskByReference(tasksRef.current, args.taskId); return { ...taskSummary(task), agent: task.chatAgent ?? null, drawing: readTaskDrawing(task.drawing), comments: task.comments, assets: task.assets, chatMessages: task.chatMessages, model: task.chatModel, effort: task.chatEffort, mode: task.chatMode, worktree: task.worktree, queue: (chatQueuesRef.current[taskQueueKey(request.repositoryRoot, task.id)] ?? []).map(({ id, body, mode, model, effort, pipeline }) => ({ id, body, mode, model, effort, pipeline: pipeline ?? null })), execution: { ...snapshot(task), progress: taskRunsRef.current[task.id]?.status ?? null, liveMessages: taskRunsRef.current[task.id]?.timeline ?? [], question: taskRunsRef.current[task.id]?.input ?? null, approval: taskRunsRef.current[task.id]?.approval ?? null } }; }
-      if (request.name === "get_task_start_context") { const branches = await invoke<BranchRefs>("list_branch_refs"); return { branches: branches.refs, remoteBranches: branches.remoteRefs, customFields, statuses: boardStatusColumns, defaultStatus: taskStatuses.defaultStatus, defaultLocation: taskLocationDefault, defaultBranchStart: loadDefaultBranchStart(request.repositoryRoot), newBranchPrefix: loadBranchPrefix(repositoryRef.current!.rootPath), defaultPlanMode: false, locations: ["workspace", "worktree", "existing"], startKinds: ["workspace", "branch", "remote", "existing"] }; }
+      if (request.name === "get_task_start_context") { const branches = await invoke<BranchRefs>("list_branch_refs"); const { statuses, defaultStatus } = currentStatuses(); return { branches: branches.refs, remoteBranches: branches.remoteRefs, customFields, statuses, defaultStatus, defaultLocation: taskLocationDefault, defaultBranchStart: loadDefaultBranchStart(request.repositoryRoot), newBranchPrefix: loadBranchPrefix(repositoryRef.current!.rootPath), defaultPlanMode: false, locations: ["workspace", "worktree", "existing"], startKinds: ["workspace", "branch", "remote", "existing"] }; }
       if (request.name === "create_task" || request.name === "add_task") {
         const title = requiredText(args.title, "Title", 500);
-        const initial = newRepositoryTask(null, (args.status as TaskBoardStatus) ?? taskStatuses.defaultStatus, { title, description: "" });
-        const task = "agentId" in args ? { ...initial, chatAgent: null, chatModel: chatDefaults[initial.chatMode].model, chatEffort: chatDefaults[initial.chatMode].effort } : initial;
-        const next = await commit((current) => taskMetadata([...current, task], task, args, customFields, storedAgents(), taskStatuses)); return taskSummary(getTask(next, task.id));
+        const initial = newRepositoryTask(null, taskStatuses.defaultStatus, { title, description: "" });
+        const next = await commit((current) => {
+          const settings = currentStatuses();
+          const configured = "agentId" in args ? { ...initial, chatAgent: null, chatModel: chatDefaults[initial.chatMode].model, chatEffort: chatDefaults[initial.chatMode].effort } : initial;
+          const task = { ...configured, ...taskStatusFields(settings.defaultStatus) };
+          return taskMetadata([...current, task], task, args, customFields, storedAgents(), settings);
+        }); return taskSummary(getTask(next, initial.id));
       }
       if (request.name === "update_task") {
         const task = getTask(tasksRef.current, args.taskId);
         if (Object.keys(args).length < 2) throw new Error("Provide at least one task change.");
         const next = await commit((current) => {
           const original = getTask(current, task.id);
-          const updated = taskMetadata(current, original, args, customFields, storedAgents(), taskStatuses);
+          const updated = taskMetadata(current, original, args, customFields, storedAgents(), currentStatuses());
           if (JSON.stringify(original.chatAgent ?? null) !== JSON.stringify(getTask(updated, task.id).chatAgent ?? null)) {
             const key = taskQueueKey(request.repositoryRoot, task.id);
             if (taskRunsRef.current[task.id] || taskStartingRef.current.has(task.id) || queueBusyRef.current.has(key) || chatQueuesRef.current[key]?.length) throw new Error("Task is running or has queued prompts. Finish or stop its work and clear its queue before changing the agent role.");
