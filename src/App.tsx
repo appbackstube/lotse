@@ -6161,8 +6161,8 @@ function App() {
       const toolKeys: Record<string, string[]> = {
         ...pipelineToolKeys,
         get_usage: ["category", "period", "id"],
-        get_agents: ["query"], get_agent: ["agentId"], create_agent: ["title", "prompt", "modelConfig", "approvalMode"], update_agent: ["agentId", "title", "prompt", "modelConfig", "approvalMode"],
-        create_playbook: ["title", "description", "prompt", "variables"], update_playbook: ["playbookId", "title", "description", "prompt", "variables"],
+        get_agents: ["query"], get_agent: ["agentId"], create_agent: ["title", "prompt", "modelConfig", "approvalMode"], update_agent: ["agentId", "title", "prompt", "modelConfig", "approvalMode"], delete_agent: ["agentId"],
+        create_playbook: ["title", "description", "prompt", "variables"], update_playbook: ["playbookId", "title", "description", "prompt", "variables"], delete_playbook: ["playbookId"],
         get_playbooks: ["query"], get_playbook: ["playbookId"], run_task_playbook: ["taskId", "playbookId", "values"], get_tasks: ["query", "status"], add_task: metadataKeys, update_task_comment: ["taskId", "commentId", "body"], get_github_notifications: [], get_task: ["taskId"], get_task_execution: ["taskId"], create_task: metadataKeys, update_task: ["taskId", ...metadataKeys], add_task_comment: ["taskId", "body"], delete_task: ["taskId"], handoff_task_agent: ["agentId", "prompt"], start_task_run: ["taskId", "prompt", "startPoint", "mode"], stop_task_run: ["taskId"], update_task_queue: ["taskId", "paused", "removeMessageIds"], get_task_start_context: [] };
       if (!Object.prototype.hasOwnProperty.call(toolKeys, request.name)) throw new Error("Unknown task control tool.");
       const args = argumentsFor(request.arguments, toolKeys[request.name]);
@@ -6241,6 +6241,29 @@ function App() {
         const agent = storedAgents().find((agent) => agent.id === args.agentId);
         if (!agent) throw new Error("Agent not found. Read agents again.");
         return agent;
+      }
+      if (request.name === "delete_agent" || request.name === "delete_playbook") {
+        await ensureActive();
+        if (request.name === "delete_agent") {
+          const id = requiredText(args.agentId, "Agent ID");
+          const current = storedAgents();
+          if (!current.some((agent) => agent.id === id)) throw new Error("Agent not found. Read agents again.");
+          const next = current.filter((agent) => agent.id !== id);
+          fileStore.setItem(agentsStorageKey, JSON.stringify(next)); setAgents(next);
+          try { await fileStore.flush(); } catch (error) { throw new Error(`Operation outcome uncertain: ${message(error)}`); }
+          return { agentId: id, deleted: true };
+        }
+        const id = requiredText(args.playbookId, "Playbook ID");
+        const current = storedPlaybooks();
+        if (!current.some((playbook) => playbook.id === id)) throw new Error("Playbook not found. Read playbooks again.");
+        const next = current.filter((playbook) => playbook.id !== id);
+        fileStore.setItem(playbookStorageKey, JSON.stringify(next)); setPlaybooks(next);
+        if (selectedPlaybookId === id && playbookContent(playbookDraft) === playbookContent(current.find((playbook) => playbook.id === id)!)) {
+          const selected = next[0] ?? newPlaybook();
+          setSelectedPlaybookId(selected.id); setPlaybookDraft({ ...selected }); setPlaybookError(""); setPlaybookSaveNotice("");
+        }
+        try { await fileStore.flush(); } catch (error) { throw new Error(`Operation outcome uncertain: ${message(error)}`); }
+        return { playbookId: id, deleted: true };
       }
       if (request.name === "create_agent" || request.name === "update_agent") {
         await ensureActive();

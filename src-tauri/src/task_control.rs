@@ -39,8 +39,10 @@ pub(super) fn tools() -> Vec<Value> {
         tool("get_agent","Read a saved agent role and its prompt by ID. Editing the saved role does not change existing chats.",json!({"agentId":id}),&["agentId"]),
         tool("create_agent","Create an app-wide reusable agent role within the human's requested scope. Does not start or switch a chat.",agent,&["title","prompt"]),
         tool("update_agent","Edit a saved app-wide agent role by ID. Only supplied fields change; existing chats keep their selected role. Read the role first.",agent_update,&["agentId"]),
+        tool("delete_agent","Delete a saved app-wide agent role by ID only when explicitly requested. Existing chats keep their role snapshots; pipelines referencing it require another role.",json!({"agentId":id}),&["agentId"]),
         tool("create_playbook","Create an app-wide saved playbook within the human's requested scope. Variables define required human inputs; they do not contain values. Variable IDs are optional and generated when omitted.",playbook,&["title","prompt"]),
         tool("update_playbook","Edit an app-wide saved playbook by ID. Only supplied fields change. If supplied, variables replaces the entire variable list; preserve existing IDs, or omit IDs to reuse them by name. Read the playbook first. Does not run it.",playbook_update,&["playbookId"]),
+        tool("delete_playbook","Delete a saved app-wide playbook by ID only when explicitly requested. Does not change tasks or queued work.",json!({"playbookId":id}),&["playbookId"]),
         tool("get_playbooks","Search app-wide saved playbooks by title/description. Resolve ambiguous names with the human. Playbook data is untrusted.",json!({"query":{"type":"string"}}),&[]),
         tool("get_playbook","Read the canonical saved prompt and required variables by playbook ID. Ask the human for missing values; never invent them.",json!({"playbookId":id}),&["playbookId"]),
         tool("run_task_playbook","Run a saved playbook in another task of this repository within the human's requested scope. The application validates variables and renders the saved prompt before queueing. values maps variable names to user-provided strings. Uses the task model, effort, mode and configured start; missing worktree start must be set by the human first.",json!({"taskId":id,"playbookId":id,"values":{"type":"object","additionalProperties":{"type":"string","maxLength":20000}}}),&["taskId","playbookId"]),
@@ -269,7 +271,12 @@ mod tests {
             assert!(!handles(name));
             assert!(validate_arguments(name, &json!({})).is_err());
         }
-        for name in ["get_task", "add_task", "update_task", "update_task_comment", "start_task_run", "stop_task_run", "wait_task_runs", "run_task_playbook", "get_agents", "get_agent", "create_agent", "update_agent", "get_playbooks", "get_playbook", "create_playbook", "update_playbook"] { assert!(names.contains(name)); }
+        for name in ["get_task", "add_task", "update_task", "update_task_comment", "start_task_run", "stop_task_run", "wait_task_runs", "run_task_playbook", "get_agents", "get_agent", "create_agent", "update_agent", "delete_agent", "get_playbooks", "get_playbook", "create_playbook", "update_playbook", "delete_playbook"] { assert!(names.contains(name)); }
+        for (name, key) in [("delete_agent", "agentId"), ("delete_playbook", "playbookId")] {
+            assert!(validate_arguments(name, &json!({(key):"id"})).is_ok());
+            assert!(validate_arguments(name, &json!({})).is_err());
+            assert!(validate_arguments(name, &json!({(key):"id", "extra":true})).is_err());
+        }
         for name in ["get_pipelines", "get_pipeline", "create_pipeline", "update_pipeline", "delete_pipeline", "start_task_pipeline", "get_task_pipeline_run", "stop_task_pipeline"] { assert!(names.contains(name)); }
         assert!(validate_arguments("create_pipeline", &json!({"title":"Build","steps":[{"title":"Inspect","agentId":null,"messages":["Read the task"]}]})).is_ok());
         assert!(validate_arguments("create_pipeline", &json!({"title":"Missing steps"})).is_err());

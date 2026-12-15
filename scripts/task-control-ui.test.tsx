@@ -60,6 +60,8 @@ mockIPC(async (command, args: any) => {
   if (command === "task_control_active") return pending.has(args.operationId) && args.repositoryRoot === repo.rootPath;
   if (command === "task_control_ack") { acknowledgements.push(args); pending.delete(args.operationId); return; }
   if (command === "conversation_settings") return { enabled: false };
+  if (command === "list_audio_recordings") return [];
+  if (command === "record_performance") return;
   if (command === "task_sandbox_supported") return true;
   if (command === "save_task_sandbox") {
     check(args.repositoryRoot === repo.rootPath, "Sandbox saved to the wrong repository");
@@ -292,6 +294,18 @@ try {
   check(!taskRoles.error && taskRoles.result.length === 2, "Task cannot list saved agents");
   const taskRole = await request(first.id, "get_agent", { agentId: createdRole.result.id });
   check(!taskRole.error && taskRole.result.prompt === "Review changes" && taskRole.result.approvalMode === "yolo", "Task cannot read a saved agent");
+  const disposableRole = await request(null, "create_agent", { title: "Disposable role", prompt: "Keep the task snapshot" });
+  const disposablePlaybook = await request(first.id, "create_playbook", { title: "Disposable playbook", prompt: "Do work" });
+  const snapshotTask = await request(null, "create_task", { title: "Role snapshot", agentId: disposableRole.result.id });
+  check(!snapshotTask.error && !disposablePlaybook.error, "Could not prepare deletion fixtures");
+  const deletedRole = await request(first.id, "delete_agent", { agentId: disposableRole.result.id });
+  const deletedPlaybook = await request(null, "delete_playbook", { playbookId: disposablePlaybook.result.id });
+  check(deletedRole.result?.deleted && deletedPlaybook.result?.deleted, "Task and workspace must delete saved library items");
+  check(!(await request(null, "get_agents", {})).result.some((agent: any) => agent.id === disposableRole.result.id), "Deleted agent remains in the library");
+  check(!(await request(first.id, "get_playbooks", {})).result.some((playbook: any) => playbook.id === disposablePlaybook.result.id), "Deleted playbook remains in the library");
+  check((await request(null, "get_task", { taskId: snapshotTask.result.id })).result.agent.prompt === "Keep the task snapshot", "Deleting a role changed the task snapshot");
+  check((await request(null, "delete_agent", { agentId: disposableRole.result.id })).error && (await request(first.id, "delete_playbook", { playbookId: disposablePlaybook.result.id })).error, "Deleting missing items must fail");
+  check((await request(null, "delete_agent", { agentId: savedAgent.id, extra: true })).error, "Delete must reject unknown arguments");
   const updatedRole = await request(first.id, "update_agent", { agentId: savedAgent.id, prompt: "Prioritize goals" });
   check(!updatedRole.error && updatedRole.result.title === savedAgent.title && JSON.parse(storage["chaoticreview.agents"])[0].prompt === "Prioritize goals", "Task agent edit not persisted");
   check(storedTasks()[0].chatAgent.prompt === savedAgent.prompt, "Saved-role edit changed an existing task chat role");
