@@ -16,6 +16,7 @@ let fixtureRoot: ReturnType<typeof createRoot> | undefined;
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 const preview = new URL(location.href).searchParams.has("preview");
+const editOnly = new URL(location.href).searchParams.has("edit-only");
 const orphanPreview = preview && new URL(location.href).searchParams.has("orphan");
 if (new URL(location.href).searchParams.get("theme") === "dark") {
   const style = document.createElement("style");
@@ -39,6 +40,7 @@ let releaseList: (() => void) | undefined;
 let holdDelete = false;
 let releaseDelete: (() => void) | undefined;
 let deleteError = "";
+let updateError = "";
 let listReads = 0;
 let tasks = [task];
 mockWindows("main");
@@ -75,7 +77,15 @@ mockIPC(async (command, args: any) => {
     }
     return;
   }
-  if (command === "scheduler_update") { if (s) { s.enabled = args.arguments.enabled; s.pauseReason = s.enabled ? null : "Paused"; } return; }
+  if (command === "scheduler_update") {
+    if (!s || s.repositoryRoot !== root) throw new Error("Schedule not found in this repository");
+    if (updateError) throw new Error(updateError);
+    const { id: _id, ...changes } = args.arguments;
+    Object.assign(s, changes);
+    if (changes.runAt !== undefined) s.nextRunAt = changes.runAt;
+    if (changes.enabled !== undefined) s.pauseReason = s.enabled ? null : "Paused";
+    return structuredClone(s);
+  }
   if (command === "scheduler_run_now") {
     if (!s || s.repositoryRoot !== root) throw new Error("Schedule not found in this repository");
     s.runNowRequested = true;
@@ -130,6 +140,41 @@ try {
   check(document.querySelector(".github-inbox-popover"), "Popover did not open");
   const badge = getComputedStyle(document.querySelector(".github-inbox-count")!);
   check(badge.color !== badge.backgroundColor, "Badge lacks contrast");
+  if (!preview) {
+    await click("Edit Check tests");
+    const editDialog = () => [...document.querySelectorAll<HTMLElement>('[role="dialog"][data-open]')].find((dialog) => dialog.querySelector('[data-slot="dialog-title"]')?.textContent === "Edit scheduled prompt")!;
+    const editFields = () => [...editDialog().querySelectorAll<HTMLInputElement | HTMLTextAreaElement>("input, textarea")];
+    const editButton = (label: string) => [...editDialog().querySelectorAll("button")].find((button) => button.textContent === label)!;
+    const fill = async (field: HTMLInputElement | HTMLTextAreaElement, value: string) => {
+      await act(async () => {
+        Object.getOwnPropertyDescriptor(Object.getPrototypeOf(field), "value")!.set!.call(field, value);
+        field.dispatchEvent(new Event("input", { bubbles: true }));
+      });
+    };
+    check(editDialog().textContent?.includes("Edit scheduled prompt") && editFields()[0].value === "Check tests" && editFields()[1].value === saved[1].prompt, "The edit dialog must show existing values");
+    await fill(editFields()[0], "Unsaved");
+    await act(async () => editButton("Cancel").click()); await settle();
+    check(saved[1].title === "Check tests", "Cancel must not save changes");
+    await click("Edit Check tests");
+    await fill(editFields()[0], "Check regression tests");
+    await fill(editFields()[1], "Run the regression tests.");
+    await fill(editFields()[3], "120");
+    const nextRunAt = saved[1].nextRunAt;
+    updateError = "Could not save schedule";
+    await act(async () => editButton("Save changes").click()); await settle();
+    check(editDialog().querySelector('[role="alert"]')?.textContent === updateError && editFields()[0].value === "Check regression tests", "A save failure must keep the dialog and draft open");
+    updateError = "";
+    await act(async () => editButton("Save changes").click()); await settle();
+    check(saved[1].title === "Check regression tests" && saved[1].prompt === "Run the regression tests." && saved[1].intervalMinutes === 120 && saved[1].nextRunAt === nextRunAt && saved[1].enabled, "Editing must persist only the changed fields");
+    await click("Edit Check regression tests");
+    await fill(editFields()[0], "Check tests");
+    await fill(editFields()[3], "");
+    await act(async () => editButton("Save changes").click()); await settle();
+    check(saved[1].intervalMinutes === null, "Clearing the repeat interval must make the schedule one-time");
+  }
+  if (editOnly) {
+    document.getElementById("result")!.textContent = "PASS: schedule edit, cancel, save error, retry and one-time recurrence.";
+  } else {
   if (!preview) {
     await click("Pause Check build");
     check(!saved[0].enabled, "Pause did not persist");
@@ -227,6 +272,7 @@ try {
     check(!document.querySelector('.github-inbox-popover [role="alert"]'), "Action error remained visible after dismissal");
   }
   document.getElementById("result")!.textContent = preview ? "Synthetic scheduler preview — no live agents." : "PASS: badge, controls, idle/queue deferral, catch-up, isolated message, Run now after active poll, failure pause, Done guard, reopening, repository isolation, delayed claim guard, modal, deletion error survives polling, successful retry, task navigation, dismiss stale action error.";
+  }
 } catch (error) { document.getElementById("result")!.textContent = `FAIL: ${error instanceof Error ? error.stack : String(error)}`; } finally {
   if (!new URLSearchParams(location.search).has("preview")) await act(async () => fixtureRoot?.unmount());
 }

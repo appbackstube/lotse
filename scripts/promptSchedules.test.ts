@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { scheduleDue, scheduleBlockReason, scheduledMessage, scheduleInterval, type PromptSchedule } from "../src/promptSchedules.ts";
+import { localScheduleTime, scheduleChanges, scheduleDue, scheduleBlockReason, scheduledMessage, scheduleInterval, type PromptSchedule } from "../src/promptSchedules.ts";
 import { normalizeTask } from "../src/tasks.ts";
 
 const task = normalizeTask({ id: "12345678-1234-1234-1234-123456789abc", title: "Check", chatMode: "plan", attachments: [{ kind: "image", path: "/synthetic/draft.png", name: "draft.png" }] })!;
@@ -28,4 +28,16 @@ assert.equal(item.selection, null);
 assert.deepEqual(item.context.attachments, []);
 assert.equal(JSON.stringify(task), original, "scheduled messages must preserve pending task attachments");
 assert.deepEqual([null, 1, 2, 60, 120, 1440, 2880].map(scheduleInterval), ["One-time", "Every 1 minute", "Every 2 minutes", "Every 1 hour", "Every 2 hours", "Every 1 day", "Every 2 days"]);
+const nextRunAt = new Date(2026, 11, 16, 14, 5).getTime();
+const recurring = { ...schedule, nextRunAt };
+const draft = { title: recurring.title, prompt: recurring.prompt, nextRun: localScheduleTime(nextRunAt), interval: "60" };
+assert.equal(draft.nextRun, "2026-12-16T14:05");
+assert.deepEqual(scheduleChanges(recurring, draft, nextRunAt + 1), {});
+assert.deepEqual(scheduleChanges(recurring, { ...draft, title: " New title ", interval: "" }, nextRunAt + 1), { title: "New title", intervalMinutes: null });
+assert.deepEqual(scheduleChanges(recurring, { ...draft, prompt: "New prompt", nextRun: "2026-12-16T14:06" }, nextRunAt), { prompt: "New prompt", runAt: nextRunAt + 60_000 });
+assert.deepEqual(scheduleChanges({ ...recurring, enabled: false, nextRunAt: null }, draft, nextRunAt - 1), { runAt: nextRunAt });
+assert.throws(() => scheduleChanges(recurring, { ...draft, nextRun: "2026-12-16T14:04" }, nextRunAt), /future/);
+assert.throws(() => scheduleChanges(recurring, { ...draft, nextRun: "2026-02-31T14:05" }, nextRunAt - 365 * 86_400_000), /valid future/);
+assert.throws(() => scheduleChanges(recurring, { ...draft, interval: "1.5" }, nextRunAt), /whole number/);
+assert.throws(() => scheduleChanges(recurring, { ...draft, title: "ä".repeat(101) }, nextRunAt), /200 bytes/);
 console.log("Prompt scheduler tests passed");

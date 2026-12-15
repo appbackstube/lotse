@@ -1,11 +1,13 @@
 import { useState } from "react";
-import { Clock3, Pause, Play, RefreshCw, Trash2, X } from "lucide-react";
+import { Clock3, Pause, Pencil, Play, RefreshCw, Trash2, X } from "lucide-react";
 import { Button } from "./ui/button";
 import { Popover, PopoverContent, PopoverTitle, PopoverTrigger } from "./ui/popover";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "./ui/dialog";
+import { Input } from "./ui/input";
 import { ScrollArea } from "./ui/scroll-area";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "./ui/select";
-import { scheduleDue, scheduleInterval, type PromptSchedule } from "../promptSchedules";
+import { Textarea } from "./ui/textarea";
+import { localScheduleTime, scheduleChanges, scheduleDue, scheduleInterval, type PromptSchedule } from "../promptSchedules";
 import type { PromptSchedulerController } from "../usePromptScheduler";
 import type { RepositoryTask } from "../types";
 
@@ -15,9 +17,20 @@ export function PromptScheduler({ scheduler, tasks, onOpenTask }: {
   const [open, setOpen] = useState(false);
   const [modal, setModal] = useState(false);
   const [taskFilter, setTaskFilter] = useState("all");
+  const [editing, setEditing] = useState<{ schedule: PromptSchedule; full: boolean } | null>(null);
   const count = scheduler.schedules.filter((s) => s.enabled).length;
   const entries = [...scheduler.schedules].sort((a, b) => (a.nextRunAt ?? Infinity) - (b.nextRunAt ?? Infinity));
   const openTask = (task: RepositoryTask) => { setOpen(false); setModal(false); onOpenTask(task); };
+  const edit = (schedule: PromptSchedule, full: boolean) => {
+    scheduler.dismissActionError?.();
+    setOpen(false); setModal(false); setEditing({ schedule, full });
+  };
+  const closeEditor = () => {
+    scheduler.dismissActionError?.();
+    setEditing(null);
+    if (editing?.full) setModal(true);
+    else setOpen(true);
+  };
   const errorNotice = scheduler.error && <div className="github-inbox-error flex items-start gap-2">
     <p role="alert" className="min-w-0 flex-1">{scheduler.error}</p>
     {scheduler.dismissActionError && <Button variant="ghost" size="icon-sm" className="shrink-0" onClick={scheduler.dismissActionError} aria-label="Dismiss schedule action error"><X size={14} /></Button>}
@@ -41,6 +54,7 @@ export function PromptScheduler({ scheduler, tasks, onOpenTask }: {
         <div className="github-inbox-row-footer">
           <span className="github-inbox-meta" role="status">{status}</span>
           <div className="github-inbox-actions">
+            <Button variant="ghost" size="icon-sm" disabled={scheduler.actionBusy || !scheduler.ready} aria-label={`Edit ${schedule.title}`} title="Edit schedule" onClick={() => edit(schedule, full)}><Pencil size={14} /></Button>
             <Button variant="ghost" size="icon-sm" disabled={scheduler.actionBusy || !scheduler.ready || (!schedule.enabled && (invalidTarget || schedule.nextRunAt === null))} aria-label={`${schedule.enabled ? "Pause" : "Resume"} ${schedule.title}`} title={schedule.enabled ? "Pause schedule" : "Resume schedule"} onClick={() => void scheduler.toggle(schedule)}>{schedule.enabled ? <Pause size={14} /> : <Play size={14} />}</Button>
             <Button variant="secondary" size="icon-sm" disabled={scheduler.actionBusy || !scheduler.ready || invalidTarget || running || schedule.runNowRequested} aria-label={`Run ${schedule.title} now`} title="Run now (waits until the task is idle)" onClick={() => void scheduler.runNow(schedule)}><Clock3 size={14} /></Button>
             <Button variant="ghost" size="icon-sm" disabled={scheduler.actionBusy || !scheduler.ready} aria-label={`Delete ${schedule.title}`} title="Delete schedule" onClick={() => void scheduler.remove(schedule)}><Trash2 size={14} /></Button>
@@ -72,5 +86,55 @@ export function PromptScheduler({ scheduler, tasks, onOpenTask }: {
         <footer className="github-inbox-footer">Pausing or deleting a schedule leaves its running agent active. Fixed days are 24 hours.</footer>
       </DialogContent>
     </Dialog>
+    {editing && <ScheduleEditor schedule={editing.schedule} scheduler={scheduler} onClose={closeEditor} />}
   </>;
+}
+
+function ScheduleEditor({ schedule, scheduler, onClose }: { schedule: PromptSchedule; scheduler: PromptSchedulerController; onClose: () => void }) {
+  const [title, setTitle] = useState(schedule.title);
+  const [prompt, setPrompt] = useState(schedule.prompt);
+  const [nextRun, setNextRun] = useState(localScheduleTime(schedule.nextRunAt));
+  const [interval, setInterval] = useState(schedule.intervalMinutes?.toString() ?? "");
+  const [error, setError] = useState("");
+  const current = scheduler.schedules.find((entry) => entry.id === schedule.id);
+  const running = current?.latestRun?.status === "running";
+
+  const save = async () => {
+    scheduler.dismissActionError?.();
+    setError("");
+    if (!current || !scheduler.ready || scheduler.actionBusy) return;
+    try {
+      const changes = scheduleChanges(schedule, { title, prompt, nextRun, interval }, Date.now());
+      if (running && (changes.prompt !== undefined || changes.runAt !== undefined || changes.intervalMinutes !== undefined)) {
+        setError("Wait for the current run to finish before changing the prompt or timing.");
+      } else if (!Object.keys(changes).length || await scheduler.update(schedule, changes)) {
+        onClose();
+      }
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : String(reason));
+    }
+  };
+
+  return <Dialog open onOpenChange={(open, details) => {
+    if (open) return;
+    if (scheduler.actionBusy) details.cancel();
+    else onClose();
+  }}>
+    <DialogContent className="max-h-[85vh] overflow-y-auto sm:max-w-lg" showCloseButton={false}>
+      <DialogTitle>Edit scheduled prompt</DialogTitle>
+      <DialogDescription>Times use your local time zone. Leave the repeat interval blank for a one-time schedule. Saving keeps the schedule’s current pause state.</DialogDescription>
+      <form className="grid gap-3" onSubmit={(event) => { event.preventDefault(); void save(); }}>
+        <label className="grid gap-1.5">Title<Input required value={title} onChange={(event) => setTitle(event.target.value)} disabled={scheduler.actionBusy} /></label>
+        <label className="grid gap-1.5">Prompt<Textarea required rows={4} className="max-h-48 field-sizing-fixed" value={prompt} onChange={(event) => setPrompt(event.target.value)} disabled={scheduler.actionBusy || running} /></label>
+        <label className="grid gap-1.5">Next run<Input type="datetime-local" value={nextRun} onChange={(event) => setNextRun(event.target.value)} disabled={scheduler.actionBusy || running} /></label>
+        <label className="grid gap-1.5">Repeat every (minutes)<Input type="number" min={1} max={525600000} step={1} placeholder="One-time" value={interval} onChange={(event) => setInterval(event.target.value)} disabled={scheduler.actionBusy || running} /></label>
+        {running && <p className="text-muted-foreground">The prompt and timing can be changed when the current run finishes.</p>}
+        {(!current || error || scheduler.actionError) && <p className="github-inbox-item-error" role="alert">{!current ? "This schedule is no longer available." : error || scheduler.actionError}</p>}
+        <div className="flex justify-end gap-2">
+          <Button type="button" variant="outline" disabled={scheduler.actionBusy} onClick={onClose}>Cancel</Button>
+          <Button type="submit" disabled={!current || !scheduler.ready || scheduler.actionBusy}>Save changes</Button>
+        </div>
+      </form>
+    </DialogContent>
+  </Dialog>;
 }

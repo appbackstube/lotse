@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { fileStore } from "./fileStore";
-import { finishSchedule, scheduleBlockReason, scheduleDue, scheduledMessage, type PromptSchedule } from "./promptSchedules";
+import { finishSchedule, scheduleBlockReason, scheduleDue, scheduledMessage, type PromptSchedule, type PromptScheduleChanges } from "./promptSchedules";
 import type { RepositoryTask } from "./types";
 import type { QueuedChatMessage } from "./chatQueue";
 
@@ -100,22 +100,24 @@ export function usePromptScheduler(options: Options) {
 
   const action = async (command: string, args: Record<string, unknown>) => {
     const root = latest.current.rootPath;
-    if (!root || !latest.current.ready || mutating.current) return;
+    if (!root || !latest.current.ready || mutating.current) return false;
     mutating.current = true;
     const version = ++listVersion.current;
     const generation = epoch.current;
     const active = () => generation === epoch.current && latest.current.rootPath === root && latest.current.ready;
     setActionBusy(true); setActionError("");
+    let saved = false;
     try {
       try {
         await fileStore.flush();
-        if (!active()) return;
+        if (!active()) return false;
         await invoke(command, args);
+        saved = true;
         if (active() && command === "scheduler_run_now") tickPending.current = true;
       } catch (error) {
         if (active()) setActionError(message(error));
       }
-      if (!active()) return;
+      if (!active()) return false;
       const entries = await invoke<PromptSchedule[]>("scheduler_list");
       if (active() && version === listVersion.current) {
         setSchedules(entries); setPollError("");
@@ -128,13 +130,16 @@ export function usePromptScheduler(options: Options) {
       setActionBusy(false);
       if (tickPending.current) void tickRef.current();
     }
+    return saved && active();
   };
 
-  return { schedules: options.ready ? schedules.filter((schedule) => schedule.repositoryRoot === options.rootPath) : [], error: actionError || pollError, actionBusy,
+  return { schedules: options.ready ? schedules.filter((schedule) => schedule.repositoryRoot === options.rootPath) : [], error: actionError || pollError, actionError, actionBusy,
     dismissActionError: actionError ? () => setActionError("") : undefined,
     ready: options.ready,
     blockReason: (task: RepositoryTask | undefined) => scheduleBlockReason(task, !!task && options.busy(task), !!task && options.queued(task)),
     refresh: () => tickRef.current(),
+    update: (schedule: PromptSchedule, changes: PromptScheduleChanges) => schedule.repositoryRoot === latest.current.rootPath
+      ? action("scheduler_update", { arguments: { id: schedule.id, ...changes } }) : Promise.resolve(false),
     toggle: (schedule: PromptSchedule) => action("scheduler_update", { arguments: { id: schedule.id, enabled: !schedule.enabled } }),
     runNow: (schedule: PromptSchedule) => action("scheduler_run_now", { id: schedule.id }),
     remove: (schedule: PromptSchedule) => action("scheduler_delete", { id: schedule.id }),

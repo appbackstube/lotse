@@ -12,6 +12,39 @@ export type PromptSchedule = {
   runNowRequested: boolean; pauseReason: string | null; latestRun: ScheduledRun | null;
 };
 
+export type PromptScheduleChanges = Partial<Pick<PromptSchedule, "title" | "prompt" | "runAt" | "intervalMinutes">>;
+
+export function localScheduleTime(timestamp: number | null): string {
+  if (timestamp === null) return "";
+  const date = new Date(timestamp);
+  const pad = (value: number) => String(value).padStart(2, "0");
+  return `${String(date.getFullYear()).padStart(4, "0")}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}`;
+}
+
+export function scheduleChanges(schedule: PromptSchedule, draft: { title: string; prompt: string; nextRun: string; interval: string }, now: number): PromptScheduleChanges {
+  const title = draft.title.trim(), prompt = draft.prompt.trim();
+  const encoder = new TextEncoder();
+  if (!title || !prompt || encoder.encode(title).length > 200 || encoder.encode(prompt).length > 20_000) {
+    throw new Error("Provide a title (up to 200 bytes) and prompt (up to 20,000 bytes).");
+  }
+  const intervalMinutes = draft.interval === "" ? null : Number(draft.interval);
+  if (intervalMinutes !== null && (!Number.isInteger(intervalMinutes) || intervalMinutes < 1 || intervalMinutes > 525_600_000)) {
+    throw new Error("Enter a positive whole number of minutes, or leave it blank for a one-time schedule.");
+  }
+  const changes: PromptScheduleChanges = {};
+  if (title !== schedule.title) changes.title = title;
+  if (prompt !== schedule.prompt) changes.prompt = prompt;
+  if (intervalMinutes !== schedule.intervalMinutes) changes.intervalMinutes = intervalMinutes;
+  if (draft.nextRun !== localScheduleTime(schedule.nextRunAt)) {
+    const runAt = new Date(draft.nextRun).getTime();
+    if (!Number.isFinite(runAt) || runAt <= now || localScheduleTime(runAt) !== draft.nextRun) {
+      throw new Error("Choose a valid future date and time for the next run.");
+    }
+    changes.runAt = runAt;
+  }
+  return changes;
+}
+
 export function scheduleDue(schedule: PromptSchedule, now: number): boolean {
   return schedule.latestRun?.status !== "running" && (schedule.runNowRequested || schedule.enabled && schedule.nextRunAt !== null && schedule.nextRunAt <= now);
 }
