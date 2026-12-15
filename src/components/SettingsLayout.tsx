@@ -4,7 +4,7 @@ import { Input } from "./ui/input";
 import { Button } from "./ui/button";
 
 const pages = [
-  { id: "general", label: "General", group: "Personal", icon: Settings, keywords: "notifications diff review simulator" },
+  { id: "general", label: "General", group: "Personal", icon: Settings, keywords: "notifications diff review simulator main tabs navigation tab order show on start feed" },
   { id: "voice", label: "Voice", group: "Personal", icon: Mic, keywords: "speech transcription audio openrouter" },
   { id: "meeting-notes", label: "Meeting Notes", group: "Personal", icon: FileText, keywords: "recordings microphone transcript language summaries model" },
   { id: "tasks", label: "Tasks", group: "Personal", icon: ListTodo, keywords: "kanban gantt list modal custom fields options statuses order default workflow" },

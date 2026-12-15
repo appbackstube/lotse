@@ -9,6 +9,7 @@ import { usageStorageKey } from "../src/usage";
 import { agentsStorageKey, defaultAgentStorageKey } from "../src/agents";
 import { normalizeTask, taskStorageKey } from "../src/tasks";
 import { loadTaskStatuses, taskStatusStorageKey } from "../src/taskStatuses";
+import { workspaceNavigationStorageKey } from "../src/workspaceNavigation";
 import App from "../src/App";
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
@@ -66,7 +67,43 @@ const active = () => document.querySelector<HTMLElement>('[data-settings-page]:n
 const root = createRoot(document.getElementById("root")!);
 try {
   await initializeFileStore(); await act(async () => root.render(<App />)); await settle();
-  if (location.pathname.endsWith("feed-ui.html")) {
+  if (new URLSearchParams(location.search).has("main-tabs")) {
+    const tabs = () => [...document.querySelectorAll<HTMLButtonElement>('[aria-label="Workspace mode"] button')];
+    const order = () => tabs().map((button) => button.textContent?.trim()).join(",");
+    const selected = () => tabs().find((button) => button.getAttribute("aria-pressed") === "true")?.textContent?.trim();
+    const restart = async () => {
+      await fileStore.flush();
+      await act(async () => root.render(null));
+      await act(async () => root.render(<App />)); await settle();
+    };
+    const chooseStart = async (label: string) => {
+      await click(control("Show on Start"));
+      await click([...document.querySelectorAll<HTMLElement>('[role="option"]')].find((item) => item.textContent === label));
+    };
+    check(order() === "Workspace,Tasks,Memory" && selected() === "Workspace", "Default tab order and startup mode must be unchanged");
+    await click(control("Settings"));
+    check((control("Move Workspace up") as HTMLButtonElement).disabled && (control("Move Feed down") as HTMLButtonElement).disabled, "The first and last tabs must not move out of bounds");
+    await click(control("Move Memory up"));
+    await click(control("Move Workspace down"));
+    await chooseStart("Tasks");
+    await click(control("Settings"));
+    check(order() === "Memory,Workspace,Tasks" && selected() === "Workspace", "Reordering must update the header without changing the open tab");
+    check(tabs()[0].getAttribute("aria-keyshortcuts") === "Meta+3 Control+3", "Reordering must preserve existing shortcuts");
+    await restart();
+    check(order() === "Memory,Workspace,Tasks" && selected() === "Tasks", "The saved order and start tab must survive restart");
+    await click(control("Settings"));
+    await click(control("Enable Feed"));
+    await click(control("Move Feed up"));
+    await chooseStart("Feed");
+    await restart();
+    check(order() === "Memory,Workspace,Feed,Tasks" && selected() === "Feed", "An enabled Feed can be reordered and selected at startup");
+    await click(control("Settings"));
+    await click(control("Enable Feed"));
+    await restart();
+    check(order() === "Memory,Workspace,Tasks" && selected() === "Workspace", "A disabled startup Feed must fall back to Workspace");
+    check(JSON.parse(storage[workspaceNavigationStorageKey]).start === "feed", "Disabling Feed must not erase the saved choice");
+    document.getElementById("result")!.textContent = "PASS: main tab order, saved startup tab, unchanged shortcuts and Feed fallback.";
+  } else if (location.pathname.endsWith("feed-ui.html")) {
     check(![...document.querySelectorAll("button")].some((button) => button.textContent?.trim() === "Feed"), "Feed must start hidden");
     await click(control("Settings"));
     await click(control("Enable Feed"));

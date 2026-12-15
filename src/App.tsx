@@ -204,12 +204,11 @@ import type {
   ReviewSession,
   ReviewComment,
 } from "./types";
+import { moveWorkspaceTab, parseWorkspaceNavigation, workspaceLabels, workspaceModes, workspaceNavigationStorageKey, type WorkspaceMode, type WorkspaceNavigation } from "./workspaceNavigation";
 import { branchPrefixStorageKey, defaultBranchStartStorageKey, loadDefaultBranchStart, saveDefaultBranchStart, loadBranchPrefix, saveBranchPrefix, taskNewBranchName, taskColors, taskStorageKey, customFieldsStorageKey, filterVisibleTasks, hasTaskCustomFieldLineBreaks, loadCloseKanbanModalOnOutsideClick, loadCollapsedTaskIds, loadOpenNewTaskInDrawer, loadTaskCustomFields, loadTaskLocationDefault, loadTaskView, loadTasks, mergeMcpTaskUpdates, moveTask, moveTaskCustomField, moveTaskProjected, moveTaskToBoardIndex, moveTaskWithinStatus, normalizeTask, removeTaskCustomFieldValues, saveCloseKanbanModalOnOutsideClick, saveCollapsedTaskIds, saveOpenNewTaskInDrawer, saveTaskCustomFields, saveTaskLocationDefault, saveTaskView, saveTasks, timestampTaskUpdates, taskAssetAttachments, taskBoardStatus, taskCustomFieldUrl, taskListMetadata, taskMcpContext, taskLocationFields, taskStartEditable, taskStartSelected, taskSubtreeIds, toggleTaskCommentCheckbox, type TaskBoardStatus, type TaskLocation, type TaskView } from "./tasks";
 
 const TelegramSettings = lazy(() => import("./components/TelegramSettings").then((module) => ({ default: module.TelegramSettings })));
 const TaskArchive = lazy(() => import("./components/TaskArchive"));
-const workspaceModes = ["workspace", "tasks", "memory", "feed"] as const;
-type WorkspaceMode = (typeof workspaceModes)[number];
 const AgentsSettings = lazy(() => import("./components/AgentsSettings").then((module) => ({ default: module.AgentsSettings })));
 const UsageSettings = lazy(() => import("./components/UsageSettings").then((module) => ({ default: module.UsageSettings })));
 const PlaybooksSettings = lazy(() => import("./components/PlaybooksSettings").then((module) => ({ default: module.PlaybooksSettings })));
@@ -2509,12 +2508,25 @@ function App() {
   const [aiChatPlan, setAiChatPlan] = useState<AiChatPlan | null>(null);
   const [agentUserInput, setAgentUserInput] = useState<AgentUserInput | null>(null);
   const [zenMode, setZenMode] = useState(false);
-  const [workspaceMode, setWorkspaceMode] = useState<WorkspaceMode>("workspace");
+  const [workspaceNavigation, setWorkspaceNavigation] = useState(() => parseWorkspaceNavigation(fileStore.getItem(workspaceNavigationStorageKey)));
+  const [selectedWorkspaceMode, setWorkspaceMode] = useState(workspaceNavigation.start);
   const [feedEnabled, setFeedEnabled] = useState(false);
+  const workspaceMode = selectedWorkspaceMode === "feed" && !feedEnabled ? "workspace" : selectedWorkspaceMode;
+  const saveWorkspaceNavigation = (navigation: WorkspaceNavigation) => {
+    setWorkspaceNavigation(navigation);
+    fileStore.setItem(workspaceNavigationStorageKey, JSON.stringify(navigation));
+  };
   useEffect(() => {
     let active = true;
     let revision = 0;
-    const update = (enabled: boolean) => { if (!active) return; setFeedEnabled(enabled); if (!enabled) setWorkspaceMode((current) => current === "feed" ? "tasks" : current); };
+    let wasEnabled = false;
+    const update = (enabled: boolean) => {
+      if (!active) return;
+      const fallback = wasEnabled ? "tasks" : "workspace";
+      wasEnabled = enabled;
+      setFeedEnabled(enabled);
+      if (!enabled) setWorkspaceMode((current) => current === "feed" ? fallback : current);
+    };
     const subscription = listen<boolean>("feed-settings-changed", (event) => { revision++; update(event.payload); });
     void subscription.then(() => { const current = revision; return invoke<boolean>("get_feed_enabled").then((value) => { if (current === revision) update(value); }); }).catch(() => update(false));
     return () => { active = false; void subscription.then((unlisten) => unlisten()).catch(() => {}); };
@@ -3029,6 +3041,7 @@ function App() {
 
   useEffect(() => {
     const sync = (event: StorageEvent) => {
+      if (event.key === workspaceNavigationStorageKey) setWorkspaceNavigation(parseWorkspaceNavigation(fileStore.getItem(workspaceNavigationStorageKey)));
       if (event.key === pipelinesStorageKey) setPipelines(loadPipelines());
       if (event.key === agentsStorageKey) setAgents(storedAgents());
       if (event.key === defaultAgentStorageKey) setDefaultAgentId(fileStore.getItem(defaultAgentStorageKey) ?? "");
@@ -3692,7 +3705,7 @@ function App() {
     })();
   };
   const selectWorkspaceMode = (mode: WorkspaceMode) => {
-    if (mode === workspaceMode) return;
+    if (mode === selectedWorkspaceMode) return;
     discardFileEdit(() => { setZenMode(false); setBoardDrawerOpen(false); setWorkspaceMode(mode); });
   };
   modeSwitchRef.current = selectWorkspaceMode;
@@ -6712,28 +6725,16 @@ function App() {
       >
         <WindowRepositoryTitle repository={repository} />
         {!settingsOpen && repository && <div className="workspace-mode-switch" role="group" aria-label="Workspace mode">
-          <button
-            type="button"
-            onClick={() => selectWorkspaceMode("workspace")}
-            aria-pressed={workspaceMode === "workspace"}
-            aria-keyshortcuts="Meta+1 Control+1"
-            className="workspace-mode-button"
-            title="Workspace (⌘1 / Ctrl+1)"
-          >
-            {aiChatRunning ? <LoaderCircle size={14} className="animate-spin" /> : <GitCompareArrows size={14} />} Workspace
-          </button>
-          <button
-            type="button"
-            onClick={() => selectWorkspaceMode("tasks")}
-            aria-pressed={tasksTabActive}
-            aria-keyshortcuts="Meta+2 Control+2"
-            className="workspace-mode-button"
-            title="Tasks (⌘2 / Ctrl+2)"
-          >
-            {Object.keys(taskRuns).length ? <LoaderCircle size={14} className="animate-spin" /> : <ListTodo size={14} />} Tasks
-          </button>
-          <button type="button" onClick={() => selectWorkspaceMode("memory")} aria-pressed={memoryMode} aria-keyshortcuts="Meta+3 Control+3" className="workspace-mode-button" title="Memory (⌘3 / Ctrl+3)"><FileText size={14} /> Memory</button>
-          {feedEnabled && <button type="button" onClick={() => selectWorkspaceMode("feed")} aria-pressed={workspaceMode === "feed"} className="workspace-mode-button"><ListTodo size={14} /> Feed</button>}
+          {workspaceNavigation.order.filter((mode) => mode !== "feed" || feedEnabled).map((mode) => {
+            const shortcut = mode === "feed" ? undefined : workspaceModes.indexOf(mode) + 1;
+            const Icon = mode === "workspace" ? GitCompareArrows : mode === "memory" ? FileText : ListTodo;
+            const running = mode === "workspace" ? aiChatRunning : mode === "tasks" && Object.keys(taskRuns).length > 0;
+            return <button key={mode} type="button" onClick={() => selectWorkspaceMode(mode)} aria-pressed={workspaceMode === mode}
+              aria-keyshortcuts={shortcut ? `Meta+${shortcut} Control+${shortcut}` : undefined} className="workspace-mode-button"
+              title={shortcut ? `${workspaceLabels[mode]} (⌘${shortcut} / Ctrl+${shortcut})` : undefined}>
+              {running ? <LoaderCircle size={14} className="animate-spin" /> : <Icon size={14} />} {workspaceLabels[mode]}
+            </button>;
+          })}
         </div>}
         <div className="ios-nav-actions relative flex shrink-0 items-center justify-end gap-1">
           {repository && taskStorageRoot === repository.rootPath && <>
@@ -6830,6 +6831,29 @@ function App() {
       {settingsOpen && (
         <SettingsLayout page={settingsPage} onPageChange={setSettingsPage} onClose={closeSettings} browserSupported={browserSupported}>
           <div hidden={settingsPage !== "general"} data-settings-page="general">
+            <section className="mt-10">
+              <h2 className="mb-4 text-[17px] font-semibold text-[#E8FFF0]">Main Tabs</h2>
+              <div className="overflow-hidden rounded-xl border border-[#294536] bg-[#111A15] px-5">
+                <div className="flex flex-wrap items-center justify-between gap-3 py-5">
+                  <div><p className="font-semibold">Show on Start</p><p className="mt-1 text-sm text-[#7C9B88]">Open this tab when Lotse starts.</p></div>
+                  <Select<WorkspaceMode> value={workspaceNavigation.start} onValueChange={(start) => { if (start) saveWorkspaceNavigation({ ...workspaceNavigation, start }); }}>
+                    <SelectTrigger aria-label="Show on Start" className="min-w-36"><SelectValue>{workspaceLabels[workspaceNavigation.start]}</SelectValue></SelectTrigger>
+                    <SelectContent>{workspaceNavigation.order.map((mode) => <SelectItem key={mode} value={mode} disabled={mode === "feed" && !feedEnabled}>{workspaceLabels[mode]}</SelectItem>)}</SelectContent>
+                  </Select>
+                </div>
+                {!feedEnabled && workspaceNavigation.start === "feed" && <p className="pb-3 text-sm text-[#7C9B88]">Lotse opens Workspace while Feed is disabled.</p>}
+                <p className="border-t border-[#294536] pt-4 font-semibold">Tab order</p>
+                <ol aria-label="Main tab order" className="divide-y divide-[#294536] pb-2">
+                  {workspaceNavigation.order.map((mode, index) => <li key={mode} className="flex items-center justify-between gap-3 py-2">
+                    <span>{workspaceLabels[mode]}{mode === "feed" && !feedEnabled && <span className="ml-2 text-sm text-[#7C9B88]">Disabled</span>}</span>
+                    <div className="flex gap-1">
+                      <Button variant="ghost" size="icon-sm" aria-label={`Move ${workspaceLabels[mode]} up`} disabled={index === 0} onClick={() => saveWorkspaceNavigation({ ...workspaceNavigation, order: moveWorkspaceTab(workspaceNavigation.order, index, -1) })}><ArrowUp size={14} /></Button>
+                      <Button variant="ghost" size="icon-sm" aria-label={`Move ${workspaceLabels[mode]} down`} disabled={index === workspaceNavigation.order.length - 1} onClick={() => saveWorkspaceNavigation({ ...workspaceNavigation, order: moveWorkspaceTab(workspaceNavigation.order, index, 1) })}><ArrowDown size={14} /></Button>
+                    </div>
+                  </li>)}
+                </ol>
+              </div>
+            </section>
             <section className="mt-10"><h2 className="mb-4 text-[17px] font-semibold text-[#E8FFF0]">Feed</h2><div className="overflow-hidden rounded-xl border border-[#294536] bg-[#111A15] px-5"><label className="flex cursor-pointer items-center justify-between gap-5 py-5 text-[#E8FFF0]"><span><span className="block font-semibold">Enable Feed</span><span className="mt-1 block text-sm text-[#7C9B88]">Show task agent updates in the Feed tab.</span></span><Switch checked={feedEnabled} onCheckedChange={(enabled) => { void invoke("set_feed_enabled", { enabled }).catch((reason: unknown) => setError(message(reason))); }} aria-label="Enable Feed" className="shrink-0" /></label></div></section>
             <section className="mt-10">
               <h2 className="mb-4 text-[17px] font-semibold text-[#E8FFF0]">Notifications</h2>
