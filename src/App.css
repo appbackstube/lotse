@@ -648,6 +648,7 @@ textarea:focus-visible {
 .task-board-modal-tab[data-active] { background: var(--ios-fill); color: var(--ios-label); }
 .task-board-modal-tab:focus-visible { outline: 2px solid var(--ios-tint); outline-offset: 2px; }
 .task-modal-toolbar { display: flex; min-height: 64px; flex-shrink: 0; align-items: center; gap: 20px; border-bottom: 1px solid var(--ios-separator); padding: 12px 16px; }
+.task-modal-heading { display: contents; }
 .task-modal-title { display: flex; align-items: baseline; min-width: 0; max-width: 260px; overflow: hidden; color: var(--ios-label); font-size: 15px; font-weight: 600; }
 .task-modal-title > .task-number, .task-gantt-heading > .task-number { flex-shrink: 0; margin-inline-start: .45em; }
 .task-modal-title-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -1861,8 +1862,8 @@ button.task-asset-thumbnail:hover, button.task-asset-thumbnail:focus-visible { b
 
 /* The list keeps the existing task surface beside its source list. */
 .task-inline-toolbar { flex-wrap: wrap; gap: 8px 16px; }
-.task-inline-toolbar .task-modal-title { flex: 1 1 160px; max-width: none; }
-.task-inline-toolbar .task-modal-tabs { flex-wrap: wrap; min-width: 0; flex-shrink: 1; }
+.task-inline-toolbar .task-modal-heading { display: flex; align-items: center; gap: 16px; min-width: 0; max-width: 100%; }
+.task-inline-toolbar .task-modal-tabs { flex-wrap: wrap; max-width: calc(100% - 80px); }
 .task-inline-toolbar .task-modal-actions { flex-wrap: wrap; }
 
 /* Task pipelines use the same quiet surfaces as Settings and Agent Chat. */

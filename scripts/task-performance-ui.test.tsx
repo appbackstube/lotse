@@ -162,6 +162,16 @@ try {
     check(!([...document.querySelectorAll('[role="dialog"]')].some(visible)) && visible(workspace()) && visible(list()) && visible(chat()), "Selecting a list task must keep list, panels and chat visible without a modal");
     const bounds = [list(), workspace().querySelector<HTMLElement>('[aria-label="Task details"]')!, chat()].map(el => el.getBoundingClientRect());
     check(bounds[0].right <= bounds[1].left && bounds[1].right <= bounds[2].left && bounds.every(b => b.height > 100), "List, task details and chat must appear side by side");
+    const toolbar = workspace().querySelector<HTMLElement>('.task-inline-toolbar')!;
+    const title = toolbar.querySelector<HTMLElement>('.task-modal-title')!;
+    const tabs = toolbar.querySelector<HTMLElement>('[role="tablist"]')!;
+    for (const width of ["", "320px"]) {
+      toolbar.style.width = width;
+      const titleBounds = title.getBoundingClientRect(), tabBounds = tabs.getBoundingClientRect();
+      const gap = tabBounds.left - titleBounds.right;
+      check(gap >= 0 && gap <= 20 && titleBounds.top < tabBounds.bottom && tabBounds.top < titleBounds.bottom, "List tabs must stay next to the task title");
+    }
+    toolbar.style.removeProperty("width");
     if (new URLSearchParams(location.search).get("preview") === "1") {
       document.getElementById("result")!.hidden = true;
       // Native background previews can pause animations at their first frame.

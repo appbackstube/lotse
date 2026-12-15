@@ -6632,16 +6632,18 @@ function App() {
   const taskDetailContent = (
     <Tabs.Root value={boardTab} onValueChange={(value) => { const tab = value as BoardTab; setBoardTab(tab); if (repository && selectedTask) saveBoardTab(repository.rootPath, selectedTask.id, tab); }} className="flex min-h-0 flex-1 flex-col">
       <header className={`task-modal-toolbar ${inlineTaskMode ? "task-inline-toolbar" : ""}`}>
-        <TaskHeading className="task-modal-title" title={selectedTask?.title}>
-          <span className="task-modal-title-text">{selectedTask?.title ?? (inlineTaskMode ? "Select a task" : "Task")}</span><TaskNumber number={selectedTask?.number} />
-        </TaskHeading>
-        <Tabs.List className="task-modal-tabs" aria-label="Task panels">
-          <Tabs.Tab value="detail" className="task-board-modal-tab">Detail</Tabs.Tab>
-          <Tabs.Tab value="draw" className="task-board-modal-tab">Draw</Tabs.Tab>
-          {sandboxSupported && <Tabs.Tab value="sandbox" className="task-board-modal-tab">Sandbox</Tabs.Tab>}
-          {browserSupported && <Tabs.Tab value="browser" className="task-board-modal-tab">Browser</Tabs.Tab>}
-          <Tabs.Tab value="changes" className="task-board-modal-tab">Changes{selectedTaskHasPendingChanges && <span className="ml-1 inline-block size-1.5 rounded-full bg-[#FFD28A]" aria-label="Uncommitted changes" />}</Tabs.Tab>
-        </Tabs.List>
+        <div className="task-modal-heading">
+          <TaskHeading className="task-modal-title" title={selectedTask?.title}>
+            <span className="task-modal-title-text">{selectedTask?.title ?? (inlineTaskMode ? "Select a task" : "Task")}</span><TaskNumber number={selectedTask?.number} />
+          </TaskHeading>
+          <Tabs.List className="task-modal-tabs" aria-label="Task panels">
+            <Tabs.Tab value="detail" className="task-board-modal-tab">Detail</Tabs.Tab>
+            <Tabs.Tab value="draw" className="task-board-modal-tab">Draw</Tabs.Tab>
+            {sandboxSupported && <Tabs.Tab value="sandbox" className="task-board-modal-tab">Sandbox</Tabs.Tab>}
+            {browserSupported && <Tabs.Tab value="browser" className="task-board-modal-tab">Browser</Tabs.Tab>}
+            <Tabs.Tab value="changes" className="task-board-modal-tab">Changes{selectedTaskHasPendingChanges && <span className="ml-1 inline-block size-1.5 rounded-full bg-[#FFD28A]" aria-label="Uncommitted changes" />}</Tabs.Tab>
+          </Tabs.List>
+        </div>
         <div className="task-modal-actions">
           {boardMode && (inlineTaskMode || boardDrawerOpen) && taskGitToolbar}
           <span className="task-modal-toolbar-divider" aria-hidden="true" />
