@@ -3158,9 +3158,9 @@ for line in sys.stdin:
 
     #[test]
     fn tool_activity_exposes_only_safe_metadata() {
-        let start = json!({"item":{"id":"call-1","type":"commandExecution","command":"echo secret"}});
+        let start = json!({"item":{"id":"call-1","type":"commandExecution","command":"rg secret && cat secret.ts","commandActions":[{"type":"search","command":"rg secret","query":"secret"},{"type":"read","command":"cat secret.ts","name":"secret.ts","path":"/repo/secret.ts"}]}});
         let activity: Value = serde_json::from_str(&tool_activity(&start, false).unwrap()).unwrap();
-        assert_eq!(activity["name"], "Command");
+        assert_eq!(activity["name"], "Search files · Read files");
         assert_eq!(activity["status"], "running");
         assert!(!activity.to_string().contains("secret"));
         let failed = json!({"item":{"id":"call-1","type":"commandExecution","exitCode":1,"aggregatedOutput":"secret"}});
@@ -3168,8 +3168,32 @@ for line in sys.stdin:
         assert_eq!(result["id"], activity["id"]);
         assert_eq!(result["status"], "failed");
         assert!(!result.to_string().contains("secret"));
+        assert_eq!(result["name"], "Shell command");
         assert!(tool_activity(&json!({"item":{"id":"x","type":"reasoning","text":"private"}}), false).is_none());
         assert_eq!(serde_json::from_str::<Value>(&tool_activity(&json!({"item":{"id":"x","type":"mcpToolCall","tool":"read_task","status":"completed"}}), true).unwrap()).unwrap()["name"], "read_task");
+    }
+
+    #[test]
+    fn command_labels_use_only_structured_actions() {
+        let item = json!({"command":"rg private-query"});
+        assert_eq!(command_activity_label(&item), "Shell command");
+        let item = json!({"commandActions":[{"type":"listFiles"},{"type":"listFiles"}]});
+        assert_eq!(command_activity_label(&item), "List files");
+        let item = json!({"commandActions":[{"type":"read"},{"type":"unknown"}]});
+        assert_eq!(command_activity_label(&item), "Shell command");
+    }
+
+    #[test]
+    fn web_search_completion_defaults_to_completed_without_a_status() {
+        for kind in ["webSearch", "web_search"] {
+            let search = json!({"item": {"id": "search-1", "type": kind}});
+            let activity = |event: &Value, finished| serde_json::from_str::<Value>(&tool_activity(event, finished).unwrap()).unwrap();
+            assert_eq!(activity(&search, false)["status"], "running");
+            assert_eq!(activity(&search, true)["status"], "completed");
+            let mut failed = search;
+            failed["item"]["error"] = json!("search failed");
+            assert_eq!(activity(&failed, true)["status"], "failed");
+        }
     }
 
     #[test]
@@ -3560,13 +3584,29 @@ fn item_label(p: &Value) -> Option<String> {
             _ => "Using repository tools".into(),
         })
 }
+fn command_activity_label(item: &Value) -> String {
+    let Some(actions) = item.get("commandActions").or_else(|| item.get("command_actions")).and_then(Value::as_array).filter(|actions| !actions.is_empty()) else {
+        return "Shell command".into();
+    };
+    let mut labels = Vec::new();
+    for action in actions {
+        let label = match action.get("type").and_then(Value::as_str) {
+            Some("read") => "Read files",
+            Some("search") => "Search files",
+            Some("listFiles" | "list_files") => "List files",
+            _ => return "Shell command".into(),
+        };
+        if !labels.contains(&label) { labels.push(label); }
+    }
+    labels.join(" · ")
+}
 fn tool_activity(p: &Value, finished: bool) -> Option<String> {
     let item = p.get("item")?;
     let id = item.get("id")?.as_str()?;
     if id.is_empty() { return None; }
     let kind = item.get("type")?.as_str()?;
     let name = match kind {
-        "commandExecution" | "command_execution" => "Command".to_owned(),
+        "commandExecution" | "command_execution" => command_activity_label(item),
         "fileChange" | "file_change" => "Edit files".to_owned(),
         "webSearch" | "web_search" => "Web search".to_owned(),
         "mcpToolCall" | "mcp_tool_call" | "dynamicToolCall" | "dynamic_tool_call" => {
@@ -3579,7 +3619,7 @@ fn tool_activity(p: &Value, finished: bool) -> Option<String> {
         let item_status = item.get("status").and_then(Value::as_str).unwrap_or("");
         let exit_code = item.get("exitCode").or_else(|| item.get("exit_code")).and_then(Value::as_i64);
         if matches!(item_status, "failed" | "error" | "declined") || item.get("error").is_some_and(|value| !value.is_null()) || item.pointer("/result/isError").and_then(Value::as_bool) == Some(true) || exit_code.is_some_and(|code| code != 0) { "failed" }
-        else if matches!(item_status, "completed" | "success" | "succeeded") || exit_code == Some(0) || item.pointer("/result/isError").and_then(Value::as_bool) == Some(false) { "completed" }
+        else if matches!(item_status, "completed" | "success" | "succeeded") || exit_code == Some(0) || item.pointer("/result/isError").and_then(Value::as_bool) == Some(false) || (item_status.is_empty() && matches!(kind, "webSearch" | "web_search")) { "completed" }
         else { "finished" }
     };
     let hash = format!("{:x}", Sha256::digest(id.as_bytes()));

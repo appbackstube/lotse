@@ -1008,7 +1008,9 @@ select { color-scheme: light dark; }
 
 .ios-chat-header { background: var(--ios-grouped-background); border-color: var(--ios-separator) !important; }
 .ios-chat-scroll { overflow-anchor: none; padding: 20px 16px 16px; }
-.ios-chat-thread { display: flex; flex-direction: column; gap: 24px; }
+.ios-chat-thread { display: flex; flex-direction: column; }
+.ios-chat-thread > * + *, .ios-chat-thinking > * + * { margin-block-start: 24px; }
+.ios-chat-tool + .ios-chat-tool, .ios-chat-tool + .ios-chat-thinking:has(> .ios-chat-tool:first-child) { margin-block-start: 0; }
 .ios-chat-intro {
   display: flex;
   align-items: flex-start;
@@ -1034,15 +1036,10 @@ select { color-scheme: light dark; }
   font-size: 11px;
 }
 .ios-chat-assistant { min-width: 0; padding: 0 2px; }
-.ios-chat-tool { min-width: 0; border-left: 1px solid var(--ios-separator); padding-left: 8px; font-size: 12px; }
-.ios-chat-tool summary { display: flex; align-items: center; gap: 8px; padding: 6px 8px; border-radius: 6px; cursor: pointer; list-style: none; }
-.ios-chat-tool summary::-webkit-details-marker { display: none; }
-.ios-chat-tool summary:hover { background: var(--ios-fill); }
+.ios-chat-tool { display: flex; align-items: center; gap: 8px; min-width: 0; border-left: 1px solid var(--ios-separator); padding: 6px 8px 6px 16px; font-size: 12px; }
 .ios-chat-tool-mark { display: grid; width: 14px; place-items: center; }
 .ios-chat-tool-failed .ios-chat-tool-mark, .ios-chat-tool-failed .ios-chat-tool-state { color: #fb7185; }
 .ios-chat-tool-state { margin-left: auto; color: var(--ios-secondary-label); white-space: nowrap; }
-.ios-chat-tool[open] .ios-chat-tool-chevron { transform: rotate(90deg); }
-.ios-chat-tool-detail { margin: 3px 8px 8px 30px; padding: 8px 10px; border-radius: 6px; background: var(--ios-fill); color: var(--ios-secondary-label); }
 .ios-chat-plan {
   border: 1px solid var(--ios-separator);
   border-radius: 14px;
@@ -1083,7 +1080,7 @@ select { color-scheme: light dark; }
   color: var(--ios-tertiary-label);
 }
 .ios-chat-copy-button:hover { background: var(--ios-fill); color: var(--ios-label); }
-.ios-chat-thinking { display: flex; flex-direction: column; gap: 24px; padding: 0 2px; }
+.ios-chat-thinking { display: flex; flex-direction: column; padding: 0 2px; }
 .applied-diff-added { background: var(--diff-added-fill); }
 .applied-diff-removed { background: var(--diff-removed-fill); }
 .codemirror-diff { background: var(--ios-grouped-background); color: var(--ios-label); }

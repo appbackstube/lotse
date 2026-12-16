@@ -1033,10 +1033,9 @@ function TaskSurface({ board, target, children }: { board: boolean; target: HTML
 
 function ChatToolActivity({ tool }: { tool: NonNullable<ChatMessage["tool"]> }) {
   const state = { running: "Running…", completed: "Completed", failed: "Failed", finished: "Finished", interrupted: "Interrupted" }[tool.status];
-  return <details className={`ios-chat-tool ios-chat-tool-${tool.status}`}>
-    <summary><span className="ios-chat-tool-mark" aria-hidden="true">{tool.status === "running" ? <LoaderCircle size={13} className="animate-spin" /> : tool.status === "completed" ? "✓" : tool.status === "failed" ? "×" : "–"}</span><strong>{tool.name}</strong><span className="ios-chat-tool-state">{state}{tool.durationMs !== undefined ? ` · ${(tool.durationMs / 1000).toFixed(1)} s` : ""}</span><ChevronRight size={13} className="ios-chat-tool-chevron" /></summary>
-    <div className="ios-chat-tool-detail">{tool.status === "running" ? "Tool call in progress." : `Tool call ${state.toLowerCase()}.`} Arguments and output are not shown.</div>
-  </details>;
+  return <div className={`ios-chat-tool ios-chat-tool-${tool.status}`}>
+    <span className="ios-chat-tool-mark" aria-hidden="true">{tool.status === "running" ? <LoaderCircle size={13} className="animate-spin" /> : tool.status === "completed" ? "✓" : tool.status === "failed" ? "×" : "–"}</span><strong>{tool.name}</strong><span className="ios-chat-tool-state">{state}{tool.durationMs !== undefined ? ` · ${(tool.durationMs / 1000).toFixed(1)} s` : ""}</span>
+  </div>;
 }
 
 function AiChatPanel({
