@@ -4885,6 +4885,21 @@ function App() {
     updateTask(task.id, (current) => ({ ...current, attachments: [], chatMessages: [], planReady: false, agentThreadId: null }));
   };
 
+  const confirmClearTaskComments = (task: RepositoryTask) => {
+    const root = repository?.rootPath;
+    if (!root || !task.comments.length) return;
+    const commentIds = new Set(task.comments.map((comment) => comment.id));
+    setConfirmation({
+      title: "Clear task comments?",
+      description: `This permanently removes ${commentIds.size} ${commentIds.size === 1 ? "comment" : "comments"} from this task. The conversation is kept.`,
+      actionLabel: "Clear comments",
+      action: () => {
+        if (repositoryRef.current?.rootPath !== root) return;
+        updateTask(task.id, (current) => ({ ...current, comments: current.comments.filter((comment) => !commentIds.has(comment.id)) }));
+      },
+    });
+  };
+
   const sendTaskMessage = async (task: RepositoryTask, mode = task.chatMode, promptOverride?: string, queuedItem?: QueuedChatMessage, schedule?: PromptSchedule, playbook?: UsageItem): Promise<boolean> => {
     if (taskDeletionBusyRef.current || !tasksRef.current.some((current) => current.id === task.id)) return false;
     if (taskGitAction) { setError("Wait for the task Git operation to finish before starting an agent."); return false; }
@@ -6672,6 +6687,7 @@ function App() {
             <DropdownMenuContent align="end" className="w-52">
               <DropdownMenuItem onClick={() => setZenMode(true)}><Maximize2 size={14} /> Enter Zen Mode</DropdownMenuItem>
               <DropdownMenuItem disabled={!selectedTask?.chatMessages.length && !(activeQueueKey && chatQueues[activeQueueKey]?.length) || !!selectedTaskRun} onClick={() => { if (selectedTask) clearTaskChat(selectedTask); }}><RotateCcw size={14} /> Clear conversation</DropdownMenuItem>
+              <DropdownMenuItem variant="destructive" disabled={!selectedTask?.comments.length} onClick={() => { if (selectedTask) confirmClearTaskComments(selectedTask); }}><Trash2 size={14} /> Clear comments</DropdownMenuItem>
               <DropdownMenuSeparator />
               {selectedTask && renderArchiveTaskOption(selectedTask)}
               <DropdownMenuItem variant="destructive" disabled={!selectedTask || protectedTaskIds.has(selectedTask.id)} onClick={() => { if (selectedTask) confirmDeleteTasks(taskSubtreeIds(tasks, [selectedTask.id])); }}><Trash2 size={14} /> Delete task</DropdownMenuItem>
