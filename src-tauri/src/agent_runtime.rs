@@ -1503,14 +1503,20 @@ impl AgentRuntime {
             }
         } else { prior_thread };
         let resuming = prior_thread.is_some();
-        let thread_id = match prior_thread {
-            Some(id) => match self.request_for_generation(generation, "thread/resume", thread_config(&options, Some(&id)), Duration::from_secs(20)) {
-                Ok(value) => value.pointer("/thread/id").and_then(Value::as_str).unwrap_or(&id).to_owned(),
-                Err(_) => self.start_thread(&options, generation)?,
-            },
-            None => self.start_thread(&options, generation)?,
+        let (thread_id, sent_instructions) = match prior_thread {
+            Some(id) => {
+                let loaded_threads = self.request_for_generation(generation, "thread/loaded/list", json!({}), Duration::from_secs(20));
+                let include_instructions = !loaded_threads.as_ref().is_ok_and(|response| thread_is_loaded(response, &id));
+                match self.request_for_generation(generation, "thread/resume", thread_config(&options, Some(&id), include_instructions), Duration::from_secs(20)) {
+                    Ok(value) => (value.pointer("/thread/id").and_then(Value::as_str).unwrap_or(&id).to_owned(), include_instructions),
+                    Err(_) => (self.start_thread(&options, generation)?, true),
+                }
+            }
+            None => (self.start_thread(&options, generation)?, true),
         };
-        report_debug_message(app, &thread_id, DebugRole::System, &developer_instructions);
+        if sent_instructions {
+            report_debug_message(app, &thread_id, DebugRole::System, &developer_instructions);
+        }
         {
             let mut r = self.0.lock().map_err(|_| "Cannot track App Server turn")?;
             if r.generation != generation || r.stdin.is_none() {
@@ -1930,7 +1936,7 @@ impl AgentRuntime {
     }
 
     fn start_thread(&self, options: &ThreadOptions<'_>, generation: u64) -> Result<String, String> {
-        let v = self.request_for_generation(generation, "thread/start", thread_config(options, None), Duration::from_secs(30))?;
+        let v = self.request_for_generation(generation, "thread/start", thread_config(options, None, true), Duration::from_secs(30))?;
         v.pointer("/thread/id")
             .and_then(Value::as_str)
             .filter(|id| !id.is_empty())
@@ -3308,7 +3314,13 @@ struct ThreadOptions<'a> {
     user_mcp_servers: &'a [McpServerSettings],
 }
 
-fn thread_config(options: &ThreadOptions<'_>, thread_id: Option<&str>) -> Value {
+fn thread_is_loaded(response: &Value, thread_id: &str) -> bool {
+    response.get("data").and_then(Value::as_array).is_some_and(|ids| {
+        ids.iter().any(|id| id.as_str() == Some(thread_id))
+    })
+}
+
+fn thread_config(options: &ThreadOptions<'_>, thread_id: Option<&str>, include_instructions: bool) -> Value {
     let ThreadOptions { root, provider, model, effort, mcp_url, developer_instructions, mode, approval_mode, user_mcp_servers } = *options;
     let mut mcp = json!({
         "url": mcp_url,
@@ -3366,7 +3378,10 @@ fn thread_config(options: &ThreadOptions<'_>, thread_id: Option<&str>) -> Value 
         mcp_servers.insert(server.name.clone(), mcp_server_config(server));
     }
     let reviewer = approval_mode.reviewer();
-    let mut v = json!({"model":model,"cwd":root,"approvalPolicy":approval_mode.policy(),"approvalsReviewer":reviewer,"permissions":approval_mode.permissions(mode),"developerInstructions":developer_instructions,"serviceName":"chaoticreview","config":{"check_for_update_on_startup":false,"model_provider":provider,"model_reasoning_effort":effort,"features":{"multi_agent":false,"default_mode_request_user_input":true},"mcp_servers":mcp_servers}});
+    let mut v = json!({"model":model,"cwd":root,"approvalPolicy":approval_mode.policy(),"approvalsReviewer":reviewer,"permissions":approval_mode.permissions(mode),"serviceName":"chaoticreview","config":{"check_for_update_on_startup":false,"model_provider":provider,"model_reasoning_effort":effort,"features":{"multi_agent":false,"default_mode_request_user_input":true},"mcp_servers":mcp_servers}});
+    if include_instructions {
+        v["developerInstructions"] = json!(developer_instructions);
+    }
     if let Some(id) = thread_id {
         v["threadId"] = Value::String(id.into());
     }
@@ -3599,10 +3614,29 @@ mod tests {
     }
 
     #[test]
+    fn sends_thread_instructions_only_on_start_or_cold_resume() {
+        let instructions = developer_instructions("Use plain language.", "Review code.");
+        let options = ThreadOptions {
+            root: Path::new("/repo"), provider: "openai", model: "synthetic", effort: "medium",
+            mcp_url: "http://127.0.0.1:8080/mcp", developer_instructions: &instructions,
+            mode: ChatMode::Default, approval_mode: ApprovalMode::User, user_mcp_servers: &[],
+        };
+        let start = thread_config(&options, None, true);
+        assert_eq!(start["developerInstructions"].as_str(), Some(instructions.as_str()));
+        for (loaded_threads, expected) in [(json!({"data":["existing-thread"]}), None), (json!({"data":["other-thread"]}), Some(instructions.as_str())), (json!({}), Some(instructions.as_str()))] {
+            let include_instructions = !thread_is_loaded(&loaded_threads, "existing-thread");
+            let resume = thread_config(&options, Some("existing-thread"), include_instructions);
+            assert_eq!(resume["threadId"], "existing-thread");
+            assert_eq!(resume.get("developerInstructions").and_then(Value::as_str), expected);
+            assert_eq!(resume.get("developerInstructions").is_some(), expected.is_some());
+        }
+    }
+
+    #[test]
     fn question_forms_are_enabled_for_new_and_resumed_chats_in_both_modes() {
         for mode in [ChatMode::Default, ChatMode::Plan] {
             for thread_id in [None, Some("existing-thread")] {
-                let config = thread_config(&ThreadOptions { root: Path::new("/repo"), provider: "openai", model: "gpt-5.6-terra", effort: "medium", mcp_url: "http://127.0.0.1:8080/mcp", developer_instructions: &developer_instructions("", ""), mode, approval_mode: ApprovalMode::User, user_mcp_servers: &[] }, thread_id);
+                let config = thread_config(&ThreadOptions { root: Path::new("/repo"), provider: "openai", model: "gpt-5.6-terra", effort: "medium", mcp_url: "http://127.0.0.1:8080/mcp", developer_instructions: &developer_instructions("", ""), mode, approval_mode: ApprovalMode::User, user_mcp_servers: &[] }, thread_id, thread_id.is_none());
                 assert_eq!(config["config"]["features"]["default_mode_request_user_input"], true);
                 assert_eq!(config["approvalPolicy"], "on-request");
                 assert_eq!(config["permissions"], mode.permissions());
@@ -3632,7 +3666,7 @@ mod tests {
                         root: Path::new("/repo"), provider: "openai", model: "synthetic",
                         effort: "medium", mcp_url: "http://127.0.0.1:8080/mcp",
                         developer_instructions: "", mode, approval_mode, user_mcp_servers: &[],
-                    }, thread_id);
+                    }, thread_id, thread_id.is_none());
                     assert_eq!(config["approvalPolicy"], policy);
                     assert_eq!(config["approvalsReviewer"], reviewer);
                     assert_eq!(config["permissions"], permissions);
@@ -3657,11 +3691,11 @@ mod tests {
             bearer_token: None, bearer_token_stored: false, bearer_token_env_var: "DOCS_TOKEN".into(), oauth_client_id: String::new(), oauth_callback_url: String::new(), oauth_scopes: Vec::new(), oauth_client_secret: None, oauth_secret_stored: false, oauth_error: None, enabled: true,
         }];
         assert!(validate_mcp_servers(&servers).is_ok());
-        let config = thread_config(&ThreadOptions { root: Path::new("/repo"), provider: "openai", model: "gpt-5.6-terra", effort: "medium", mcp_url: "http://127.0.0.1:8080/mcp", developer_instructions: &developer_instructions("Explain in plain language.", ""), mode: ChatMode::Default, approval_mode: ApprovalMode::User, user_mcp_servers: &servers }, None);
+        let config = thread_config(&ThreadOptions { root: Path::new("/repo"), provider: "openai", model: "gpt-5.6-terra", effort: "medium", mcp_url: "http://127.0.0.1:8080/mcp", developer_instructions: &developer_instructions("Explain in plain language.", ""), mode: ChatMode::Default, approval_mode: ApprovalMode::User, user_mcp_servers: &servers }, None, true);
         assert_eq!(config["permissions"], ":workspace");
         assert_eq!(config["model"], "gpt-5.6-terra");
         assert_eq!(config["config"]["model_provider"], "openai");
-        let custom = thread_config(&ThreadOptions { root: Path::new("/repo"), provider: "openrouter", model: "custom-model", effort: "medium", mcp_url: "http://127.0.0.1:8080/mcp", developer_instructions: "Review the code.", mode: ChatMode::Default, approval_mode: ApprovalMode::AutoReview, user_mcp_servers: &[] }, None);
+        let custom = thread_config(&ThreadOptions { root: Path::new("/repo"), provider: "openrouter", model: "custom-model", effort: "medium", mcp_url: "http://127.0.0.1:8080/mcp", developer_instructions: "Review the code.", mode: ChatMode::Default, approval_mode: ApprovalMode::AutoReview, user_mcp_servers: &[] }, None, true);
         assert_eq!(custom["config"]["model_provider"], "openrouter");
         assert_eq!(config["approvalsReviewer"], "user");
         assert_eq!(custom["approvalsReviewer"], "auto_review");
