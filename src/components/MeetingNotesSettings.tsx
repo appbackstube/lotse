@@ -53,7 +53,7 @@ export function MeetingNotesSettings({ provider, providerName, models }: { provi
 
   return <section className="mt-10">
     <h2 className="mb-4 text-[17px] font-semibold">Meeting Notes</h2>
-    <div className="divide-y divide-[#294536] rounded-xl border border-[#294536] bg-[#111A15] px-5">
+    <div className="divide-y divide-[var(--ios-separator)] rounded-xl border border-[#294536] bg-[#111A15] px-5">
       <div className="flex flex-wrap items-center justify-between gap-5 py-5">
         <div><label htmlFor="meeting-language" className="font-semibold">Transcription language</label><p className="mt-1 text-sm text-[#7C9B88]">Apple Speech transcribes meetings on this Mac.</p></div>
         <select id="meeting-language" className="h-9 w-56 rounded-lg border border-[#294536] bg-[#050807] px-3" value={languages?.includes(language) ? language : meetingLanguage(languages ?? [])} disabled={saving || !languages?.length} onChange={event => void save(languageKey, event.currentTarget.value, setLanguage)}>

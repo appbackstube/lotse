@@ -6872,7 +6872,7 @@ function App() {
                 </div>
                 {!feedEnabled && workspaceNavigation.start === "feed" && <p className="pb-3 text-sm text-[#7C9B88]">Lotse opens Workspace while Feed is disabled.</p>}
                 <p className="border-t border-[#294536] pt-4 font-semibold">Tab order</p>
-                <ol aria-label="Main tab order" className="divide-y divide-[#294536] pb-2">
+                <ol aria-label="Main tab order" className="divide-y divide-[var(--ios-separator)] pb-2">
                   {workspaceNavigation.order.map((mode, index) => <li key={mode} className="flex items-center justify-between gap-3 py-2">
                     <span>{workspaceLabels[mode]}{mode === "feed" && !feedEnabled && <span className="ml-2 text-sm text-[#7C9B88]">Disabled</span>}</span>
                     <div className="flex gap-1">
