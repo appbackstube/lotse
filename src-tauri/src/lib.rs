@@ -3134,7 +3134,7 @@ fn task_changes_at(root: &Path, base_oid: &str, base_branch: Option<&str>) -> Re
         pending_files: !run_git(root, &["status", "--porcelain=v1", "-z"])?.is_empty(),
         committed_changes: !run_git(root, &["diff", "--name-only", "-z", &comparison_base, "HEAD"])?.is_empty(),
         head_oid: git_text(root, &["rev-parse", "HEAD^{commit}"])?,
-        squash_message: format!("Squash task: {}", git_text(root, &["log", "-1", "--format=%s", "HEAD"])?),
+        squash_message: git_text(root, &["log", "-1", "--format=%s", "HEAD"])?,
     })
 }
 
@@ -10171,7 +10171,7 @@ mod tests {
         let committed = task_changes_at(&task, &base, Some(&main)).unwrap();
         assert!(!committed.pending_files);
         assert!(committed.committed_changes);
-        assert_eq!(committed.squash_message, "Squash task: feature");
+        assert_eq!(committed.squash_message, "feature");
         assert_eq!(committed.comparison.files[0].path, "feature.txt");
         assert!(working_file_diff(&task, &base, None, "feature.txt".to_owned(), false).unwrap().hunks.iter().any(|hunk| hunk.rows.iter().any(|row| row.new.as_ref().is_some_and(|cell| cell.text == "second"))));
         let source = committed.head_oid;
