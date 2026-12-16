@@ -137,7 +137,7 @@ export function ApprovalsSettings() {
           <summary className="cursor-pointer text-sm font-semibold text-[#E8FFF0]">Tool rules · {Object.keys(draft.tools).length} exceptions</summary>
           <p className="text-xs leading-relaxed text-[#7C9B88]">Pre-allow skips Codex’s tool confirmation, not Lotse’s own safeguards. If approval prompts are disabled, a tool that needs confirmation may be blocked.</p>
           <Input aria-label="Search Lotse tools" placeholder="Search tools…" value={toolFilter} onChange={(event) => setToolFilter(event.currentTarget.value)} />
-          <div className="max-h-80 divide-y divide-[#294536] overflow-y-auto">
+          <div className="max-h-80 divide-y divide-[var(--ios-separator)] overflow-y-auto">
             {tools.length === 0 && <p className="py-3 text-xs text-[#7C9B88]">No matching tools.</p>}
             {tools.map((name) => {
               const rule = Object.prototype.hasOwnProperty.call(draft.tools, name) ? draft.tools[name] : undefined;
