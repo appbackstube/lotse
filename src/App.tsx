@@ -7139,7 +7139,7 @@ function App() {
             {telegram.error && <p role="alert" className="mt-3 text-sm text-[#FB7185]">{telegram.error}</p>}
           </div>
           <div hidden={settingsPage !== "credentials"} data-settings-page="credentials">
-            {browserSupported && <WebsiteCredentialsSettings />}
+            {browserSupported && settingsPage === "credentials" && <WebsiteCredentialsSettings />}
           </div>
           <div hidden={settingsPage !== "repository"} data-settings-page="repository">
             <section className="mt-10">

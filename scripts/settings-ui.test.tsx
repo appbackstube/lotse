@@ -16,6 +16,7 @@ Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 const repo = { rootPath: "/synthetic-settings", name: "Settings preview", currentBranch: "main", hasOrigin: true };
 const agent = { id: "owner", title: "Product Owner", prompt: "Clarify goals." };
 let feedEnabled = false;
+const websiteCredentialReads: string[] = [];
 let feedEntries = [{ id: "entry", taskId: "existing", taskTitle: "Original task", taskNumber: 7, agentName: "Reviewer", createdAt: 1797330000000, markdown: "**Status** ![external](https://example.com/image.png)" }];
 const taskControlAcknowledgements: { operationId: string; error: string | null; result: { id: string } | null }[] = [];
 const storage: Record<string, string> = {
@@ -29,6 +30,7 @@ const storage: Record<string, string> = {
 };
 mockWindows("main"); mockConvertFileSrc("macos");
 mockIPC(async (command, args: any) => {
+  if (command === "list_website_credentials") { websiteCredentialReads.push(command); return []; }
   if (command === "get_feed_enabled") return feedEnabled;
   if (command === "set_feed_enabled") { feedEnabled = args.enabled; await emit("feed-settings-changed", feedEnabled); return; }
   if (command === "list_feed_entries") return [...feedEntries];
@@ -180,8 +182,10 @@ try {
   const search = control("Search settings") as HTMLInputElement;
   await change(search, "  KEYCHAIN  ");
   check(document.querySelectorAll('.settings-nav button').length === 1 && nav("Website credentials"), "Search must match setting keywords, ignoring case and whitespace");
+  check(websiteCredentialReads.length === 0, "Opening or searching Settings must not read website credentials");
   await click(nav("Website credentials"));
   check(active()?.querySelector('form[aria-label="Website credential editor"]'), "Website credentials must be reachable");
+  check(websiteCredentialReads.length > 0, "Opening Website credentials must load entries");
   await change(search, "no-matching-setting");
   check(document.querySelector('.settings-search-empty')?.textContent === "No settings found.", "Empty search must explain missing results");
   await change(search, "");
