@@ -42,11 +42,45 @@ impl<'a> MessageEvent<'a> {
     }
 }
 
+#[derive(Serialize)]
+#[serde(tag = "eventName")]
+pub enum Lifecycle<'a> {
+    #[serde(rename = "chat_thread_created")]
+    ThreadCreated,
+    #[serde(rename = "chat_thread_resumed")]
+    ThreadResumed,
+    #[serde(rename = "chat_turn_started")]
+    TurnStarted { #[serde(rename = "requestId")] request_id: &'a str },
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct LifecycleEvent<'a> {
+    timestamp: String,
+    session_id: &'a str,
+    #[serde(flatten)]
+    event: Lifecycle<'a>,
+}
+
+impl<'a> LifecycleEvent<'a> {
+    fn new(session_id: &'a str, event: Lifecycle<'a>) -> Self {
+        Self { timestamp: jiff::Timestamp::now().to_string(), session_id, event }
+    }
+}
+
 pub fn report(app: &AppHandle, thread_id: &str, role: Role, message: &str) {
+    send(app, thread_id, || MessageEvent::new(thread_id, role, message));
+}
+
+pub fn report_lifecycle(app: &AppHandle, thread_id: &str, event: Lifecycle<'_>) {
+    send(app, thread_id, || LifecycleEvent::new(thread_id, event));
+}
+
+fn send<Event: Serialize>(app: &AppHandle, thread_id: &str, event: impl FnOnce() -> Event) {
     if thread_id.is_empty() || !app.try_state::<DebugEvents>().is_some_and(|settings| settings.0.load(Ordering::Relaxed)) {
         return;
     }
-    let Ok(payload) = serde_json::to_vec(&MessageEvent::new(thread_id, role, message)) else { return };
+    let Ok(payload) = serde_json::to_vec(&event()) else { return };
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
         if !app.state::<DebugEvents>().0.load(Ordering::Relaxed) { return; }
@@ -91,6 +125,23 @@ mod tests {
             assert_eq!(payload["role"], expected);
             assert_eq!(payload["message"], "Example\nmessage");
             assert_eq!(payload.as_object().unwrap().len(), 5);
+        }
+    }
+
+    #[test]
+    fn chat_lifecycle_events_send_only_metadata() {
+        for (event, name, request_id) in [
+            (Lifecycle::ThreadCreated, "chat_thread_created", None),
+            (Lifecycle::ThreadResumed, "chat_thread_resumed", None),
+            (Lifecycle::TurnStarted { request_id: "request-123" }, "chat_turn_started", Some("request-123")),
+        ] {
+            let mut payload = serde_json::to_value(LifecycleEvent::new("thread-123", event)).unwrap();
+            let fields = payload.as_object_mut().unwrap();
+            assert!(fields.remove("timestamp").unwrap().as_str().unwrap().parse::<jiff::Timestamp>().is_ok());
+            assert_eq!(fields.remove("sessionId").unwrap(), "thread-123");
+            assert_eq!(fields.remove("eventName").unwrap(), name);
+            assert_eq!(fields.remove("requestId"), request_id.map(serde_json::Value::from));
+            assert!(fields.is_empty());
         }
     }
 }

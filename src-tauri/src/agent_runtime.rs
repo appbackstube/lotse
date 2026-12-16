@@ -14,7 +14,7 @@ use std::{
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 use tauri::{ipc::Channel, AppHandle, Emitter, Manager};
-use crate::debug_events::{report as report_debug_message, Role as DebugRole};
+use crate::debug_events::{report as report_debug_message, report_lifecycle, Lifecycle as DebugLifecycle, Role as DebugRole};
 
 pub struct ChatStart<'a> {
     pub window_label: String,
@@ -1503,17 +1503,18 @@ impl AgentRuntime {
             }
         } else { prior_thread };
         let resuming = prior_thread.is_some();
-        let (thread_id, sent_instructions) = match prior_thread {
+        let (thread_id, sent_instructions, thread_event) = match prior_thread {
             Some(id) => {
                 let loaded_threads = self.request_for_generation(generation, "thread/loaded/list", json!({}), Duration::from_secs(20));
                 let include_instructions = !loaded_threads.as_ref().is_ok_and(|response| thread_is_loaded(response, &id));
                 match self.request_for_generation(generation, "thread/resume", thread_config(&options, Some(&id), include_instructions), Duration::from_secs(20)) {
-                    Ok(value) => (value.pointer("/thread/id").and_then(Value::as_str).unwrap_or(&id).to_owned(), include_instructions),
-                    Err(_) => (self.start_thread(&options, generation)?, true),
+                    Ok(value) => (value.pointer("/thread/id").and_then(Value::as_str).unwrap_or(&id).to_owned(), include_instructions, DebugLifecycle::ThreadResumed),
+                    Err(_) => (self.start_thread(&options, generation)?, true, DebugLifecycle::ThreadCreated),
                 }
             }
-            None => (self.start_thread(&options, generation)?, true),
+            None => (self.start_thread(&options, generation)?, true, DebugLifecycle::ThreadCreated),
         };
+        report_lifecycle(app, &thread_id, thread_event);
         if sent_instructions {
             report_debug_message(app, &thread_id, DebugRole::System, &developer_instructions);
         }
@@ -1553,6 +1554,7 @@ impl AgentRuntime {
         }
         drop(reservation);
         self.prepare_chat_goal(&request_id, generation, &goal, &goal_objective, resuming)?;
+        report_lifecycle(app, &thread_id, DebugLifecycle::TurnStarted { request_id: &request_id });
         let response = match self.request_with_status(
             "turn/start",
             turn_config(&thread_id, input, &request_id, &model, &effort, mode, approval_mode),

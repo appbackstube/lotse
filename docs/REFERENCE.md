@@ -129,7 +129,11 @@ When Lotse feels slow, open **Settings → Diagnostics → Save performance repo
 
 ## Local debug events
 
-**Settings → Diagnostics → Activate Debug Events** is off by default. When enabled, Lotse posts new chat messages to `http://localhost:3001/api/events`. Each `chat_message` event has an ISO 8601 `timestamp`, the thread ID as `sessionId`, a `role` (`user`, `system`, or `agent`), and the `message` text. System text includes instructions Lotse passes to its agent runtime. Lotse reports completed agent messages, not streaming fragments, and does not send chat history or attachment files.
+**Settings → Diagnostics → Activate Debug Events** is off by default. When enabled, Lotse posts chat events to `http://localhost:3001/api/events`. Each event has an ISO 8601 `timestamp`, the thread ID as `sessionId`, and an `eventName`:
+
+- `chat_message` also has a `role` (`user`, `system`, or `agent`) and the `message` text. System text includes instructions Lotse passes to its agent runtime. Lotse reports completed agent messages, not streaming fragments, and does not send chat history or attachment files.
+- `chat_thread_created` and `chat_thread_resumed` report successful Codex thread creation and resumption, respectively. If resumption fails and Lotse creates a new thread, it reports `chat_thread_created` instead.
+- `chat_turn_started` adds Lotse's `requestId` and is emitted before the initial turn-start request is sent to Codex. It does not imply that Codex accepted the request.
 
 Delivery is best-effort: if the local collector is unavailable, the chat continues and Lotse does not retry the event. The collector can store message contents. Use only with non-sensitive chats and do not expose an unauthenticated collector publicly.
 
