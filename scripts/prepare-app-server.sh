@@ -72,4 +72,8 @@ smoke_home=$(mktemp -d -t chaoticreview-app-server-smoke.XXXXXX)
 trap 'rm -rf "$smoke_home"' EXIT INT TERM
 printf '%s\n' 'cli_auth_credentials_store = "file"' 'mcp_oauth_credentials_store = "file"' '[mcp_servers.smoke]' 'url = "https://example.com/mcp"' '[mcp_servers.smoke.oauth]' 'client_id = "test-client"' 'client_secret_env_var = "TEST_MCP_OAUTH_SECRET"' > "$smoke_home/config.toml"
 { printf '%s\n' '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"clientInfo":{"name":"ChaoticReview","version":"0.1.0"},"capabilities":{"experimentalApi":true}}}' '{"jsonrpc":"2.0","method":"initialized","params":{}}'; sleep 2; } | CODEX_HOME="$smoke_home" "$out/codex-runtime-$dev_target/bin/codex-app-server" --strict-config > "$smoke_home/output.jsonl"
-grep -q '"id":1' "$smoke_home/output.jsonl"
+node -e '
+  const replies = require("node:fs").readFileSync(process.argv[1], "utf8").trim().split("\n");
+  const reply = replies.filter(Boolean).map(line => JSON.parse(line)).find(message => message.id === 1);
+  if (!reply?.result) throw new Error(`Codex initialize failed: ${JSON.stringify(reply)}`);
+' "$smoke_home/output.jsonl"

@@ -215,7 +215,7 @@ GitHub attachment images use authenticated Markdown rendering to obtain temporar
 
 ## Small macOS DMGs
 
-Run `scripts/prepare-app-server.sh` once to fetch the verified Codex 0.163 runtimes and build the Lotse OAuth patch for both Mac architectures. The script installs the required Rust targets.
+Run `scripts/prepare-app-server.sh` once to fetch the verified Codex 0.178.0 runtimes and build the Lotse OAuth patch for both Mac architectures. The script installs the required Rust targets.
 
 For one architecture only, pass `aarch64-apple-darwin` or `x86_64-apple-darwin` to `sh scripts/prepare-app-server.sh`.
 

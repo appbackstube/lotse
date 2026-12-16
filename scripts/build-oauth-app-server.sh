@@ -15,11 +15,13 @@ root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 source_dir=$(mktemp -d -t chaoticreview-codex-oauth.XXXXXX)
 trap 'rm -rf "$source_dir"' EXIT INT TERM
 
-git clone --quiet --depth 1 --branch rust-v0.163.0 https://github.com/openai/codex.git "$source_dir"
-test "$(git -C "$source_dir" rev-parse HEAD)" = 83086188ae0614bd882818ff1aa23f3194962012
-git -C "$source_dir" apply "$root/scripts/patches/codex-oauth-env-v0.163.0.patch"
+git clone --quiet --depth 1 --branch rust-v0.178.0 https://github.com/openai/codex.git "$source_dir"
+test "$(git -C "$source_dir" rev-parse HEAD)" = 1009efd55b938f3e7c7e04d2ca19e4e54b2d389d
+git -C "$source_dir" apply "$root/scripts/patches/codex-oauth-env-v0.178.0.patch"
 
 (cd "$source_dir/codex-rs" && rustup target add "$@")
+export CARGO_NET_GIT_FETCH_WITH_CLI="${CARGO_NET_GIT_FETCH_WITH_CLI:-true}"
+(cd "$source_dir/codex-rs" && cargo update --workspace)
 for target in "$@"; do
   (cd "$source_dir/codex-rs" && cargo build --release --locked -p codex-app-server --target "$target")
   install -m 755 "$source_dir/codex-rs/target/$target/release/codex-app-server" \

@@ -1,0 +1,488 @@
+diff --git a/codex-rs/app-server-protocol/src/protocol/common.rs b/codex-rs/app-server-protocol/src/protocol/common.rs
+index c2be5ba..1cb6e82 100644
+--- a/codex-rs/app-server-protocol/src/protocol/common.rs
++++ b/codex-rs/app-server-protocol/src/protocol/common.rs
+@@ -1413,6 +1413,12 @@ client_request_definitions! {
+         response: v2::McpServerOauthLoginResponse,
+     },
+ 
++    McpServerOauthCancel => "mcpServer/oauth/cancel" {
++        params: v2::McpServerOauthCancelParams,
++        serialization: mcp_oauth_server(params.name),
++        response: v2::McpServerOauthCancelResponse,
++    },
++
+     McpServerRefresh => "config/mcpServer/reload" {
+         params: #[ts(type = "undefined")] #[serde(skip_serializing_if = "Option::is_none")] Option<()>,
+         serialization: global("mcp-registry"),
+diff --git a/codex-rs/app-server-protocol/src/protocol/v2/mcp.rs b/codex-rs/app-server-protocol/src/protocol/v2/mcp.rs
+index e98ccb9..79aae2f 100644
+--- a/codex-rs/app-server-protocol/src/protocol/v2/mcp.rs
++++ b/codex-rs/app-server-protocol/src/protocol/v2/mcp.rs
+@@ -317,6 +317,18 @@ pub struct McpServerRefreshParams {}
+ #[ts(export_to = "v2/")]
+ pub struct McpServerRefreshResponse {}
+ 
++#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, JsonSchema, TS)]
++#[serde(rename_all = "camelCase")]
++#[ts(export_to = "v2/")]
++pub struct McpServerOauthCancelParams {
++    pub name: String,
++    pub login_id: String,
++}
++
++#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, JsonSchema, TS)]
++#[ts(export_to = "v2/")]
++pub struct McpServerOauthCancelResponse {}
++
+ #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, JsonSchema, TS)]
+ #[serde(rename_all = "camelCase")]
+ #[ts(export_to = "v2/")]
+diff --git a/codex-rs/app-server/src/message_processor.rs b/codex-rs/app-server/src/message_processor.rs
+index fb382fc..1235764 100644
+--- a/codex-rs/app-server/src/message_processor.rs
++++ b/codex-rs/app-server/src/message_processor.rs
+@@ -1976,6 +1976,9 @@ impl MessageProcessor {
+             ClientRequest::McpServerRefresh { params, .. } => {
+                 self.mcp_processor.mcp_server_refresh(params).await
+             }
++            ClientRequest::McpServerOauthCancel { params, .. } => {
++                self.mcp_processor.mcp_server_oauth_cancel(params).await
++            }
+             ClientRequest::McpServerStatusList { params, .. } => {
+                 self.mcp_processor
+                     .mcp_server_status_list(&request_id, params)
+diff --git a/codex-rs/app-server/src/request_processors.rs b/codex-rs/app-server/src/request_processors.rs
+index f4d5966..70bb0fb 100644
+--- a/codex-rs/app-server/src/request_processors.rs
++++ b/codex-rs/app-server/src/request_processors.rs
+@@ -115,6 +115,8 @@ use codex_app_server_protocol::MarketplaceUpgradeParams;
+ use codex_app_server_protocol::MarketplaceUpgradeResponse;
+ use codex_app_server_protocol::McpResourceReadParams;
+ use codex_app_server_protocol::McpResourceReadResponse;
++use codex_app_server_protocol::McpServerOauthCancelParams;
++use codex_app_server_protocol::McpServerOauthCancelResponse;
+ use codex_app_server_protocol::McpServerOauthClientRegistration;
+ use codex_app_server_protocol::McpServerOauthLoginCompletedNotification;
+ use codex_app_server_protocol::McpServerOauthLoginParams;
+diff --git a/codex-rs/app-server/src/request_processors/mcp_processor.rs b/codex-rs/app-server/src/request_processors/mcp_processor.rs
+index 2348848..aa350d9 100644
+--- a/codex-rs/app-server/src/request_processors/mcp_processor.rs
++++ b/codex-rs/app-server/src/request_processors/mcp_processor.rs
+@@ -32,6 +32,7 @@ pub(crate) struct McpRequestProcessor {
+     config_manager: ConfigManager,
+     account_processor: Arc<AccountRequestProcessor>,
+     pub(super) thread_state_manager: ThreadStateManager,
++    oauth_logins: Arc<Mutex<HashMap<String, (String, tokio::task::JoinHandle<()>)>>>,
+ }
+ 
+ impl McpRequestProcessor {
+@@ -50,6 +51,7 @@ impl McpRequestProcessor {
+             config_manager,
+             account_processor,
+             thread_state_manager,
++            oauth_logins: Arc::new(Mutex::new(HashMap::new())),
+         }
+     }
+ 
+@@ -62,6 +64,28 @@ impl McpRequestProcessor {
+             .map(|response| Some(response.into()))
+     }
+ 
++    pub(crate) async fn mcp_server_oauth_cancel(
++        &self,
++        params: McpServerOauthCancelParams,
++    ) -> Result<Option<ClientResponsePayload>, JSONRPCErrorError> {
++        let pending = {
++            let mut logins = self.oauth_logins.lock().await;
++            if logins
++                .get(&params.name)
++                .is_some_and(|(id, _)| params.login_id.is_empty() || id == &params.login_id)
++            {
++                logins.remove(&params.name)
++            } else {
++                None
++            }
++        };
++        if let Some((_, task)) = pending {
++            task.abort();
++            let _ = task.await;
++        }
++        Ok(Some(McpServerOauthCancelResponse {}.into()))
++    }
++
+     pub(crate) fn mcp_server_refresh(
+         &self,
+         params: Option<()>,
+@@ -169,6 +193,15 @@ impl McpRequestProcessor {
+             scopes,
+             timeout_secs,
+         } = params;
++        let mut pending_logins = self.oauth_logins.lock().await;
++        if pending_logins
++            .get(&name)
++            .is_some_and(|(_, task)| !task.is_finished())
++        {
++            return Err(invalid_request(format!(
++                "Sign-in for '{name}' is already pending; cancel it before retrying."
++            )));
++        }
+         let (mcp_config, runtime_context, guard) = match thread_id.as_deref() {
+             Some(thread_id) => {
+                 let (thread, guard) = self.load_thread(thread_id).await?;
+@@ -383,8 +416,9 @@ impl McpRequestProcessor {
+         let notification_login_id = login_id.clone();
+         let outgoing = Arc::clone(&self.outgoing);
+         let thread_manager = Arc::clone(&self.thread_manager);
++        let oauth_logins = Arc::clone(&self.oauth_logins);
+ 
+-        tokio::spawn(async move {
++        let task = tokio::spawn(async move {
+             let (success, error) = match completion.await {
+                 Ok(()) => (true, None),
+                 Err(err) => (false, Some(err.to_string())),
+@@ -395,6 +429,14 @@ impl McpRequestProcessor {
+                     .await;
+             }
+ 
++            let mut logins = oauth_logins.lock().await;
++            if logins
++                .get(&notification_name)
++                .is_some_and(|(id, _)| id == &notification_login_id)
++            {
++                logins.remove(&notification_name);
++            }
++            drop(logins);
+             let notification = ServerNotification::McpServerOauthLoginCompleted(
+                 McpServerOauthLoginCompletedNotification {
+                     name: notification_name,
+@@ -406,6 +448,7 @@ impl McpRequestProcessor {
+             );
+             outgoing.send_server_notification(notification).await;
+         });
++        pending_logins.insert(name, (login_id.clone(), task));
+ 
+         Ok(McpServerOauthLoginResponse {
+             authorization_url,
+diff --git a/codex-rs/codex-mcp/src/server.rs b/codex-rs/codex-mcp/src/server.rs
+index cf46287..64893c9 100644
+--- a/codex-rs/codex-mcp/src/server.rs
++++ b/codex-rs/codex-mcp/src/server.rs
+@@ -397,6 +397,8 @@ impl McpServerConnectionIdentity {
+                 == other.oauth_config.as_ref().and_then(|oauth| oauth.client_id.as_ref())
+             && self.oauth_config.as_ref().and_then(|oauth| oauth.client_secret.as_ref())
+                 == other.oauth_config.as_ref().and_then(|oauth| oauth.client_secret.as_ref())
++            && self.oauth_config.as_ref().and_then(|oauth| oauth.client_secret_env_var.as_ref())
++                == other.oauth_config.as_ref().and_then(|oauth| oauth.client_secret_env_var.as_ref())
+             && same_resolved_environment(&self.resolved_environment, &other.resolved_environment)
+             && self.local_stdio_fallback_cwd == other.local_stdio_fallback_cwd
+             && self.referenced_environment_variables == other.referenced_environment_variables
+diff --git a/codex-rs/config/src/mcp_ema.rs b/codex-rs/config/src/mcp_ema.rs
+index f53ab45..80a3dab 100644
+--- a/codex-rs/config/src/mcp_ema.rs
++++ b/codex-rs/config/src/mcp_ema.rs
+@@ -268,6 +268,13 @@ impl McpServerConfig {
+         if !self.is_local_environment() {
+             return Err("ema_auth requires a host-owned MCP connection");
+         }
++        if self
++            .oauth
++            .as_ref()
++            .is_some_and(|oauth| oauth.client_secret_env_var.is_some())
++        {
++            return Err("ema_auth cannot be combined with oauth.client_secret_env_var");
++        }
+         if let Some(secret) = self.oauth_client_secret() {
+             if secret.trim().is_empty() {
+                 return Err("ema_auth oauth.client_secret must not be empty");
+diff --git a/codex-rs/config/src/mcp_types.rs b/codex-rs/config/src/mcp_types.rs
+index 03ffd20..4c9a621 100644
+--- a/codex-rs/config/src/mcp_types.rs
++++ b/codex-rs/config/src/mcp_types.rs
+@@ -168,6 +168,9 @@ pub struct McpServerOAuthConfig {
+     #[serde(default, skip_serializing_if = "Option::is_none")]
+     pub client_secret: Option<RedactedString>,
+ 
++    #[serde(default, skip_serializing_if = "Option::is_none")]
++    pub client_secret_env_var: Option<String>,
++
+     /// Registered EMA client authentication method. Defaults to client_secret_basic
+     /// when a secret is configured; requires a client secret.
+     #[serde(default, skip_serializing_if = "Option::is_none")]
+@@ -601,6 +604,22 @@ impl TryFrom<RawMcpServerConfig> for McpServerConfig {
+                 return Err("oauth.client_secret requires oauth.client_id".to_string());
+             }
+         }
++        if let Some(oauth) = &oauth
++            && let Some(name) = &oauth.client_secret_env_var
++        {
++            let mut chars = name.chars();
++            if !matches!(chars.next(), Some('a'..='z' | 'A'..='Z' | '_'))
++                || !chars.all(|ch| ch.is_ascii_alphanumeric() || ch == '_')
++            {
++                return Err("oauth.client_secret_env_var must be an environment variable name".to_string());
++            }
++            if oauth.client_secret.is_some() {
++                return Err("oauth.client_secret and oauth.client_secret_env_var are mutually exclusive".to_string());
++            }
++            if oauth.client_id.as_deref().is_none_or(|id| id.trim().is_empty()) {
++                return Err("oauth.client_secret_env_var requires oauth.client_id".to_string());
++            }
++        }
+         if let Some(oauth) = &oauth
+             && oauth.token_endpoint_auth_method.is_some()
+         {
+diff --git a/codex-rs/config/src/mcp_types_tests.rs b/codex-rs/config/src/mcp_types_tests.rs
+index fab2eda..a096474 100644
+--- a/codex-rs/config/src/mcp_types_tests.rs
++++ b/codex-rs/config/src/mcp_types_tests.rs
+@@ -472,6 +472,23 @@ fn oauth_client_secret_requires_nonempty_secret_and_client_id() {
+     }
+ }
+ 
++#[test]
++fn oauth_client_secret_env_reference_round_trips_without_secret() {
++    let cfg: McpServerConfig = toml::from_str(
++        "url = \"https://example.com/mcp\"\n[oauth]\nclient_id = \"client\"\nclient_secret_env_var = \"MCP_CLIENT_SECRET\"\n",
++    )
++    .expect("deserialize environment-backed client secret");
++    let oauth = cfg.oauth.as_ref().unwrap();
++    assert_eq!(
++        oauth.client_secret_env_var.as_deref(),
++        Some("MCP_CLIENT_SECRET")
++    );
++    assert!(oauth.client_secret.is_none());
++    let encoded = toml::to_string(&cfg).unwrap();
++    assert!(encoded.contains("client_secret_env_var = \"MCP_CLIENT_SECRET\""));
++    assert!(!encoded.contains("client_secret ="));
++}
++
+ #[test]
+ fn oauth_callback_port_prefers_server_port_over_global_port() {
+     let cfg: McpServerConfig = toml::from_str(
+diff --git a/codex-rs/core/src/config/edit/document_helpers.rs b/codex-rs/core/src/config/edit/document_helpers.rs
+index a919d06..56aa0c7 100644
+--- a/codex-rs/core/src/config/edit/document_helpers.rs
++++ b/codex-rs/core/src/config/edit/document_helpers.rs
+@@ -173,6 +173,9 @@ pub(super) fn serialize_mcp_server_table(config: &McpServerConfig) -> anyhow::Re
+         if let Some(client_secret) = &oauth.client_secret {
+             oauth_table["client_secret"] = value(client_secret.as_str());
+         }
++        if let Some(name) = &oauth.client_secret_env_var {
++            oauth_table["client_secret_env_var"] = value(name.clone());
++        }
+         if let Some(method) = oauth.token_endpoint_auth_method {
+             oauth_table["token_endpoint_auth_method"] = value(method.as_str());
+         }
+diff --git a/codex-rs/protocol/src/shell_environment.rs b/codex-rs/protocol/src/shell_environment.rs
+index 833800c..9a4a037 100644
+--- a/codex-rs/protocol/src/shell_environment.rs
++++ b/codex-rs/protocol/src/shell_environment.rs
+@@ -29,9 +29,11 @@ pub const NON_INHERITABLE_ENV_VARS: &[&str] = &[
+ ];
+ 
+ pub fn is_non_inheritable_env_var(name: &str) -> bool {
+-    NON_INHERITABLE_ENV_VARS
+-        .iter()
+-        .any(|restricted| restricted.eq_ignore_ascii_case(name))
++    name.to_ascii_uppercase()
++        .starts_with("CHAOTICREVIEW_MCP_OAUTH_")
++        || NON_INHERITABLE_ENV_VARS
++            .iter()
++            .any(|restricted| restricted.eq_ignore_ascii_case(name))
+ }
+ 
+ pub fn set_tool_call_id_env_var(env: &mut HashMap<String, String>, tool_call_id: Option<&str>) {
+diff --git a/codex-rs/protocol/src/shell_environment_tests.rs b/codex-rs/protocol/src/shell_environment_tests.rs
+index 3249254..b3744ef 100644
+--- a/codex-rs/protocol/src/shell_environment_tests.rs
++++ b/codex-rs/protocol/src/shell_environment_tests.rs
+@@ -57,6 +57,10 @@ fn tool_call_id_replaces_platform_equivalent_names() {
+ fn non_inheritable_environment_is_removed_after_policy_overrides() {
+     let vars = [
+         ("SAFE".to_string(), "inherited".to_string()),
++        (
++            "CHAOTICREVIEW_MCP_OAUTH_736C61636B_SECRET".into(),
++            "synthetic-oauth-secret".into(),
++        ),
+         (
+             "codex_guardian_decisions_api_key".into(),
+             "synthetic-inherited-key".into(),
+@@ -86,6 +90,10 @@ fn non_inheritable_environment_is_removed_after_policy_overrides() {
+         ignore_default_excludes: true,
+         r#set: HashMap::from([
+             ("SAFE".to_string(), "override".to_string()),
++            (
++                "chaoticreview_mcp_oauth_74657374_secret".into(),
++                "synthetic-override".into(),
++            ),
+             (
+                 "CODEX_GUARDIAN_DECISIONS_API_KEY".into(),
+                 "synthetic-override-key".into(),
+diff --git a/codex-rs/rmcp-client/src/oauth.rs b/codex-rs/rmcp-client/src/oauth.rs
+index f62dd4d..e655ef0 100644
+--- a/codex-rs/rmcp-client/src/oauth.rs
++++ b/codex-rs/rmcp-client/src/oauth.rs
+@@ -102,7 +102,7 @@ use self::resolved_store::try_resolve_oauth_tokens_from_store_policy;
+ pub(crate) use self::runtime::OAuthRuntime;
+ pub(crate) use self::transport::OAuthStreamableHttpClient;
+ 
+-const KEYRING_SERVICE: &str = "Codex MCP Credentials";
++const KEYRING_SERVICE: &str = "Lotse MCP Credentials";
+ const MCP_OAUTH_SECRET_PREFIX: &str = "MCP_OAUTH";
+ const REFRESH_SKEW_MILLIS: u64 = 30_000;
+ 
+diff --git a/codex-rs/rmcp-client/src/oauth_client_credentials.rs b/codex-rs/rmcp-client/src/oauth_client_credentials.rs
+index 8b11ba8..cd9807a 100644
+--- a/codex-rs/rmcp-client/src/oauth_client_credentials.rs
++++ b/codex-rs/rmcp-client/src/oauth_client_credentials.rs
+@@ -21,9 +21,23 @@ impl OAuthClientCredentials {
+         let client_id = config
+             .and_then(|config| config.client_id.clone())
+             .filter(|id| !id.trim().is_empty());
+-        let client_secret = config
+-            .and_then(|config| config.client_secret.as_ref())
+-            .map(|secret| ClientSecret::new(secret.to_string()));
++        let client_secret = match config {
++            Some(config) if config.client_secret_env_var.is_some() => {
++                let name = config.client_secret_env_var.as_ref().unwrap();
++                let secret = std::env::var(name).with_context(|| {
++                    format!("MCP OAuth client secret environment variable {name} is unavailable")
++                })?;
++                if secret.is_empty() {
++                    bail!("MCP OAuth client secret environment variable {name} is empty");
++                }
++                Some(ClientSecret::new(secret))
++            }
++            Some(config) => config
++                .client_secret
++                .as_ref()
++                .map(|secret| ClientSecret::new(secret.to_string())),
++            None => None,
++        };
+         if client_secret.is_some() && client_id.is_none() {
+             bail!("MCP OAuth client_secret requires a nonempty client_id");
+         }
+@@ -66,3 +80,20 @@ impl OAuthClientCredentials {
+         Ok(())
+     }
+ }
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    #[test]
++    fn resolves_secret_from_environment() {
++        let expected = std::env::var("PATH").expect("test environment has PATH");
++        let config = McpServerOAuthConfig {
++            client_id: Some("test-client".into()),
++            client_secret_env_var: Some("PATH".into()),
++            ..Default::default()
++        };
++        let result = OAuthClientCredentials::resolve(Some(&config)).unwrap();
++        assert_eq!(result.client_secret.unwrap().secret().as_str(), expected.as_str());
++    }
++}
+diff --git a/codex-rs/rmcp-client/src/perform_oauth_login.rs b/codex-rs/rmcp-client/src/perform_oauth_login.rs
+index 134fc22..f29861b 100644
+--- a/codex-rs/rmcp-client/src/perform_oauth_login.rs
++++ b/codex-rs/rmcp-client/src/perform_oauth_login.rs
+@@ -40,7 +40,6 @@ use crate::http_client_adapter::StreamableHttpRedirectMode;
+ use crate::oauth::compute_expires_at_millis;
+ use crate::oauth::ensure_oauth_storage_enabled;
+ use crate::oauth::validate_authorization_server_endpoints;
+-use crate::oauth_callback::McpOAuthCallbackMode;
+ use crate::oauth_callback::append_callback_id_to_redirect_uri;
+ use crate::oauth_callback::callback_id_from_server_url;
+ use crate::oauth_callback::callback_mode;
+@@ -661,16 +660,6 @@ impl OauthLoginFlow {
+             (None, callback_port)
+         };
+         let callback_id = callback_id_from_server_url(server_url)?;
+-        let configured_callback = if oauth_client_id.is_some() {
+-            callback_url
+-                .map(|callback_url| {
+-                    Url::parse(callback_url)
+-                        .with_context(|| format!("invalid MCP OAuth callback URL `{callback_url}`"))
+-                })
+-                .transpose()?
+-        } else {
+-            None
+-        };
+ 
+         let OAuthHttpContext {
+             http_headers,
+@@ -714,25 +703,16 @@ impl OauthLoginFlow {
+             .as_ref()
+             .map(|(_, metadata)| callback_mode(metadata))
+             .transpose()?;
+-        let use_legacy_fallback = !is_enterprise_idp
+-            && registered_callback_mode == Some(McpOAuthCallbackMode::CallbackSpecific)
+-            && configured_callback.as_ref().is_some_and(|callback_url| {
+-                callback_url
+-                    .path_segments()
+-                    .and_then(|mut segments| segments.next_back())
+-                    != Some(callback_id.as_str())
+-            });
+-        let callback_url = if use_legacy_fallback {
+-            // Any preregistered client's callback can lack its required ID when
+-            // the authorization server does not support issuer binding. This
+-            // especially affects plugins, whose callbacks are configured before
+-            // metadata discovery. Preserve compatibility and avoid making every
+-            // login fail by using the global/default callback instead; its
+-            // required server-specific callback ID is appended below.
+-            global_callback_url
+-        } else {
+-            callback_url
+-        };
++        let configured_callback = callback_url
++            .or(global_callback_url)
++            .map(|url| match registered_callback_mode {
++                Some(mode) if !is_enterprise_idp => {
++                    resolve_mcp_oauth_callback_url(server_url, Some(url), mode)
++                }
++                _ => Ok(url.to_string()),
++            })
++            .transpose()?;
++        let callback_url = configured_callback.as_deref();
+ 
+         let bind_ip = match enterprise_bind_ip {
+             Some(ip) => ip,
+@@ -746,8 +726,7 @@ impl OauthLoginFlow {
+             match Server::http(bind_addr) {
+                 Ok(server) => break Arc::new(server),
+                 Err(err)
+-                    if is_enterprise_idp
+-                        && callback_port.is_some()
++                    if callback_port.is_some()
+                         && err
+                             .downcast_ref::<std::io::Error>()
+                             .is_some_and(|err| err.kind() == std::io::ErrorKind::AddrInUse)
+@@ -793,7 +772,7 @@ impl OauthLoginFlow {
+                     Some(&redirect_uri),
+                     callback_mode(&metadata)?,
+                 )?
+-            } else if callback_url.is_some() && !use_legacy_fallback {
++            } else if callback_url.is_some() {
+                 redirect_uri
+             } else {
+                 append_callback_id_to_redirect_uri(&redirect_uri, &callback_id)?
+@@ -940,10 +919,15 @@ impl OauthLoginFlow {
+ 
+     fn spawn(self) -> oneshot::Receiver<Result<()>> {
+         let server_name = self.server_name.clone();
+-        let (tx, rx) = oneshot::channel();
++        let (mut tx, rx) = oneshot::channel();
+ 
+         let task = async move {
+-            let result = self.finish(/*emit_browser_url*/ false).await;
++            // Dropping the consumer must cancel the listener as well as the notification waiter.
++            let result = tokio::select! {
++                biased;
++                _ = tx.closed() => return,
++                result = self.finish(/*emit_browser_url*/ false) => result,
++            };
+             if let Err(err) = &result {
+                 eprintln!("Failed to complete OAuth login for '{server_name}': {err:#}");
+             }
