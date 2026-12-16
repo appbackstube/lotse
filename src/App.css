@@ -489,9 +489,8 @@ textarea:focus-visible {
 }
 .workspace-mode-button:hover { color: var(--ios-label); }
 .workspace-mode-button[aria-pressed="true"] {
-  background: var(--ios-elevated-background);
+  background: var(--ios-fill-strong);
   color: var(--ios-label);
-  box-shadow: 0 1px 2px color-mix(in srgb, var(--ios-label) 12%, transparent);
 }
 .ios-file-toolbar {
   display: grid;
