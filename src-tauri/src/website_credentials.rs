@@ -215,7 +215,7 @@ fn update(vault: &mut Vault, update: Update) -> Result<(), String> {
     Ok(())
 }
 
-fn settings_origin(label: &str, url: &reqwest::Url, development: bool) -> bool {
+pub(super) fn settings_origin(label: &str, url: &reqwest::Url, development: bool) -> bool {
     let local = url.scheme() == "tauri" && url.host_str() == Some("localhost");
     let development = development && url.origin().ascii_serialization() == "http://localhost:1430";
     (label == "main" || label.starts_with("review-")) && (local || development)

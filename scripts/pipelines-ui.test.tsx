@@ -102,12 +102,10 @@ try {
   await fileStore.flush();
   check(JSON.parse(storage[pipelinesStorageKey])[0].steps.length === 2, 'Designer edits must persist');
   await click(button('Close settings')); await click(button('Tasks')); await click(button('Existing task'));
-  await click(document.querySelector<HTMLElement>('[aria-label="Approval mode"]'));
-  await click([...document.querySelectorAll<HTMLElement>('[role="option"]')].find((element) => visible(element) && element.textContent === 'Ask for approval'));
   await start();
   check(sends.length === 1 && sends[0].prompt === 'Inspect the task.', 'Plus menu must start the first message');
   check(sends[0].agentPrompt === agent.prompt && sends[0].agentThreadId === 'existing-thread', 'Same role must reuse the thread');
-  check(sends[0].approvalMode === 'auto_review', 'The first pipeline role must use its approval mode');
+  check(!('approvalMode' in sends[0]), 'The first pipeline role must use central settings');
   check(queue().length === 4, 'The in-flight message must stay durable until completion');
   await act(async () => { window.dispatchEvent(new StorageEvent('storage', { key: chatQueueStorageKey })); }); await settle();
   check(button('Pause') && !button('Resume'), 'A queue update from another window must not pause the running pipeline');
@@ -122,7 +120,7 @@ try {
   await event(2, 'assistantMessageCompleted', { finalText: 'Implementation verified.' }); await event(2, 'completed');
   check(sends.length === 4 && sends[3].agentPrompt === reviewer.prompt && sends[3].agentThreadId === null, 'Role switch must start a fresh reviewer thread');
   check(sends[3].model === 'review-model' && sends[3].effort === 'high', 'A pipeline role switch must use the role model and effort');
-  check(sends[3].approvalMode === 'yolo' && storedTask().chatAgent.approvalMode === 'yolo', 'The reviewer mode must reach execution and persist with the role');
+  check(!('approvalMode' in sends[3]) && !('approvalMode' in storedTask().chatAgent), 'The reviewer legacy override must not reach execution or persist');
   check(storedTask().chatModel === 'review-model' && storedTask().chatEffort === 'high', 'A pipeline role switch must update the task chat configuration');
   check(button('Model and effort')?.textContent?.includes('Review model') && button('Model and effort')?.textContent?.includes('High'), 'The task chat must display the selected pipeline role configuration');
   check(sends[3].prompt.includes('Implementation verified.') && sends[3].prompt.includes('Plan ready.'), 'Handoff must include previous results');
@@ -138,7 +136,7 @@ try {
   await event(3, 'completed');
   await click(button('Resume'));
   check(sends[4].model === 'review-model' && sends[4].effort === 'high', 'Queued pipeline messages must keep their saved configuration');
-  check(sends[4].approvalMode === 'yolo', 'Every queued message must retain the role approval mode');
+  check(!('approvalMode' in sends[4]), 'Queued messages must use central settings');
   check(storedTask().chatModel === 'gpt-5.6-terra' && storedTask().chatEffort === 'low', 'A repeated pipeline role must not overwrite manual chat settings');
   await event(4, 'completed'); check(!queue().length && !document.querySelector('.pipeline-run-card'), 'Completion must clear the pipeline');
   await edit('Review Agent message', 'Follow up manually.'); await click(button('Send Review Agent message'));

@@ -86,6 +86,8 @@ Sketch in **Draw**, ask the agent for an interactive HTML prototype in **Sandbox
 
 Add local or remote MCP servers to give agents access to the tools and documentation you use. Connect GitHub Inbox to import issues and pull requests as linked tasks. Imported tasks remain local: later edits do not sync in either direction.
 
+Under **Settings → Approvals & Access**, configure when Codex can request approval, who reviews requests, and which file paths and network access sandboxed commands receive. Set a default and tool exceptions for Lotse’s built-in MCP server; external servers keep their existing policies. Save while Codex is idle. New and resumed chats, agents, and pipeline steps use the same settings on their next turn. Older per-chat and per-agent approval choices are ignored rather than migrated to broader access.
+
 Repository memory keeps reusable project knowledge available for future conversations. Saved roles and playbooks are shared across repositories in the app.
 
 ### Record and transcribe locally

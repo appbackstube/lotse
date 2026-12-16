@@ -16,6 +16,8 @@ Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 const repo = { rootPath: "/synthetic-settings", name: "Settings preview", currentBranch: "main", hasOrigin: true };
 const agent = { id: "owner", title: "Product Owner", prompt: "Clarify goals." };
 let feedEnabled = false;
+const defaultApprovals = { prompts: "on_request", reviewer: "user", categories: {}, files: "workspace", network: false, paths: [], serverDefault: null, tools: {} };
+let approvalSettings = defaultApprovals;
 const websiteCredentialReads: string[] = [];
 let feedEntries = [{ id: "entry", taskId: "existing", taskTitle: "Original task", taskNumber: 7, agentName: "Reviewer", createdAt: 1797330000000, markdown: "**Status** ![external](https://example.com/image.png)" }];
 const taskControlAcknowledgements: { operationId: string; error: string | null; result: { id: string } | null }[] = [];
@@ -30,6 +32,8 @@ const storage: Record<string, string> = {
 };
 mockWindows("main"); mockConvertFileSrc("macos");
 mockIPC(async (command, args: any) => {
+  if (command === "save_approval_settings") approvalSettings = args.settings;
+  if (command === "load_approval_settings" || command === "save_approval_settings") return { settings: approvalSettings, toolNames: ["get_task_sandbox", "update_task_sandbox"], builtInApprovals: {} };
   if (command === "list_website_credentials") { websiteCredentialReads.push(command); return []; }
   if (command === "get_feed_enabled") return feedEnabled;
   if (command === "set_feed_enabled") { feedEnabled = args.enabled; await emit("feed-settings-changed", feedEnabled); return; }
@@ -312,18 +316,33 @@ try {
   check(JSON.parse(storage[taskStorageKey(repo.rootPath)]).find((task: any) => task.title === "Custom workflow task")?.manualStatus === "inbox", "Deleting a status must move its tasks to the chosen replacement");
   check(loadTaskStatuses(repo.rootPath).defaultStatus === "inbox", "Deleting the default must replace it");
   check((control("Delete Done") as HTMLButtonElement)?.disabled, "Completion status must remain available for completed tasks");
-  await click(nav("Agent preferences"));
-  await click(control("Default approval mode"));
-  await click([...document.querySelectorAll<HTMLElement>('[role="option"]')].find((item) => item.textContent === "YOLO mode"));
-  await fileStore.flush();
-  check(storage["chaoticreview.approval-reviewer-default"] === "yolo", "YOLO default must persist");
+  const chooseApprovalOption = async (label: string, value: string) => {
+    await click(control(label));
+    await click([...document.querySelectorAll<HTMLElement>('[role="option"]')].find((item) => item.textContent === value));
+  };
+  const approvalsButton = (text: string) => [...active()!.querySelectorAll<HTMLButtonElement>("button")].find((button) => button.textContent?.trim() === text);
+  await click(nav("Approvals & Access"));
+  await chooseApprovalOption("Approval prompts", "Don’t request approval");
+  check(active()?.textContent?.includes("does not grant more access"), "Never ask must explain that it does not grant access");
+  await chooseApprovalOption("File access", "Custom profile");
+  await click(approvalsButton("Add path"));
+  await change(control("Path 1") as HTMLInputElement, "/tmp/work");
+  await chooseApprovalOption("Access for path 1", "Read and write");
+  await click(approvalsButton("Add path"));
+  await change(control("Path 2") as HTMLInputElement, "/tmp/work/private");
+  await chooseApprovalOption("Access for path 2", "Block access");
+  await chooseApprovalOption("Network access", "Allow network access");
+  await click(active()?.querySelector<HTMLElement>("summary"));
+  await chooseApprovalOption("Approval rule for get_task_sandbox", "Pre-allow");
+  await chooseApprovalOption("Approval rule for update_task_sandbox", "Require confirmation");
+  await click(approvalsButton("Save settings"));
+  check(approvalSettings.prompts === "never" && approvalSettings.network && approvalSettings.paths.length === 2, "Central settings must save both path rules and independent network access");
+  check(JSON.stringify(approvalSettings.tools) === JSON.stringify({ get_task_sandbox: "approve", update_task_sandbox: "prompt" }), `The two tool rules must save independently: ${JSON.stringify(approvalSettings.tools)}`);
+  await click(nav("Agents"));
+  check(!control("Agent approval mode"), "Agents must not have a separate approval control");
   await click(control("Close settings"));
-  check(control("Approval mode")?.textContent?.includes("YOLO mode"), "Composer must use the YOLO default");
-  await click(control("Approval mode"));
-  await click([...document.querySelectorAll<HTMLElement>('[role="option"]')].find((item) => item.textContent === "Approve for me"));
-  check(control("Approval mode")?.textContent?.includes("Approve for me"), "Composer must allow leaving YOLO");
-  await click(control("Settings")); await click(nav("Agent preferences"));
-  check(control("Default approval mode")?.textContent?.includes("YOLO mode"), "Chat overrides must preserve the default");
+  check(!control("Approval mode"), "Composer must not have a separate approval control");
+  await click(control("Settings"));
   await click(nav("General"));
   const diff = control("Default diff view");
   await click(diff);
@@ -365,8 +384,14 @@ try {
   await act(async () => root.render(null));
   await act(async () => root.render(<App />)); await settle();
   check(control("Agent role")?.textContent === agent.title, "New reviews must inherit the saved default after remounting");
-  check(control("Approval mode")?.textContent?.includes("YOLO mode"), "Saved YOLO default must survive remounting");
-  await click(control("Settings")); await click(nav("Agent preferences"));
+  check(!control("Approval mode"), "Composer must not restore a legacy control after remounting");
+  await click(control("Settings")); await click(nav("Approvals & Access"));
+  check((control("Path 2") as HTMLInputElement).value === "/tmp/work/private", "Both custom paths must survive remounting");
+  await click(control("Remove path 2"));
+  check(!control("Path 2"), "A path rule can be removed independently");
+  await click(approvalsButton("Restore defaults")); await click(approvalsButton("Save settings"));
+  check(approvalSettings.paths.length === 0 && !approvalSettings.network && Object.keys(approvalSettings.tools).length === 0, "Restoring defaults must clear all exceptions");
+  await click(nav("Agent preferences"));
   check(defaultAgentLabel() === agent.title, "Settings must restore the saved default");
   await chooseAgent("None");
   check(storage[defaultAgentStorageKey] === "", "None must clear the default");
@@ -383,7 +408,7 @@ try {
   check(control("Agent role")?.textContent === "None", "New reviews must fall back to None when the default agent is missing");
   await click(control("Settings"));
   if (new URLSearchParams(location.search).has("preview")) await click(nav("General"));
-  document.getElementById("result")!.textContent = "PASS: custom status creation, rename, order, default, task creation and deletion with reassignment; settings navigation, YOLO defaults, agent defaults and persistence.";
+  document.getElementById("result")!.textContent = "PASS: task status management, settings navigation, central approvals and access, agent defaults and persistence.";
   }
 } catch (error) {
   document.getElementById("result")!.textContent = `FAIL: ${error instanceof Error ? error.stack : error}`;

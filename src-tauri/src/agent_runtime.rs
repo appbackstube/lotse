@@ -14,6 +14,7 @@ use std::{
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 use tauri::{ipc::Channel, AppHandle, Emitter, Manager};
+use crate::approvals::{ApprovalSettings, TurnAccess};
 use crate::debug_events::{report as report_debug_message, report_lifecycle, Lifecycle as DebugLifecycle, Role as DebugRole, TurnOutcome};
 
 pub struct ChatStart<'a> {
@@ -34,7 +35,6 @@ pub struct ChatStart<'a> {
     pub agent_name: Option<String>,
     pub feed_capability: Option<String>,
     pub images: Vec<PathBuf>,
-    pub approval_mode: ApprovalMode,
     pub events: Channel<AgentTurnEvent>,
 }
 
@@ -374,39 +374,10 @@ impl ChatMode {
             Self::Plan => "plan",
         }
     }
-    fn permissions(self) -> &'static str {
-        match self {
-            Self::Default => ":workspace",
-            Self::Plan => ":read-only",
-        }
-    }
     fn instructions(self) -> Option<&'static str> {
         match self {
             Self::Default => None,
             Self::Plan => Some(PLAN_INSTRUCTIONS),
-        }
-    }
-}
-#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
-#[serde(rename_all = "snake_case")]
-pub enum ApprovalMode {
-    #[default]
-    User,
-    AutoReview,
-    Yolo,
-}
-impl ApprovalMode {
-    fn policy(self) -> &'static str {
-        if self == Self::Yolo { "never" } else { "on-request" }
-    }
-    fn reviewer(self) -> &'static str {
-        if self == Self::AutoReview { "auto_review" } else { "user" }
-    }
-    fn permissions(self, mode: ChatMode) -> &'static str {
-        if self == Self::Yolo && mode == ChatMode::Default {
-            ":danger-full-access"
-        } else {
-            mode.permissions()
         }
     }
 }
@@ -427,7 +398,7 @@ struct ActiveTurn {
     model: String,
     effort: String,
     mode: ChatMode,
-    approval_mode: ApprovalMode,
+    access: TurnAccess,
     attempt: u8,
     meaningful_activity: bool,
     retry_pending: bool,
@@ -627,7 +598,7 @@ fn active_provider<'a>(settings: &'a AgentProviderSettings, repository: Option<&
         .unwrap_or(&settings.active_provider)
 }
 
-fn toml_string(value: &str) -> String {
+pub(crate) fn toml_string(value: &str) -> String {
     serde_json::to_string(value).expect("strings are serializable")
 }
 
@@ -793,9 +764,13 @@ fn with_openrouter_attribution(request: reqwest::blocking::RequestBuilder, base_
 
 fn write_runtime_config_for_servers(home: &Path, settings: &AgentProviderSettings, servers: &[McpServerSettings]) -> Result<(), String> {
     validate_provider_settings(settings)?;
+    let approvals = ApprovalSettings::load(home)?;
     let mut config = String::from(
         "check_for_update_on_startup = false\ncli_auth_credentials_store = \"file\"\nmcp_oauth_credentials_store = \"file\"\nshell_environment_policy.exclude = [\"CHAOTICREVIEW_MCP_OAUTH_*\", \"CHAOTICREVIEW_MCP_BEARER_*\"]\n",
     );
+    if approvals.defines_profiles() {
+        config.push_str("default_permissions = \":read-only\"\n");
+    }
     for provider in &settings.providers {
         config.push_str(&format!(
             "\n[model_providers.{}]\nname = {}\nbase_url = {}\nrequires_openai_auth = false\n{}\n[model_providers.{}.auth]\ncommand = \"/bin/sh\"\nargs = [\"-c\", {}]\n",
@@ -846,6 +821,7 @@ fn write_runtime_config_for_servers(home: &Path, settings: &AgentProviderSetting
             }
         }
     }
+    config.push_str(&approvals.profile_config());
     write_private_file(&home.join("config.toml"), config.as_bytes())
         .map_err(|e| format!("Cannot configure App Server: {e}"))
 }
@@ -1261,6 +1237,30 @@ impl AgentRuntime {
     pub fn mcp_servers(&self, app: &AppHandle) -> Result<Vec<McpServerSettings>, String> {
         Ok(resolve_mcp_secrets(read_mcp_servers(&agent_home(app)?)?, |key| load_provider_secret(app, key)).0)
     }
+    pub(crate) fn approval_settings(&self, app: &AppHandle) -> Result<Value, String> {
+        let settings = ApprovalSettings::load(&agent_home(app)?)?;
+        let defaults = lotse_mcp_config("");
+        Ok(json!({"settings": settings, "toolNames": crate::approval_tool_names(), "builtInApprovals": defaults["tools"]}))
+    }
+    pub(crate) fn save_approval_settings(&self, app: &AppHandle, mut settings: ApprovalSettings) -> Result<Value, String> {
+        settings.validate()?;
+        let names = crate::approval_tool_names();
+        if settings.tools.keys().any(|name| names.binary_search(name).is_err()) {
+            return Err("Choose a tool from Lotse's built-in MCP server.".into());
+        }
+        let _configuration = self.2.lock().map_err(|_| "Cannot save Approvals & Access settings")?;
+        if self.has_active_turns() {
+            return Err("Wait for running Codex turns to finish before saving access settings.".into());
+        }
+        if self.0.lock().map_err(|_| "Cannot access App Server")?.pending_mcp_login.is_some() {
+            return Err("Complete or cancel MCP sign-in before saving access settings.".into());
+        }
+        let home = agent_home(app)?;
+        fs::create_dir_all(&home).map_err(|error| format!("Cannot create app agent data: {error}"))?;
+        self.shutdown()?;
+        write_private_file(&ApprovalSettings::path(&home), &serde_json::to_vec_pretty(&settings).map_err(|error| error.to_string())?)?;
+        self.approval_settings(app)
+    }
     pub fn save_mcp_servers(&self, app: &AppHandle, mut servers: Vec<McpServerSettings>) -> Result<Vec<McpServerSettings>, String> {
         let _configuration = self.2.lock().map_err(|_| "Cannot save MCP settings")?;
         if self.0.lock().map_err(|_| "Cannot access App Server")?.pending_mcp_login.is_some() {
@@ -1480,16 +1480,17 @@ impl AgentRuntime {
         custom_provider_completion(app, provider, &model, &instructions, &format!("<working_copy_diff>\n{diff}\n</working_copy_diff>"), &[])
     }
     pub fn start_chat(&self, app: &AppHandle, request: ChatStart<'_>) -> Result<ChatAccepted, ChatStartError> {
-        let ChatStart { window_label, task_id, root, repository, mcp_url, prior_thread, model, effort, mode, goal, goal_objective, input, user_rules, agent_prompt, agent_name, feed_capability, images, approval_mode, events } = request;
+        let ChatStart { window_label, task_id, root, repository, mcp_url, prior_thread, model, effort, mode, goal, goal_objective, input, user_rules, agent_prompt, agent_name, feed_capability, images, events } = request;
         let developer_instructions = developer_instructions(&user_rules, &agent_prompt);
         let provider = self.active_provider(app, Some(repository))?;
         let input = chat_input(input, images);
         let prior_thread = prior_thread.filter(|id| !id.is_empty());
         let request_id = nonce();
-        let reservation = {
+        let (reservation, approvals) = {
             let _startup = self.2.lock().map_err(|_| "Cannot start App Server")?;
             self.ensure_started_locked(app)?;
-            self.reserve_chat_start(&request_id, root, prior_thread.as_deref())?
+            let approvals = ApprovalSettings::load(&agent_home(app)?)?;
+            (self.reserve_chat_start(&request_id, root, prior_thread.as_deref())?, approvals)
         };
         let generation = reservation.generation;
         if let Some(id) = prior_thread.as_deref() {
@@ -1501,7 +1502,8 @@ impl AgentRuntime {
             }
         }
         let mcp_servers = effective_mcp_servers(self.mcp_servers(app)?);
-        let options = ThreadOptions { root, provider: &provider, model: &model, effort: &effort, mcp_url: &mcp_url, developer_instructions: &developer_instructions, mode, approval_mode, user_mcp_servers: &mcp_servers };
+        let access = approvals.turn(mode == ChatMode::Plan);
+        let options = ThreadOptions { root, provider: &provider, model: &model, effort: &effort, mcp_url: &mcp_url, developer_instructions: &developer_instructions, approvals: &approvals, access: &access, user_mcp_servers: &mcp_servers };
         let prior_thread = if task_id.is_some() {
             if let Some(id) = prior_thread.as_deref() {
                 match self.request_with_status("thread/unsubscribe", json!({"threadId":id}), Duration::from_secs(20), Some(generation)) {
@@ -1553,7 +1555,7 @@ impl AgentRuntime {
                     model: model.clone(),
                     effort: effort.clone(),
                     mode,
-                    approval_mode,
+                    access: access.clone(),
                     attempt: 0,
                     meaningful_activity: false,
                     retry_pending: false,
@@ -1574,7 +1576,7 @@ impl AgentRuntime {
         }
         let response = match self.request_with_status(
             "turn/start",
-            turn_config(&thread_id, input, &request_id, &model, &effort, mode, approval_mode),
+            turn_config(&thread_id, input, &request_id, &model, &effort, mode, &access),
             Duration::from_secs(30),
             Some(generation),
         ) {
@@ -1770,17 +1772,17 @@ impl AgentRuntime {
                         turn.model.clone(),
                         turn.effort.clone(),
                         turn.mode,
-                        turn.approval_mode,
+                        turn.access.clone(),
                     )
                 })
             });
-            let Some((thread_id, input, model, effort, mode, approval_mode)) = retry else {
+            let Some((thread_id, input, model, effort, mode, access)) = retry else {
                 return;
             };
             let client_message_id = nonce();
             let response = runtime.request(
                 "turn/start",
-                turn_config(&thread_id, input, &client_message_id, &model, &effort, mode, approval_mode),
+                turn_config(&thread_id, input, &client_message_id, &model, &effort, mode, &access),
                 Duration::from_secs(30),
             );
             let turn_id = response.ok().and_then(|value| {
@@ -2943,7 +2945,7 @@ for line in sys.stdin:
             request_id: "goal".into(), thread_id: "thread".into(), turn_id: Some("first".into()),
             window_label: "main".into(), task_id: None, agent_name: None, feed_capability: None, repository: PathBuf::from("/tmp"), root: PathBuf::from("/tmp/goal"), events: events.clone(),
             input: Vec::new(), model: String::new(), effort: String::new(), mode: ChatMode::Default,
-            approval_mode: ApprovalMode::User, attempt: 0, meaningful_activity: true, retry_pending: false,
+            access: ApprovalSettings::default().turn(false), attempt: 0, meaningful_activity: true, retry_pending: false,
             cancel_requested: false, goal_enabled: true, goal_initializing: false, watchdog: None,
         };
         let mut server = Command::new("python3").args(["-u", "-c", "import json,sys\ncount=0\nfor line in sys.stdin:\n r=json.loads(line); count+=1\n print(json.dumps({'id':r['id'],'method':r['method'],'params':r['params'],'result':{'goal':{'status':'active' if count==1 else 'complete'}}}),flush=True)"])
@@ -3401,8 +3403,8 @@ struct ThreadOptions<'a> {
     effort: &'a str,
     mcp_url: &'a str,
     developer_instructions: &'a str,
-    mode: ChatMode,
-    approval_mode: ApprovalMode,
+    approvals: &'a ApprovalSettings,
+    access: &'a TurnAccess,
     user_mcp_servers: &'a [McpServerSettings],
 }
 
@@ -3412,8 +3414,7 @@ fn thread_is_loaded(response: &Value, thread_id: &str) -> bool {
     })
 }
 
-fn thread_config(options: &ThreadOptions<'_>, thread_id: Option<&str>, include_instructions: bool) -> Value {
-    let ThreadOptions { root, provider, model, effort, mcp_url, developer_instructions, mode, approval_mode, user_mcp_servers } = *options;
+fn lotse_mcp_config(mcp_url: &str) -> Value {
     let mut mcp = json!({
         "url": mcp_url,
         "bearer_token_env_var": MCP_TOKEN_ENV,
@@ -3464,13 +3465,19 @@ fn thread_config(options: &ThreadOptions<'_>, thread_id: Option<&str>, include_i
     for name in ["list_meeting_notes", "get_meeting_note", "create_task_status", "update_task_status", "delete_task_status"] {
         mcp["tools"][name] = json!({"approval_mode":"approve"});
     }
+    mcp
+}
+
+fn thread_config(options: &ThreadOptions<'_>, thread_id: Option<&str>, include_instructions: bool) -> Value {
+    let ThreadOptions { root, provider, model, effort, mcp_url, developer_instructions, approvals, access, user_mcp_servers } = *options;
+    let mut mcp = lotse_mcp_config(mcp_url);
+    approvals.apply_mcp(&mut mcp);
     let mut mcp_servers = serde_json::Map::new();
     mcp_servers.insert("chaoticreview".into(), mcp);
     for server in user_mcp_servers {
         mcp_servers.insert(server.name.clone(), mcp_server_config(server));
     }
-    let reviewer = approval_mode.reviewer();
-    let mut v = json!({"model":model,"cwd":root,"approvalPolicy":approval_mode.policy(),"approvalsReviewer":reviewer,"permissions":approval_mode.permissions(mode),"serviceName":"chaoticreview","config":{"check_for_update_on_startup":false,"model_provider":provider,"model_reasoning_effort":effort,"features":{"multi_agent":false,"default_mode_request_user_input":true},"mcp_servers":mcp_servers}});
+    let mut v = json!({"model":model,"cwd":root,"approvalPolicy":access.policy,"approvalsReviewer":access.reviewer,"permissions":access.profile,"serviceName":"chaoticreview","config":{"check_for_update_on_startup":false,"model_provider":provider,"model_reasoning_effort":effort,"features":{"multi_agent":false,"default_mode_request_user_input":true},"mcp_servers":mcp_servers}});
     if include_instructions {
         v["developerInstructions"] = json!(developer_instructions);
     }
@@ -3487,14 +3494,13 @@ fn turn_config(
     model: &str,
     effort: &str,
     mode: ChatMode,
-    approval_mode: ApprovalMode,
+    access: &TurnAccess,
 ) -> Value {
-    let reviewer = approval_mode.reviewer();
     let mut settings = json!({"model":model,"reasoning_effort":effort});
     if let Some(instructions) = mode.instructions() {
         settings["developer_instructions"] = json!(instructions);
     }
-    json!({"threadId":thread_id,"input":input,"clientUserMessageId":request_id,"approvalPolicy":approval_mode.policy(),"approvalsReviewer":reviewer,"permissions":approval_mode.permissions(mode),"collaborationMode":{"mode":mode.name(),"settings":settings}})
+    json!({"threadId":thread_id,"input":input,"clientUserMessageId":request_id,"approvalPolicy":access.policy,"approvalsReviewer":access.reviewer,"permissions":access.profile,"collaborationMode":{"mode":mode.name(),"settings":settings}})
 }
 
 fn mcp_approval_form(params: &Value) -> bool {
@@ -3750,7 +3756,7 @@ mod tests {
         let options = ThreadOptions {
             root: Path::new("/repo"), provider: "openai", model: "synthetic", effort: "medium",
             mcp_url: "http://127.0.0.1:8080/mcp", developer_instructions: &instructions,
-            mode: ChatMode::Default, approval_mode: ApprovalMode::User, user_mcp_servers: &[],
+            approvals: &ApprovalSettings::default(), access: &ApprovalSettings::default().turn(false), user_mcp_servers: &[],
         };
         let start = thread_config(&options, None, true);
         assert_eq!(start["developerInstructions"].as_str(), Some(instructions.as_str()));
@@ -3767,10 +3773,12 @@ mod tests {
     fn question_forms_are_enabled_for_new_and_resumed_chats_in_both_modes() {
         for mode in [ChatMode::Default, ChatMode::Plan] {
             for thread_id in [None, Some("existing-thread")] {
-                let config = thread_config(&ThreadOptions { root: Path::new("/repo"), provider: "openai", model: "gpt-5.6-terra", effort: "medium", mcp_url: "http://127.0.0.1:8080/mcp", developer_instructions: &developer_instructions("", ""), mode, approval_mode: ApprovalMode::User, user_mcp_servers: &[] }, thread_id, thread_id.is_none());
+                let settings = ApprovalSettings::default();
+                let access = settings.turn(mode == ChatMode::Plan);
+                let config = thread_config(&ThreadOptions { root: Path::new("/repo"), provider: "openai", model: "gpt-5.6-terra", effort: "medium", mcp_url: "http://127.0.0.1:8080/mcp", developer_instructions: &developer_instructions("", ""), approvals: &settings, access: &access, user_mcp_servers: &[] }, thread_id, thread_id.is_none());
                 assert_eq!(config["config"]["features"]["default_mode_request_user_input"], true);
                 assert_eq!(config["approvalPolicy"], "on-request");
-                assert_eq!(config["permissions"], mode.permissions());
+                assert_eq!(config["permissions"], if mode == ChatMode::Plan { ":read-only" } else { ":workspace" });
                 assert_eq!(config["config"]["mcp_servers"]["chaoticreview"]["tools"]["import_task_assets"]["approval_mode"], "approve");
                 for name in ["get_pipelines", "get_pipeline", "create_pipeline", "update_pipeline", "delete_pipeline", "start_task_pipeline", "get_task_pipeline_run", "stop_task_pipeline"] {
                     assert_eq!(config["config"]["mcp_servers"]["chaoticreview"]["tools"][name]["approval_mode"], "approve");
@@ -3780,29 +3788,28 @@ mod tests {
         }
     }
     #[test]
-    fn approval_modes_apply_to_new_resumed_and_subsequent_turns() {
+    fn central_approvals_apply_to_new_resumed_and_subsequent_turns() {
         for mode in [ChatMode::Default, ChatMode::Plan] {
-            for (approval_mode, policy, reviewer) in [
-                (ApprovalMode::User, "on-request", "user"),
-                (ApprovalMode::AutoReview, "on-request", "auto_review"),
-                (ApprovalMode::Yolo, "never", "user"),
+            for (prompts, policy, reviewer) in [
+                ("on_request", json!("on-request"), "user"),
+                ("on_request", json!("on-request"), "auto_review"),
+                ("never", json!("never"), "user"),
+                ("granular", json!({"granular":{"sandbox_approval":true,"rules":true,"skill_approval":true,"request_permissions":true,"mcp_elicitations":true}}), "user"),
             ] {
-                let permissions = match (mode, approval_mode) {
-                    (ChatMode::Plan, _) => ":read-only",
-                    (_, ApprovalMode::Yolo) => ":danger-full-access",
-                    _ => ":workspace",
-                };
+                let settings: ApprovalSettings = serde_json::from_value(json!({"prompts":prompts,"reviewer":reviewer})).unwrap();
+                let access = settings.turn(mode == ChatMode::Plan);
+                let permissions = if mode == ChatMode::Plan { ":read-only" } else { ":workspace" };
                 for thread_id in [None, Some("existing-thread")] {
                     let config = thread_config(&ThreadOptions {
                         root: Path::new("/repo"), provider: "openai", model: "synthetic",
                         effort: "medium", mcp_url: "http://127.0.0.1:8080/mcp",
-                        developer_instructions: "", mode, approval_mode, user_mcp_servers: &[],
+                        developer_instructions: "", approvals: &settings, access: &access, user_mcp_servers: &[],
                     }, thread_id, thread_id.is_none());
                     assert_eq!(config["approvalPolicy"], policy);
                     assert_eq!(config["approvalsReviewer"], reviewer);
                     assert_eq!(config["permissions"], permissions);
                 }
-                let turn = turn_config("existing-thread", vec![], "request", "synthetic", "medium", mode, approval_mode);
+                let turn = turn_config("existing-thread", vec![], "request", "synthetic", "medium", mode, &access);
                 assert_eq!(turn["approvalPolicy"], policy);
                 assert_eq!(turn["approvalsReviewer"], reviewer);
                 assert_eq!(turn["permissions"], permissions);
@@ -3814,6 +3821,61 @@ mod tests {
             }
         }
     }
+
+    #[test]
+    fn lotse_tool_exceptions_are_isolated_and_reset_to_built_ins() {
+        let defaults = lotse_mcp_config("http://localhost/mcp");
+        let settings: ApprovalSettings = serde_json::from_value(json!({"tools":{
+            "get_task_sandbox":"approve", "update_task_sandbox":"prompt", "get_task_browser":"disabled"
+        }})).unwrap();
+        let mut configured = defaults.clone();
+        settings.apply_mcp(&mut configured);
+        assert_eq!(configured["tools"]["get_task_sandbox"]["approval_mode"], "approve");
+        assert_eq!(configured["tools"]["update_task_sandbox"]["approval_mode"], "prompt");
+        assert!(configured["disabled_tools"].as_array().unwrap().contains(&json!("get_task_browser")));
+        assert_eq!(configured["tools"]["import_task_assets"], defaults["tools"]["import_task_assets"]);
+        assert!(configured["tools"].get("update_task_drawing").is_none());
+
+        let server_default: ApprovalSettings = serde_json::from_value(json!({"serverDefault":"prompt","tools":{"get_task_sandbox":"approve"}})).unwrap();
+        let mut configured = defaults.clone();
+        server_default.apply_mcp(&mut configured);
+        assert_eq!(configured["default_tools_approval_mode"], "prompt");
+        assert!(configured["tools"].get("import_task_assets").is_none());
+        assert_eq!(configured["tools"]["get_task_sandbox"]["approval_mode"], "approve");
+
+        let mut reset = defaults.clone();
+        ApprovalSettings::default().apply_mcp(&mut reset);
+        assert_eq!(reset, defaults);
+    }
+
+    #[test]
+    fn custom_access_config_keeps_all_paths_and_restricts_plan_writes() {
+        let mut settings: ApprovalSettings = serde_json::from_value(json!({"files":"custom", "network":true, "paths":[
+            {"path":"/tmp/team/", "access":"write"}, {"path":"/tmp/team/private", "access":"deny"},
+            {"path":"/tmp/reference", "access":"read"}
+        ]})).unwrap();
+        settings.validate().unwrap();
+        let config = settings.profile_config();
+        let chat = settings.turn(false).profile;
+        let plan = settings.turn(true).profile;
+        assert_ne!(chat, plan);
+        let (chat_config, plan_config) = config.split_once(&format!("[permissions.{plan}]\n")).unwrap();
+        assert!(chat_config.contains("\"/tmp/team\" = \"write\""));
+        assert!(plan_config.contains("\"/tmp/team\" = \"read\""));
+        for profile in [chat_config, plan_config] {
+            assert!(profile.contains("\"/tmp/team/private\" = \"deny\""));
+            assert!(profile.contains("\"/tmp/reference\" = \"read\""));
+            assert!(profile.contains("enabled = true"));
+        }
+        assert!(!ApprovalSettings::default().defines_profiles());
+
+        for path in ["relative", "/tmp/*", "/tmp/../other", "/tmp/team//.", "/"] {
+            let mut invalid: ApprovalSettings = serde_json::from_value(json!({"files":"custom","paths":[
+                {"path":"/tmp/team", "access":"write"}, {"path":path, "access":"deny"}
+            ]})).unwrap();
+            assert!(invalid.validate().is_err(), "Accepted {path}");
+        }
+    }
     #[test]
     fn thread_config_sets_chat_permissions_and_comment_policy() {
         let servers = vec![McpServerSettings {
@@ -3822,11 +3884,13 @@ mod tests {
             bearer_token: None, bearer_token_stored: false, bearer_token_env_var: "DOCS_TOKEN".into(), oauth_client_id: String::new(), oauth_callback_url: String::new(), oauth_scopes: Vec::new(), oauth_client_secret: None, oauth_secret_stored: false, oauth_error: None, enabled: true,
         }];
         assert!(validate_mcp_servers(&servers).is_ok());
-        let config = thread_config(&ThreadOptions { root: Path::new("/repo"), provider: "openai", model: "gpt-5.6-terra", effort: "medium", mcp_url: "http://127.0.0.1:8080/mcp", developer_instructions: &developer_instructions("Explain in plain language.", ""), mode: ChatMode::Default, approval_mode: ApprovalMode::User, user_mcp_servers: &servers }, None, true);
+        let settings = ApprovalSettings::default();
+        let config = thread_config(&ThreadOptions { root: Path::new("/repo"), provider: "openai", model: "gpt-5.6-terra", effort: "medium", mcp_url: "http://127.0.0.1:8080/mcp", developer_instructions: &developer_instructions("Explain in plain language.", ""), approvals: &settings, access: &settings.turn(false), user_mcp_servers: &servers }, None, true);
         assert_eq!(config["permissions"], ":workspace");
         assert_eq!(config["model"], "gpt-5.6-terra");
         assert_eq!(config["config"]["model_provider"], "openai");
-        let custom = thread_config(&ThreadOptions { root: Path::new("/repo"), provider: "openrouter", model: "custom-model", effort: "medium", mcp_url: "http://127.0.0.1:8080/mcp", developer_instructions: "Review the code.", mode: ChatMode::Default, approval_mode: ApprovalMode::AutoReview, user_mcp_servers: &[] }, None, true);
+        let auto_review = ApprovalSettings { reviewer: crate::approvals::Reviewer::AutoReview, ..settings.clone() };
+        let custom = thread_config(&ThreadOptions { root: Path::new("/repo"), provider: "openrouter", model: "custom-model", effort: "medium", mcp_url: "http://127.0.0.1:8080/mcp", developer_instructions: "Review the code.", approvals: &auto_review, access: &auto_review.turn(false), user_mcp_servers: &[] }, None, true);
         assert_eq!(custom["config"]["model_provider"], "openrouter");
         assert_eq!(config["approvalsReviewer"], "user");
         assert_eq!(custom["approvalsReviewer"], "auto_review");
@@ -3841,7 +3905,7 @@ mod tests {
         assert!(validate_mcp_servers(&invalid).is_err());
         assert_eq!(mcp["tools"]["get_tasks"]["approval_mode"], "approve");
         for tool in crate::audio_recordings::tools() { assert_eq!(mcp["tools"][tool["name"].as_str().unwrap()]["approval_mode"], "approve"); }
-        for tool in crate::task_control::tools() { assert_eq!(mcp["tools"][tool["name"].as_str().unwrap()]["approval_mode"], "approve"); }
+        assert!(mcp["tools"].get("handoff_task_agent").is_none());
         assert_eq!(mcp["tools"]["get_github_notifications"]["approval_mode"], "approve");
         for name in ["create_prompt_schedule", "list_prompt_schedules", "update_prompt_schedule", "delete_prompt_schedule"] {
             assert_eq!(mcp["tools"][name]["approval_mode"], "approve");
@@ -4205,7 +4269,7 @@ mod tests {
                 model: String::new(),
                 effort: String::new(),
                 mode: ChatMode::Default,
-                approval_mode: ApprovalMode::User,
+                access: ApprovalSettings::default().turn(false),
                 attempt: 0,
                 meaningful_activity: false,
                 retry_pending: false,
@@ -4233,7 +4297,7 @@ mod tests {
                 model: String::new(),
                 effort: String::new(),
                 mode: ChatMode::Default,
-                approval_mode: ApprovalMode::User,
+                access: ApprovalSettings::default().turn(false),
                 attempt: 0,
                 meaningful_activity: false,
                 retry_pending: false,
@@ -4300,7 +4364,7 @@ mod tests {
             request_id: request_id.into(), thread_id: thread_id.into(), turn_id: turn_id.map(str::to_owned),
             window_label: "main".into(), task_id: None, agent_name: None, feed_capability: None, repository: PathBuf::from("/tmp"), root: PathBuf::from("/tmp").join(thread_id),
             events: Channel::new(|_| Ok(())), input: Vec::new(), model: String::new(), effort: String::new(),
-            mode: ChatMode::Default, approval_mode: ApprovalMode::User, attempt: 0, meaningful_activity: false,
+            mode: ChatMode::Default, access: ApprovalSettings::default().turn(false), attempt: 0, meaningful_activity: false,
             retry_pending: false, cancel_requested: false, goal_enabled: false, goal_initializing: false, watchdog: None,
         });
     }
@@ -4510,7 +4574,7 @@ mod tests {
             "gpt-5.6-terra",
             "medium",
             ChatMode::Default,
-            ApprovalMode::User,
+            &ApprovalSettings::default().turn(false),
         );
         let plan = turn_config(
             "thread",
@@ -4519,7 +4583,7 @@ mod tests {
             "gpt-5.6-terra",
             "medium",
             ChatMode::Plan,
-            ApprovalMode::AutoReview,
+            &ApprovalSettings { reviewer: crate::approvals::Reviewer::AutoReview, ..ApprovalSettings::default() }.turn(true),
         );
         assert_eq!(default["permissions"], ":workspace");
         assert_eq!(default["approvalsReviewer"], "user");

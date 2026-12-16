@@ -33,9 +33,9 @@ export function agentMetadata(original: ChatAgent, args: Record<string, unknown>
   const prompt = requiredText("prompt" in args ? args.prompt : original.prompt, "Prompt");
   if (args.modelConfig !== undefined && args.modelConfig !== null) argumentsFor(args.modelConfig, ["model", "effort"]);
   const candidate = { ...original, title: "title" in args ? title : original.title, prompt: "prompt" in args ? prompt : original.prompt,
-    ...("modelConfig" in args ? { modelConfig: args.modelConfig } : {}), ...("approvalMode" in args ? { approvalMode: args.approvalMode } : {}) };
+    ...("modelConfig" in args ? { modelConfig: args.modelConfig } : {}) };
   const agent = normalizeAgent(candidate);
-  if (!agent) throw new Error("Invalid model configuration or approval mode.");
+  if (!agent) throw new Error("Invalid agent or model configuration.");
   return agent;
 }
 export function playbookMetadata(original: Playbook, args: Record<string, unknown>): Playbook {

@@ -43,6 +43,7 @@ import { getPipeline, pipelineMetadata, pipelineToolKeys } from "./pipelineContr
 import { loadPipelineRuns, newPipelineRun, observePipelineRun, removePipelineRuns, savePipelineRun, updatePipelineMessage } from "./pipelineRuns";
 import { handoffDispatchError, handoffQueueItem, loadPipelines, pipelineChatConfig, pipelineError, pipelineQueue, pipelinesStorageKey, pipelineTurn, taskHistoryWithPrompt, type Pipeline } from "./pipelines";
 import { SettingsLayout, type SettingsPage } from "./components/SettingsLayout";
+import { ApprovalsSettings } from "./components/ApprovalsSettings";
 import { PerformanceDiagnostics } from "./components/PerformanceDiagnostics";
 import { measureCodexResponse, measureUiFrame } from "./performance";
 import { TaskBrowser, hideTaskBrowsers } from "./components/TaskBrowser";
@@ -146,7 +147,7 @@ import "@mdxeditor/editor/style.css";
 import "./App.css";
 import { fileStore } from "./fileStore";
 import { loadArchivedTasks } from "./tasks";
-import { agentChatConfig, agentsStorageKey, approvalForAgent, approvalReviewerLabels, defaultAgentStorageKey, newAgent, normalizeAgents, switchChatAgent, type ApprovalOverride, type ApprovalReviewer, type ChatAgent } from "./agents";
+import { agentChatConfig, agentsStorageKey, defaultAgentStorageKey, newAgent, normalizeAgents, switchChatAgent, type ChatAgent } from "./agents";
 import { ModelPicker } from "./components/ModelPicker";
 import { AgentAttentionStack, type AgentAttentionRequest } from "./components/AgentAttentionStack";
 import { useGitHubInbox } from "./useGitHubInbox";
@@ -247,18 +248,10 @@ const chatModelFavoritesStorageKey = "chaoticreview.chat-model-favorites";
 const commitMessageModelStorageKey = "chaoticreview.commit-message-model";
 const autoClearChatAfterCommitStorageKey = "chaoticreview.auto-clear-chat-after-commit";
 const autoFetchPullOnBranchSwitchStorageKey = "chaoticreview.auto-fetch-pull-on-branch-switch";
-const approvalReviewerDefaultStorageKey = "chaoticreview.approval-reviewer-default";
 const boardTabStorageKey = "chaoticreview.task-board-tabs";
 type BoardTab = "detail" | "changes" | "draw" | "sandbox" | "browser";
 type TaskDetailsTab = "details" | "changes" | "draw" | "sandbox" | "browser";
 type NotificationTarget = { windowLabel: string; repositoryRoot: string; taskId: string | null };
-function storedApprovalReviewerDefault(): ApprovalReviewer {
-  try {
-    const value = fileStore.getItem(approvalReviewerDefaultStorageKey);
-    return value === "auto_review" || value === "yolo" ? value : "user";
-  }
-  catch { return "user"; }
-}
 
 function storedBoardTab(rootPath: string, taskId: string, sandboxSupported: boolean, browserSupported: boolean): BoardTab {
   try {
@@ -1061,7 +1054,6 @@ function AiChatPanel({
   hideHeader = false,
   headerControls,
   belowHeader,
-  approvalReviewer,
   error,
   images,
   taskAssets = [],
@@ -1074,7 +1066,6 @@ function AiChatPanel({
   onResetConfig,
   onDismissError,
   onZenModeChange,
-  onApprovalReviewerChange,
   onSend,
   queuedMessages = [],
   queuePaused = false,
@@ -1152,7 +1143,6 @@ function AiChatPanel({
   hideHeader?: boolean;
   headerControls?: ReactNode;
   belowHeader?: ReactNode;
-  approvalReviewer: ApprovalReviewer;
   error: string;
   images: ChatAttachment[];
   taskAssets?: TaskAsset[];
@@ -1165,7 +1155,6 @@ function AiChatPanel({
   onResetConfig: () => void;
   onDismissError: () => void;
   onZenModeChange: (enabled: boolean) => void;
-  onApprovalReviewerChange: (value: ApprovalReviewer) => void;
   onSend: (draft: string) => Promise<boolean>;
   queuedMessages?: QueuedChatMessage[];
   queuePaused?: boolean;
@@ -1592,10 +1581,6 @@ function AiChatPanel({
                   <p className="px-2.5 pb-1 text-[10px] text-[#7C9B88]">Switching starts a new chat.</p>
                 </PopoverContent>
               </Popover>
-              <Select value={approvalReviewer} disabled={running || (taskMode && !taskSelected)} onValueChange={(value) => { if (value === "user" || value === "auto_review" || value === "yolo") onApprovalReviewerChange(value); }}>
-                <SelectTrigger className="ios-chat-config-trigger" aria-label="Approval mode"><SelectValue>{(value) => approvalReviewerLabels[value as ApprovalReviewer]}</SelectValue></SelectTrigger>
-                <SelectContent side="top" className="ios-select-content"><SelectItem value="user">Ask for approval</SelectItem><SelectItem value="auto_review">Approve for me</SelectItem><SelectItem value="yolo" title="Full access without approval prompts">YOLO mode</SelectItem></SelectContent>
-              </Select>
               {mode === "plan" && <button type="button" className="ios-chat-plan-toggle" aria-label="Disable Plan mode" aria-pressed="true" title="Disable Plan mode" disabled={running || (taskMode && !taskSelected)} onClick={() => onModeChange("default")}>Plan <span>On</span></button>}
               {goalSettings.enabled && <ChatGoalSettings value={goalSettings} disabled={running || (taskMode && !taskSelected)} onChange={onGoalSettingsChange} />}
             </div>
@@ -2404,8 +2389,6 @@ function App() {
   const [boardDrawerOpen, setBoardDrawerOpen] = useState(false);
   const [boardFolderError, setBoardFolderError] = useState("");
   const [boardTab, setBoardTab] = useState<BoardTab>("detail");
-  const [approvalReviewerDefault, setApprovalReviewerDefault] = useState<ApprovalReviewer>(storedApprovalReviewerDefault);
-  const [approvalReviewerOverrides, setApprovalReviewerOverrides] = useState<Record<string, ApprovalOverride>>({});
   const [boardAddingSubtaskId, setBoardAddingSubtaskId] = useState<string | null>(null);
   const [boardDrawHost, setBoardDrawHost] = useState<HTMLDivElement | null>(null);
   const [boardSandboxHost, setBoardSandboxHost] = useState<HTMLDivElement | null>(null);
@@ -2985,7 +2968,6 @@ function App() {
   useEffect(() => { fileStore.setItem(autoClearChatAfterCommitStorageKey, String(autoClearChatAfterCommit)); }, [autoClearChatAfterCommit]);
   useEffect(() => { fileStore.setItem(autoFetchPullOnBranchSwitchStorageKey, String(autoFetchPullOnBranchSwitch)); }, [autoFetchPullOnBranchSwitch]);
 
-  useEffect(() => { fileStore.setItem(approvalReviewerDefaultStorageKey, approvalReviewerDefault); }, [approvalReviewerDefault]);
 
   useEffect(() => { saveTaskLocationDefault(taskLocationDefault); }, [taskLocationDefault]);
   useEffect(() => { saveTaskCommentSortDefault(taskCommentSortDefault); }, [taskCommentSortDefault]);
@@ -2997,7 +2979,6 @@ function App() {
     telegramReplyTokensRef.current.clear();
     setTaskStorageRoot(null);
     setTaskStatusSettings(loadTaskStatuses(root));
-    setApprovalReviewerOverrides({});
     setTaskView(root ? loadTaskView(root) : "list");
     setTaskFilter("");
     setTaskArchiveOpen(false);
@@ -4564,7 +4545,6 @@ function App() {
   const startChatTurn = async (request: {
     threadId: string | null;
     chatAgent?: ChatAgent | null;
-    pipeline?: boolean;
     model: string;
     effort: ChatEffort;
     mode: AiChatMode;
@@ -4585,7 +4565,7 @@ function App() {
     if (request.prepareStart) await request.prepareStart();
     if (request.beforeStart && !request.beforeStart()) throw new Error("The request was not started because the conversation or workspace changed.");
     const responseTiming = measureCodexResponse(onEvent);
-    const accepted = await invoke<AiChatAccepted>("ai_chat_send", { input: { baseOid: comparison!.baseOid, mode: comparison!.mode, baseRef: comparison!.baseRef, compareRef: comparison!.compareRef, snapshotId: comparison!.snapshotId, agentThreadId: request.threadId, model: request.model, effort: request.effort, collaborationMode: request.mode, goal: request.mode === "default" ? request.goalSettings ?? defaultChatGoal : defaultChatGoal, prompt: request.prompt, userRules, agentPrompt: request.chatAgent?.prompt ?? "", chatAgent: request.taskId ? request.chatAgent : null, chatContext: request.context, comments: review!.comments, allowLongPrompt: request.allowLongPrompt, taskId: request.taskId, taskLocation: request.taskLocation, taskTitle: request.taskTitle, taskDescription: request.taskDescription, approvalMode: approvalForAgent(request.chatAgent, approvalReviewerOverrides[request.taskId ?? "review"], approvalReviewerDefault, request.pipeline), telegramConnectionId: request.telegramConnectionId }, events: new Channel<AgentTurnEvent>(responseTiming.onEvent) }).catch((reason: unknown) => {
+    const accepted = await invoke<AiChatAccepted>("ai_chat_send", { input: { baseOid: comparison!.baseOid, mode: comparison!.mode, baseRef: comparison!.baseRef, compareRef: comparison!.compareRef, snapshotId: comparison!.snapshotId, agentThreadId: request.threadId, model: request.model, effort: request.effort, collaborationMode: request.mode, goal: request.mode === "default" ? request.goalSettings ?? defaultChatGoal : defaultChatGoal, prompt: request.prompt, userRules, agentPrompt: request.chatAgent?.prompt ?? "", chatAgent: request.taskId ? request.chatAgent : null, chatContext: request.context, comments: review!.comments, allowLongPrompt: request.allowLongPrompt, taskId: request.taskId, taskLocation: request.taskLocation, taskTitle: request.taskTitle, taskDescription: request.taskDescription, telegramConnectionId: request.telegramConnectionId }, events: new Channel<AgentTurnEvent>(responseTiming.onEvent) }).catch((reason: unknown) => {
       responseTiming.startFailed();
       if (typeof reason === "object" && reason !== null && "message" in reason && typeof reason.message === "string" && "kind" in reason) {
         if (reason.kind === "notStarted") throw new ChatNotStartedError(reason.message);
@@ -4984,7 +4964,6 @@ function App() {
         threadId: pipelineRequest ? pipelineRequest.threadId : task.agentThreadId,
         goalSettings: !schedule && !queuedItem?.pipeline ? normalizeChatGoal(task.chatGoal) : defaultChatGoal,
         chatAgent: pipelineRequest ? pipelineRequest.agent : task.chatAgent,
-        pipeline: !!pipelineRequest,
         model: queuedItem?.model ?? configuredTask.chatModel,
         effort: queuedItem?.effort ?? configuredTask.chatEffort,
         mode,
@@ -5010,11 +4989,6 @@ function App() {
         await invoke("ai_chat_cancel", { requestId: accepted.requestId });
         throw new Error("Repository changed before the agent started.");
       }
-      if (pipelineRequest?.agent?.approvalMode) setApprovalReviewerOverrides((current) => {
-        const next = { ...current };
-        delete next[task.id];
-        return next;
-      });
       const stoppedBeforeAccepted = !!queuedItem?.pipeline && !chatQueuesRef.current[taskQueueKey(root, task.id)]?.some((item) => item.id === queuedItem.id);
       acceptedRequestId = accepted.requestId;
       updateTaskAtRoot(root, task.id, (current) => ({
@@ -5682,11 +5656,6 @@ function App() {
     const key = task ? taskQueueKey(repository.rootPath, task.id) : reviewQueueKey(reviewRef.current!);
     if (queueBusyRef.current.has(key) || chatQueuesRef.current[key]?.some((item) => item.pipeline)) return;
     if (agent) void recordUsage({ id: crypto.randomUUID(), kind: "role", at: Date.now(), agent: { id: agent.id, title: agent.title } }).catch((reason) => setError(`Usage could not be saved: ${message(reason)}`));
-    setApprovalReviewerOverrides((current) => {
-      const next = { ...current };
-      delete next[task?.id ?? "review"];
-      return next;
-    });
     for (const item of chatQueuesRef.current[key] ?? []) removeQueued(key, item.id, true);
     setVariablePrompt(null);
     setError("");
@@ -6124,8 +6093,6 @@ function App() {
     return id ? { id, query: searchSource.query, request: searchSource.request } : undefined;
   }, [searchSource, taskMode, selectedTaskId]);
   const taskVisualSessionOpen = !!selectedTask && taskMode && !settingsOpen && !zenMode && (!boardMode || inlineTaskMode || boardDrawerOpen);
-  const activeApprovalAgent = taskMode ? selectedTask?.chatAgent : review?.chatAgent;
-  const activeApprovalReviewer = approvalForAgent(activeApprovalAgent, approvalReviewerOverrides[taskMode ? selectedTask?.id ?? "" : "review"], approvalReviewerDefault);
   const selectedTaskHasPendingChanges = !!selectedTask && taskPendingChanges?.taskId === selectedTask.id && taskPendingChanges.location === selectedTask.location && taskPendingChanges.pending;
   const activeTaskTerminalKey = terminalMounted && terminalOpen && taskMode && !settingsOpen && !zenMode && repository && selectedTask
     && (selectedTask.location === "workspace" || selectedTask.worktree)
@@ -6226,7 +6193,7 @@ function App() {
         create_task_status: ["label"], update_task_status: ["statusId", "label"], delete_task_status: ["statusId", "replacementStatusId"],
         ...pipelineToolKeys,
         get_usage: ["category", "period", "id"],
-        get_agents: ["query"], get_agent: ["agentId"], create_agent: ["title", "prompt", "modelConfig", "approvalMode"], update_agent: ["agentId", "title", "prompt", "modelConfig", "approvalMode"], delete_agent: ["agentId"],
+        get_agents: ["query"], get_agent: ["agentId"], create_agent: ["title", "prompt", "modelConfig"], update_agent: ["agentId", "title", "prompt", "modelConfig"], delete_agent: ["agentId"],
         create_playbook: ["title", "description", "prompt", "variables"], update_playbook: ["playbookId", "title", "description", "prompt", "variables"], delete_playbook: ["playbookId"],
         get_playbooks: ["query"], get_playbook: ["playbookId"], run_task_playbook: ["taskId", "playbookId", "values"], get_tasks: ["query", "status"], add_task: metadataKeys, update_task_comment: ["taskId", "commentId", "body"], get_github_notifications: [], get_task: ["taskId"], get_task_execution: ["taskId"], create_task: metadataKeys, update_task: ["taskId", ...metadataKeys], add_task_comment: ["taskId", "body"], delete_task: ["taskId"], handoff_task_agent: ["agentId", "prompt"], start_task_run: ["taskId", "prompt", "startPoint", "mode"], stop_task_run: ["taskId"], update_task_queue: ["taskId", "paused", "removeMessageIds"], get_task_start_context: [] };
       if (!Object.prototype.hasOwnProperty.call(toolKeys, request.name)) throw new Error("Unknown task control tool.");
@@ -6859,6 +6826,9 @@ function App() {
       {(settingsOpen || (tasksTabActive && boardMode && !inlineTaskMode && !boardDrawerOpen)) && workspaceErrorBanner}
       {settingsOpen && (
         <SettingsLayout page={settingsPage} onPageChange={setSettingsPage} onClose={closeSettings} browserSupported={browserSupported}>
+          <div hidden={settingsPage !== "approvals"} data-settings-page="approvals">
+            {settingsPage === "approvals" && <ApprovalsSettings />}
+          </div>
           <div hidden={settingsPage !== "general"} data-settings-page="general">
             <section className="mt-10">
               <h2 className="mb-4 text-[17px] font-semibold text-[#E8FFF0]">Main Tabs</h2>
@@ -7062,7 +7032,6 @@ function App() {
                   <p className="mt-1 text-sm text-[#7C9B88]">Used for new chats without an agent model.</p>
                   {modelsStatus && <p role="status" className="mt-2 text-sm text-[#7C9B88]">{modelsStatus} <button type="button" className="underline" onClick={() => setModelsRevision((value) => value + 1)}>Refresh</button></p>}
                   <div className="mt-4 divide-y divide-[var(--ios-separator)] border-y border-[#294536]">
-                    <div className="grid gap-2 py-4 sm:grid-cols-[140px_minmax(0,1fr)] sm:items-center"><div><p className="text-sm font-semibold text-[#E8FFF0]">Default approval mode</p><p className="mt-1 text-xs text-[#7C9B88]">Used until changed in the composer.</p></div><Select value={approvalReviewerDefault} onValueChange={(value) => { if (value === "user" || value === "auto_review" || value === "yolo") setApprovalReviewerDefault(value); }}><SelectTrigger className="h-9 w-full border-[#294536] bg-[#050807] text-[#E8FFF0]" aria-label="Default approval mode"><SelectValue>{(value) => approvalReviewerLabels[value as ApprovalReviewer]}</SelectValue></SelectTrigger><SelectContent className="ios-select-content"><SelectItem value="user">Ask for approval</SelectItem><SelectItem value="auto_review">Approve for me</SelectItem><SelectItem value="yolo" title="Full access without approval prompts">YOLO mode</SelectItem></SelectContent></Select></div>
                     {(["default", "plan"] as const).map((mode) => <div key={mode} className="grid gap-2 py-4 sm:grid-cols-[140px_minmax(0,1fr)_160px] sm:items-center">
                       <p className="text-sm font-semibold text-[#E8FFF0]">{mode === "default" ? "Default mode" : "Plan mode"}</p>
                         <ModelPicker value={chatDefaults[mode].model} models={chatModels} onChange={(value) => updateChatDefault(mode, { model: value })} className="h-9 w-full truncate rounded-md border border-[#294536] bg-[#050807] px-3 text-[#E8FFF0] outline-none focus:border-[var(--ios-label)]" ariaLabel={`${mode} mode model`} />
@@ -7668,7 +7637,6 @@ function App() {
               </span>
             </div>
             ) : null}
-            approvalReviewer={activeApprovalReviewer}
             error={error}
             images={taskMode ? selectedTask?.attachments ?? [] : aiChatUploads}
             taskAssets={taskMode ? selectedTask?.assets ?? [] : []}
@@ -7681,7 +7649,6 @@ function App() {
             onResetConfig={() => taskMode && selectedTask ? updateTask(selectedTask.id, (task) => ({ ...task, chatModel: chatDefaults[task.chatMode].model, chatEffort: chatDefaults[task.chatMode].effort })) : updateReviewChatConfig(chatDefaults[aiChatMode])}
             onDismissError={() => setError("")}
             onZenModeChange={setZenMode}
-            onApprovalReviewerChange={(value) => setApprovalReviewerOverrides((current) => ({ ...current, [taskMode ? selectedTask?.id ?? "" : "review"]: { mode: value, agent: activeApprovalAgent ?? null } }))}
             onSend={sendComposerMessage}
             onAutoSendVoice={(draft) => sendComposerMessage(draft, undefined, "voice-auto")}
             onOpenVoiceSettings={() => { void openSettings("voice", true); }}

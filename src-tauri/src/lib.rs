@@ -2,6 +2,7 @@
 compile_error!("browser-qa must never be enabled in a release build");
 
 mod agent_runtime;
+mod approvals;
 mod debug_events;
 mod feed;
 mod performance;
@@ -1189,8 +1190,6 @@ struct ChatAgent {
     switch_message: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     model_config: Option<AgentModelConfig>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    approval_mode: Option<agent_runtime::ApprovalMode>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -5379,7 +5378,7 @@ async fn task_mcp_request(state: McpServerState, window_label: String, task_id: 
             "protocolVersion": "2025-06-18", "capabilities": {"tools": {"listChanged": false}},
             "serverInfo": {"name": "chaoticreview-task", "version": "0.1.0"}
         })),
-        "tools/list" => mcp_response(id, { let mut tools = vec![selected_context_tool(), get_current_task_tool(), get_github_notifications_tool(), list_memory_tool(), read_memory_tool(), create_memory_folder_tool(), move_memory_entry_tool(), write_memory_tool()]; tools.extend(task_control::tools()); tools.extend(task_control::visual_tools()); tools.extend(scheduler::tools()); tools.extend(audio_recordings::tools()); if capability.is_some() && feed_directory(&state.app).and_then(|directory| feed::enabled(&directory)).unwrap_or(false) { tools.push(serde_json::json!({"name":"post_feed_entry","description":"Post a status update to this repository's feed as the current task agent.","inputSchema":{"type":"object","properties":{"markdown":{"type":"string","minLength":1,"maxLength":20000}},"required":["markdown"],"additionalProperties":false}})); } serde_json::json!({"tools": tools}) }),
+        "tools/list" => mcp_response(id, serde_json::json!({"tools": scoped_mcp_tools(capability.is_some() && feed_directory(&state.app).and_then(|directory| feed::enabled(&directory)).unwrap_or(false))})),
         "tools/call" => {
             let name = message.pointer("/params/name").and_then(Value::as_str).unwrap_or_default();
             if name == "post_feed_entry" {
@@ -5936,6 +5935,45 @@ async fn load_mcp_servers(app: AppHandle) -> Result<Vec<agent_runtime::McpServer
 }
 
 #[tauri::command]
+async fn load_approval_settings(app: AppHandle, window: WebviewWindow) -> Result<serde_json::Value, String> {
+    check_approval_settings_window(&window)?;
+    run_blocking(move || app.state::<AgentRuntime>().approval_settings(&app)).await
+}
+
+#[tauri::command]
+async fn save_approval_settings(settings: approvals::ApprovalSettings, app: AppHandle, window: WebviewWindow) -> Result<serde_json::Value, String> {
+    check_approval_settings_window(&window)?;
+    run_blocking(move || app.state::<AgentRuntime>().save_approval_settings(&app, settings)).await
+}
+
+fn check_approval_settings_window(window: &WebviewWindow) -> Result<(), String> {
+    let url = window.url().map_err(|_| "Settings window is unavailable.")?;
+    if !website_credentials::settings_origin(window.label(), &url, cfg!(debug_assertions)) {
+        return Err("Approvals & Access can only be managed in Lotse Settings.".into());
+    }
+    Ok(())
+}
+
+fn scoped_mcp_tools(include_feed: bool) -> Vec<serde_json::Value> {
+    let mut tools = vec![selected_context_tool(), get_current_task_tool(), get_github_notifications_tool(), list_memory_tool(), read_memory_tool(), create_memory_folder_tool(), move_memory_entry_tool(), write_memory_tool()];
+    tools.extend(task_control::tools());
+    tools.extend(task_control::visual_tools());
+    tools.extend(scheduler::tools());
+    tools.extend(audio_recordings::tools());
+    if include_feed {
+        tools.push(serde_json::json!({"name":"post_feed_entry","description":"Post a status update to this repository's feed as the current task agent.","inputSchema":{"type":"object","properties":{"markdown":{"type":"string","minLength":1,"maxLength":20000}},"required":["markdown"],"additionalProperties":false}}));
+    }
+    tools
+}
+
+fn approval_tool_names() -> Vec<String> {
+    let mut names: Vec<_> = scoped_mcp_tools(true).iter().filter_map(|tool| tool["name"].as_str().map(str::to_owned)).collect();
+    names.sort();
+    names.dedup();
+    names
+}
+
+#[tauri::command]
 async fn save_mcp_servers(
     servers: Vec<agent_runtime::McpServerSettings>,
     app: AppHandle,
@@ -6323,8 +6361,6 @@ struct AiChatInput {
     task_title: Option<String>,
     task_description: Option<String>,
     #[serde(default)]
-    approval_mode: agent_runtime::ApprovalMode,
-    #[serde(default)]
     telegram_connection_id: Option<String>,
 }
 
@@ -6337,7 +6373,7 @@ async fn ai_chat_send(
     state: State<'_, AppState>,
     agent: State<'_, AgentRuntime>,
 ) -> Result<ChatAccepted, ChatStartError> {
-    let AiChatInput { base_oid, mode, base_ref, compare_ref, snapshot_id, agent_thread_id, model, effort, collaboration_mode, goal, prompt, user_rules, agent_prompt, chat_agent, chat_context, comments, allow_long_prompt, task_id, task_location, task_title, task_description, approval_mode, telegram_connection_id } = input;
+    let AiChatInput { base_oid, mode, base_ref, compare_ref, snapshot_id, agent_thread_id, model, effort, collaboration_mode, goal, prompt, user_rules, agent_prompt, chat_agent, chat_context, comments, allow_long_prompt, task_id, task_location, task_title, task_description, telegram_connection_id } = input;
     let has_images = chat_context
         .attachments
         .iter()
@@ -6415,7 +6451,7 @@ async fn ai_chat_send(
             reject_archived_task(&app, &repository, id)?;
             Some(guard)
         } else { None };
-        let start = || agent.start_chat(&app, agent_runtime::ChatStart { window_label: window_label.clone(), task_id, root: &root, repository: &repository, mcp_url, prior_thread: agent_thread_id, model, effort, mode: agent_mode, goal, goal_objective: prompt, input, user_rules, agent_prompt, agent_name: chat_agent.map(|role| role.title), feed_capability, images, approval_mode, events });
+        let start = || agent.start_chat(&app, agent_runtime::ChatStart { window_label: window_label.clone(), task_id, root: &root, repository: &repository, mcp_url, prior_thread: agent_thread_id, model, effort, mode: agent_mode, goal, goal_objective: prompt, input, user_rules, agent_prompt, agent_name: chat_agent.map(|role| role.title), feed_capability, images, events });
         if let Some(connection_id) = telegram_connection_id {
             telegram::with_enabled_connection(&app, &window_label, &repository, &connection_id, || Ok(start()))?
         } else {
@@ -7642,6 +7678,8 @@ pub fn run() {
             set_mcp_context,
             load_ai_settings,
             load_mcp_servers,
+            load_approval_settings,
+            save_approval_settings,
             save_mcp_servers,
             mcp_auth_statuses,
             agent_login_mcp,
@@ -7744,9 +7782,9 @@ mod tests {
             assert!(serde_json::from_value::<AiChatInput>(payload.clone()).is_ok());
         }
         payload["approvalMode"] = serde_json::json!("unknown");
-        assert!(serde_json::from_value::<AiChatInput>(payload.clone()).is_err());
+        assert!(serde_json::from_value::<AiChatInput>(payload.clone()).is_ok());
         payload.as_object_mut().unwrap().remove("approvalMode");
-        assert!(matches!(serde_json::from_value::<AiChatInput>(payload.clone()).unwrap().approval_mode, agent_runtime::ApprovalMode::User));
+        assert!(serde_json::from_value::<AiChatInput>(payload.clone()).is_ok());
         payload.as_object_mut().unwrap().remove("prompt");
         assert!(serde_json::from_value::<AiChatInput>(payload).is_err());
         assert!(serde_json::from_value::<AiChatSteerInput>(serde_json::json!({})).is_err());
@@ -9425,19 +9463,15 @@ mod tests {
             "repoPath":"/tmp/repo", "baseOid":"a".repeat(40), "comments":[]
         })).unwrap();
         assert!(review.chat_agent.is_none());
-        review.chat_agent = Some(ChatAgent { id: "owner".into(), title: "Product Owner".into(), prompt: "Act as a Product Owner.".into(), switch_message: Some("Review the current changes.".into()), model_config: Some(AgentModelConfig { model: "model-a".into(), effort: "high".into() }), approval_mode: Some(agent_runtime::ApprovalMode::AutoReview) });
+        review.chat_agent = Some(ChatAgent { id: "owner".into(), title: "Product Owner".into(), prompt: "Act as a Product Owner.".into(), switch_message: Some("Review the current changes.".into()), model_config: Some(AgentModelConfig { model: "model-a".into(), effort: "high".into() }) });
         assert!(validate_review(&review, Path::new("/tmp/repo")).is_ok());
         let saved = serde_json::to_value(&review).unwrap();
         assert_eq!(saved["chatAgent"]["prompt"], "Act as a Product Owner.");
         assert_eq!(saved["chatAgent"]["switchMessage"], "Review the current changes.");
         assert_eq!(saved["chatAgent"]["modelConfig"]["model"], "model-a");
-        assert_eq!(saved["chatAgent"]["approvalMode"], "auto_review");
         let mut legacy = saved.clone();
-        legacy["chatAgent"].as_object_mut().unwrap().remove("approvalMode");
-        assert!(serde_json::from_value::<ReviewSession>(legacy).unwrap().chat_agent.unwrap().approval_mode.is_none());
-        let mut invalid = saved.clone();
-        invalid["chatAgent"]["approvalMode"] = serde_json::json!("invalid");
-        assert!(serde_json::from_value::<ReviewSession>(invalid).is_err());
+        legacy["chatAgent"]["approvalMode"] = serde_json::json!("yolo");
+        assert_eq!(serde_json::to_value(serde_json::from_value::<ReviewSession>(legacy).unwrap()).unwrap()["chatAgent"], saved["chatAgent"]);
         let mut loaded: ReviewSession = serde_json::from_value(saved).unwrap();
         assert_eq!(loaded.chat_agent.as_ref().unwrap().switch_message.as_deref(), Some("Review the current changes."));
         loaded.chat_agent.as_mut().unwrap().switch_message = Some("x".repeat(20_001));
