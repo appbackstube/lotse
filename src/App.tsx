@@ -165,7 +165,7 @@ import { isLargeCodeDocument } from "./codeMirror";
 import { findCodeLanguage } from "./codeLanguage";
 import { chatEfforts, chatConfigurationError, chatModelLabel, modelEfforts, normalizeChatDefaults, normalizeChatModelFavorites, validChatModel, type ChatModel, type ChatDefaults, type ChatEffort } from "./chatDefaults";
 import { loadTaskCommentSortDefault, saveTaskCommentSortDefault, sortTaskComments, taskCommentSortStorageKey, type TaskCommentSort } from "./tasks";
-import { applyChatEvent, AssistantSteerBoundary, carryReviewChat, finalizePlanOutput, persistedChatEntries, type ChatTimelineEvent } from "./chatTimeline";
+import { applyChatEvent, AssistantSteerBoundary, carryReviewChat, finalizePlanOutput, mergeChatEntries, persistedChatEntries, type ChatTimelineEvent } from "./chatTimeline";
 import { diffChangeBlocks, isVeryLargeChangedFile, isVeryLargeDiff, parseAppliedDiff, unchangedLineCount, type DiffChangeBlock } from "./diff";
 import { defaultTaskColumnRatios, resizeTaskColumn, taskColumnPixels, type TaskColumnRatios, type TaskDivider } from "./taskColumns";
 import { parseFileReference, type FileReference } from "./fileReference";
@@ -1031,6 +1031,14 @@ function TaskSurface({ board, target, children }: { board: boolean; target: HTML
   return board ? target ? createPortal(children, target) : null : children;
 }
 
+function ChatToolActivity({ tool }: { tool: NonNullable<ChatMessage["tool"]> }) {
+  const state = { running: "Running…", completed: "Completed", failed: "Failed", finished: "Finished", interrupted: "Interrupted" }[tool.status];
+  return <details className={`ios-chat-tool ios-chat-tool-${tool.status}`}>
+    <summary><span className="ios-chat-tool-mark" aria-hidden="true">{tool.status === "running" ? <LoaderCircle size={13} className="animate-spin" /> : tool.status === "completed" ? "✓" : tool.status === "failed" ? "×" : "–"}</span><strong>{tool.name}</strong><span className="ios-chat-tool-state">{state}{tool.durationMs !== undefined ? ` · ${(tool.durationMs / 1000).toFixed(1)} s` : ""}</span><ChevronRight size={13} className="ios-chat-tool-chevron" /></summary>
+    <div className="ios-chat-tool-detail">{tool.status === "running" ? "Tool call in progress." : `Tool call ${state.toLowerCase()}.`} Arguments and output are not shown.</div>
+  </details>;
+}
+
 function AiChatPanel({
   messages,
   draft,
@@ -1418,7 +1426,7 @@ function AiChatPanel({
                   <time dateTime={entry.createdAt}>{new Date(entry.createdAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}</time>
                 </div>
               </div>
-            ) : (
+            ) : entry.tool ? <ChatToolActivity key={entry.id} tool={streamingEntries.find((live) => live.id === entry.id)?.tool ?? entry.tool} /> : (
               <article key={entry.id} data-search-message={entry.id} className={`ios-chat-assistant ${entry.plan ? "ios-chat-plan" : ""}`}>
                 {entry.plan && <div className="ios-chat-plan-header"><span>Plan ready</span>{entry.canImplementPlan && <button type="button" onClick={onImplementPlan} disabled={running} className="accent-button h-8 px-3 text-xs disabled:opacity-50">Implement now <ArrowUp size={12} /></button>}</div>}
                 <div className="chat-markdown text-[#E8FFF0]"><ChatMarkdown text={entry.body} onFileReference={setFileReference} onOpenTask={onOpenTask} /></div>
@@ -1440,7 +1448,7 @@ function AiChatPanel({
           {running && (
             <div className="ios-chat-thinking text-sm text-[#7C9B88]">
               {plan && <div className="mb-3 rounded-md border border-[#294536] bg-[#0B110E] p-3 text-left"><p className="mb-2 text-[#E8FFF0]">{plan.explanation}</p>{plan.plan.map((step) => <div key={step.step} className="flex gap-2 py-0.5"><span className={step.status === "completed" ? "text-[#39FF88]" : step.status === "inProgress" ? "text-[#A3FF12]" : "text-[#7C9B88]"}>{step.status === "completed" ? "✓" : step.status === "inProgress" ? "•" : "○"}</span><span>{step.step}</span></div>)}</div>}
-              {streamingEntries.map((entry) => <article key={entry.id} className="ios-chat-assistant"><div className="ios-chat-streaming-text text-[#E8FFF0]">{entry.body}</div><AppliedDiffs changes={entry.appliedDiffs ?? []} /></article>)}
+              {streamingEntries.filter((entry) => !messages.some((saved) => saved.id === entry.id)).map((entry) => entry.tool ? <ChatToolActivity key={entry.id} tool={entry.tool} /> : <article key={entry.id} className="ios-chat-assistant"><div className="ios-chat-streaming-text text-[#E8FFF0]">{entry.body}</div><AppliedDiffs changes={entry.appliedDiffs ?? []} /></article>)}
               <span className="inline-flex items-center gap-2"><LoaderCircle size={14} className="animate-spin" /> {status || "Thinking…"}</span>
             </div>
           )}
@@ -2867,7 +2875,7 @@ function App() {
     if (!delta) return;
     const timeline = [...aiChatTimelineRef.current];
     const current = timeline[timeline.length - 1];
-    if (!current || current.role !== "assistant" || current.appliedDiffs?.length) appendAiChatTimeline({ id: crypto.randomUUID(), role: "assistant", body: delta, createdAt: new Date().toISOString(), selection: null, snapshotId: null, suggestions: [], contexts: [] });
+    if (!current || current.role !== "assistant" || current.appliedDiffs?.length || current.tool) appendAiChatTimeline({ id: crypto.randomUUID(), role: "assistant", body: delta, createdAt: new Date().toISOString(), selection: null, snapshotId: null, suggestions: [], contexts: [] });
     else {
       timeline[timeline.length - 1] = { ...current, body: `${current.body}${delta}` };
       aiChatTimelineRef.current = timeline;
@@ -2900,7 +2908,7 @@ function App() {
     let saved = true;
     if ((entries.length || savedPlan) && current) {
       const previous = savedPlan ? current.chatMessages.map((entry) => entry.id === savedPlan.id ? savedPlan : entry) : current.chatMessages;
-      const next = { ...current, chatMessages: [...previous, ...entries].slice(-100) };
+      const next = { ...current, chatMessages: mergeChatEntries(previous, entries).slice(-100) };
       if (reviewRef.current && reviewQueueKey(reviewRef.current) === reviewQueueKey(next)) { reviewRef.current = next; setReview(next); }
       try { await invoke("save_review", { session: next }); }
       catch (reason) { setError(message(reason)); saved = false; }
@@ -3202,10 +3210,10 @@ function App() {
         ? finalizePlanOutput(timeline, steerBoundary?.steeredPlan)
         : null;
       timeline = plan?.timeline ?? timeline;
-      const messages = update.kind === "failed" ? [] : persistedChatEntries(timeline);
+      const messages = persistedChatEntries(update.kind === "failed" ? timeline.filter((entry) => entry.tool) : timeline);
       setTasks((current) => current.map((task) => {
         if (task.id !== taskId) return task;
-        const history = [...task.chatMessages.map((entry) => entry.id === run.messageId ? { ...entry, runStatus, runError: update.kind === "failed" ? update.message : undefined } : entry.id === plan?.savedPlan?.id ? plan.savedPlan : entry), ...messages];
+        const history = mergeChatEntries(task.chatMessages.map((entry) => entry.id === run.messageId ? { ...entry, runStatus, runError: update.kind === "failed" ? update.message : undefined } : entry.id === plan?.savedPlan?.id ? plan.savedPlan : entry), messages);
         return { ...task, chatMessages: history, planReady: plan?.isPlan ?? false, unreadAgentResult: update.kind !== "cancelled" };
       }));
       if (run.schedule) void finishSchedule(run.schedule, update.kind, update.kind === "failed" ? update.message ?? "Agent failed" : null).catch((reason) => setError(message(reason)));
@@ -3362,13 +3370,15 @@ function App() {
     if (update.kind === "modelRerouted") { if (update.label) setAiChatServerModel(update.label); return; }
     if (update.kind === "status") { if (update.label) setAiChatStatus(update.label); return; }
     if (update.kind === "planUpdated") { setAiChatPlan({ explanation: update.explanation, plan: update.plan ?? [] }); return; }
-    if (update.kind === "assistantMessageStarted" || update.kind === "fileChanged" || update.kind === "assistantMessageCompleted") {
+    if (update.kind === "assistantMessageStarted" || update.kind === "fileChanged" || update.kind === "assistantMessageCompleted" || update.kind === "toolStarted" || update.kind === "toolFinished") {
       const timeline = applyChatEvent(aiChatTimelineRef.current, timelineUpdate);
       aiChatTimelineRef.current = timeline;
       setAiChatTimeline(timeline);
       if (update.kind === "assistantMessageCompleted" && update.message === "commentary" && !timelineUpdate.discardAssistantDraft) {
         readCompletedResponse(visibleSpeechChatRef.current, reviewRunQueueKeyRef.current, timeline);
       }
+      if (update.kind === "toolStarted") setAiChatStatus(update.label ?? "Using repository tools…");
+      if (update.kind === "toolFinished") setAiChatStatus("Continuing…");
       return;
     }
     if (update.kind === "assistantDelta") {
@@ -3376,8 +3386,9 @@ function App() {
       if (delta) appendAiChatDelta(delta);
       return;
     }
-    if (update.kind === "toolStarted") setAiChatStatus(update.label ?? "Using repository tools…");
-    if (update.kind === "toolFinished") setAiChatStatus("Continuing…");
+    if (update.kind === "completed" || update.kind === "cancelled" || update.kind === "failed") {
+      aiChatTimelineRef.current = applyChatEvent(aiChatTimelineRef.current, timelineUpdate);
+    }
     if (update.kind === "completed") {
       const accepted = aiChatTurnRef.current;
       const plan = aiChatTurnModeRef.current === "plan"
@@ -3415,12 +3426,15 @@ function App() {
     }
     if (update.kind === "failed") {
       if (telegramRun) { notifyTelegramAttention("The agent failed. Open Lotse to check the Workspace chat."); telegramRunsRef.current.delete(update.requestId); void markTelegramUncertain(telegramRun, "The agent failed. Open Lotse to check the Workspace chat.").catch((reason) => setError(message(reason))); }
-      resetAiChatTimeline(); aiChatTurnRef.current = null; aiChatRunningRef.current = false; setAiChatRunning(false); setAiChatStatus(""); setAiChatPlan(null); setAgentUserInput(null);
+      aiChatTimelineRef.current = aiChatTimelineRef.current.filter((entry) => entry.tool);
+      const saved = persistAiChatTimeline();
+      aiChatTimelineRef.current = []; setAiChatTimeline([]); aiChatTurnRef.current = null; aiChatRunningRef.current = false; setAiChatRunning(false); setAiChatStatus(""); setAiChatPlan(null); setAgentUserInput(null);
       if (reviewRunQueueKeyRef.current) setQueuePaused(reviewRunQueueKeyRef.current, true);
       reviewRunSessionRef.current = null;
       if (update.message) setError(update.message);
       void refreshRef.current();
       notifyAgent(null, "Agent failed. Open the workspace to check the error.");
+      return saved;
     }
     if (update.kind === "cancelled") {
       if (telegramRun) { notifyTelegramAttention("The agent was stopped. Open Lotse to check the Workspace chat."); telegramRunsRef.current.delete(update.requestId); void markTelegramUncertain(telegramRun, "The agent was stopped. Open Lotse to check the Workspace chat.").catch((reason) => setError(message(reason))); }
@@ -5500,20 +5514,20 @@ function App() {
         const run = taskRunsRef.current[task.id];
         if (run) {
           const entries = persistedChatEntries(run.timeline);
-          updateTaskAtRoot(root, task.id, (current) => ({ ...current, chatMessages: [...current.chatMessages, ...entries, userMessage] }));
+          updateTaskAtRoot(root, task.id, (current) => ({ ...current, chatMessages: [...mergeChatEntries(current.chatMessages, entries), userMessage] }));
           assistantSteerBoundariesRef.current.get(accepted)?.markSteered(entries);
           const savedResultIds = run.pipeline ? [...(run.savedResultIds ?? []), ...entries.map((entry) => entry.id)] : undefined;
-          taskRunsRef.current = { ...taskRunsRef.current, [task.id]: { ...run, savedResultIds, timeline: [] } }; setTaskRuns(taskRunsRef.current);
+          taskRunsRef.current = { ...taskRunsRef.current, [task.id]: { ...run, savedResultIds, timeline: entries.filter((entry) => entry.tool?.status === "running") } }; setTaskRuns(taskRunsRef.current);
         }
       } else {
         const visibleReview = visibleReviewRunSession();
         const source = visibleReview ?? reviewRunSessionRef.current;
         if (!source) throw new Error("The review conversation is unavailable.");
         const entries = persistedChatEntries(aiChatTimelineRef.current);
-        const next = { ...source, chatMessages: [...source.chatMessages, ...entries, userMessage] };
+        const next = { ...source, chatMessages: [...mergeChatEntries(source.chatMessages, entries), userMessage] };
         reviewRunSessionRef.current = next;
         assistantSteerBoundariesRef.current.get(accepted)?.markSteered(entries);
-        aiChatTimelineRef.current = []; setAiChatTimeline([]);
+        aiChatTimelineRef.current = entries.filter((entry) => entry.tool?.status === "running"); setAiChatTimeline(aiChatTimelineRef.current);
         const saved = visibleReview ? await persistReview(next) : await invoke("save_review", { session: next }).then(() => true).catch((reason) => { setError(message(reason)); return false; });
         if (saved) for (const attachment of item.context.attachments) if (isChatUpload(attachment)) void invoke("release_chat_image_reference", { path: attachment.path }).catch((reason) => setError(message(reason)));
       }

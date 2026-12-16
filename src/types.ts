@@ -135,6 +135,7 @@ export type ChatPatch = {
   allowedPaths: string[]; files: { path: string; additions: number; deletions: number }[]; operations: PatchOperation[];
 };
 export type AppliedDiff = { path: string; kind: string; patch?: string };
+export type ChatTool = { id: string; name: string; status: "running" | "completed" | "failed" | "finished" | "interrupted"; durationMs?: number };
 export type ChatMessage = {
   id: string;
   role: "user" | "assistant";
@@ -146,6 +147,7 @@ export type ChatMessage = {
   contexts: ReviewContextUse[];
   attachments?: ChatAttachment[];
   appliedDiffs?: AppliedDiff[];
+  tool?: ChatTool;
   final?: boolean;
   runStatus?: "running" | "completed" | "failed" | "cancelled";
   runError?: string;

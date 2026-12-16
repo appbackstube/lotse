@@ -2564,7 +2564,7 @@ impl AgentRuntime {
         {
             return;
         }
-        let event = match method {
+        let mut event = match method {
             "item/agentMessage/delta" | "item/plan/delta" => ChatEvent {
                 request_id,
                 thread_id,
@@ -2738,6 +2738,19 @@ impl AgentRuntime {
                 plan: None,
             },
         };
+        if matches!(method, "item/started" | "item/completed") {
+            if let Some(tool) = tool_activity(p, method == "item/completed") {
+                if event.kind == "fileChanged" {
+                    let mut finished = event.clone();
+                    finished.kind = "toolFinished";
+                    finished.changes = None;
+                    finished.message = Some(tool);
+                    let _ = events.send(AgentTurnEvent::Chat(finished));
+                } else if matches!(event.kind, "toolStarted" | "toolFinished") {
+                    event.message = Some(tool);
+                }
+            }
+        }
         log(app, &format!("event={method} kind={}", event.kind));
         if method == "turn/completed"
             || (method == "error" && !p.get("willRetry").and_then(Value::as_bool).unwrap_or(false))
@@ -3144,6 +3157,22 @@ for line in sys.stdin:
     }
 
     #[test]
+    fn tool_activity_exposes_only_safe_metadata() {
+        let start = json!({"item":{"id":"call-1","type":"commandExecution","command":"echo secret"}});
+        let activity: Value = serde_json::from_str(&tool_activity(&start, false).unwrap()).unwrap();
+        assert_eq!(activity["name"], "Command");
+        assert_eq!(activity["status"], "running");
+        assert!(!activity.to_string().contains("secret"));
+        let failed = json!({"item":{"id":"call-1","type":"commandExecution","exitCode":1,"aggregatedOutput":"secret"}});
+        let result: Value = serde_json::from_str(&tool_activity(&failed, true).unwrap()).unwrap();
+        assert_eq!(result["id"], activity["id"]);
+        assert_eq!(result["status"], "failed");
+        assert!(!result.to_string().contains("secret"));
+        assert!(tool_activity(&json!({"item":{"id":"x","type":"reasoning","text":"private"}}), false).is_none());
+        assert_eq!(serde_json::from_str::<Value>(&tool_activity(&json!({"item":{"id":"x","type":"mcpToolCall","tool":"read_task","status":"completed"}}), true).unwrap()).unwrap()["name"], "read_task");
+    }
+
+    #[test]
     fn watchdog_ignores_user_messages_but_stops_after_real_activity() {
         assert!(!is_meaningful_agent_activity(
             "item/started",
@@ -3523,13 +3552,38 @@ fn item_label(p: &Value) -> Option<String> {
     p.pointer("/item/type")
         .and_then(Value::as_str)
         .map(|kind| match kind {
-            "command_execution" => "Running command".into(),
-            "file_change" => "Editing files".into(),
+            "command_execution" | "commandExecution" => "Running command".into(),
+            "file_change" | "fileChange" => "Editing files".into(),
             "agent_message" => "Drafting response".into(),
             "reasoning" | "reasoningMessage" | "reasoning_message" => "Thinking".into(),
             "webSearch" | "web_search" => "Searching web".into(),
             _ => "Using repository tools".into(),
         })
+}
+fn tool_activity(p: &Value, finished: bool) -> Option<String> {
+    let item = p.get("item")?;
+    let id = item.get("id")?.as_str()?;
+    if id.is_empty() { return None; }
+    let kind = item.get("type")?.as_str()?;
+    let name = match kind {
+        "commandExecution" | "command_execution" => "Command".to_owned(),
+        "fileChange" | "file_change" => "Edit files".to_owned(),
+        "webSearch" | "web_search" => "Web search".to_owned(),
+        "mcpToolCall" | "mcp_tool_call" | "dynamicToolCall" | "dynamic_tool_call" => {
+            let name = item.get("tool").or_else(|| item.get("name")).and_then(Value::as_str).unwrap_or("");
+            if !name.is_empty() && name.len() <= 80 && name.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'-') { name.to_owned() } else { "Tool".to_owned() }
+        },
+        _ => return None,
+    };
+    let status = if !finished { "running" } else {
+        let item_status = item.get("status").and_then(Value::as_str).unwrap_or("");
+        let exit_code = item.get("exitCode").or_else(|| item.get("exit_code")).and_then(Value::as_i64);
+        if matches!(item_status, "failed" | "error" | "declined") || item.get("error").is_some_and(|value| !value.is_null()) || item.pointer("/result/isError").and_then(Value::as_bool) == Some(true) || exit_code.is_some_and(|code| code != 0) { "failed" }
+        else if matches!(item_status, "completed" | "success" | "succeeded") || exit_code == Some(0) || item.pointer("/result/isError").and_then(Value::as_bool) == Some(false) { "completed" }
+        else { "finished" }
+    };
+    let hash = format!("{:x}", Sha256::digest(id.as_bytes()));
+    Some(json!({"id": hash, "name": name, "status": status}).to_string())
 }
 fn is_meaningful_agent_activity(method: &str, item_type: Option<&str>) -> bool {
     matches!(

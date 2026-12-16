@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { applyChatEvent, AssistantSteerBoundary, carryReviewChat, finalizePlanOutput, persistedChatEntries } from "../src/chatTimeline.ts";
+import { applyChatEvent, AssistantSteerBoundary, carryReviewChat, finalizePlanOutput, mergeChatEntries, persistedChatEntries } from "../src/chatTimeline.ts";
 import type { AiChatEvent, ChatMessage, ReviewSession } from "../src/types.ts";
 import { insertComposerTranscript } from "../src/composerTranscript.ts";
 
@@ -55,6 +55,21 @@ assert.deepEqual(persistedChatEntries(JSON.parse(JSON.stringify(afterSteer))).ma
 const attachmentOnlySteer: ChatMessage = { ...steer, id: "attachment-steer", body: "", attachments: [{ kind: "taskAsset", id: "asset", name: "image.png", image: true }] };
 
 const eventIds = { requestId: "r", threadId: "t", turnId: "1" };
+const toolEvent = (kind: "toolStarted" | "toolFinished", id: string, status: string): AiChatEvent => ({ ...eventIds, kind, message: JSON.stringify({ id, name: "Command", status }) });
+let toolTimeline = applyChatEvent([], { ...eventIds, kind: "assistantDelta", delta: "Before" });
+toolTimeline = applyChatEvent(toolTimeline, toolEvent("toolStarted", "first", "running"));
+toolTimeline = applyChatEvent(toolTimeline, toolEvent("toolStarted", "second", "running"));
+toolTimeline = applyChatEvent(toolTimeline, toolEvent("toolFinished", "first", "failed"));
+toolTimeline = applyChatEvent(toolTimeline, { ...eventIds, kind: "assistantDelta", delta: "After" });
+toolTimeline = applyChatEvent(toolTimeline, toolEvent("toolFinished", "second", "completed"));
+assert.deepEqual(toolTimeline.map((item) => item.tool ? [item.tool.id, item.tool.status] : item.body), ["Before", ["first", "failed"], ["second", "completed"], "After"]);
+assert.deepEqual(persistedChatEntries(JSON.parse(JSON.stringify(toolTimeline))).map((item) => item.tool ? [item.tool.id, item.tool.status] : item.body), ["Before", ["first", "failed"], ["second", "completed"], "After"]);
+const pendingTool = applyChatEvent([], toolEvent("toolStarted", "steered", "running"));
+const finishedTool = applyChatEvent(pendingTool, toolEvent("toolFinished", "steered", "completed"));
+assert.deepEqual(mergeChatEntries([...pendingTool, entry("steer")], finishedTool).map((item) => item.tool?.status ?? item.body), ["completed", "steer"]);
+assert.equal(applyChatEvent(applyChatEvent([], toolEvent("toolStarted", "third", "running")), { ...eventIds, kind: "cancelled" })[0].tool?.status, "interrupted");
+assert.equal(applyChatEvent(toolTimeline, { ...eventIds, kind: "assistantMessageCompleted", discardAssistantDraft: true }).filter((item) => item.tool).length, 2);
+assert.deepEqual(applyChatEvent([], { ...eventIds, kind: "toolStarted", label: "Thinking" }), []);
 const start = { ...eventIds, kind: "assistantMessageStarted" } as const;
 const delta = (text: string): AiChatEvent => ({ ...eventIds, kind: "assistantDelta", delta: text });
 const complete = (text: string): AiChatEvent => ({ ...eventIds, kind: "assistantMessageCompleted", finalText: text });

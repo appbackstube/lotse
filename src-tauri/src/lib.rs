@@ -1110,8 +1110,20 @@ struct ChatMessage {
     attachments: Vec<ChatAttachment>,
     #[serde(default)]
     applied_diffs: Vec<AppliedDiff>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    tool: Option<ChatTool>,
     #[serde(default)]
     plan: bool,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ChatTool {
+    id: String,
+    name: String,
+    status: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    duration_ms: Option<u64>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -7217,11 +7229,13 @@ fn validate_review(session: &ReviewSession, root: &Path) -> Result<(), String> {
             message.id.is_empty()
                 || (message.body.trim().is_empty()
                     && message.applied_diffs.is_empty()
+                    && message.tool.is_none()
                     && !message
                         .attachments
                         .iter()
                         .any(|attachment| matches!(attachment, ChatAttachment::Image { .. } | ChatAttachment::LocalFile { .. })))
                 || message.body.len() > 50_000
+                || message.tool.as_ref().is_some_and(|tool| tool.id.len() > 128 || tool.name.len() > 100 || !matches!(tool.status.as_str(), "running" | "completed" | "failed" | "finished" | "interrupted"))
                 || message.applied_diffs.len() > 50
                 || message.applied_diffs.iter().any(|change| {
                     change.path.trim().is_empty()
@@ -9493,6 +9507,16 @@ mod tests {
         .unwrap();
         assert!(message.plan);
         assert_eq!(serde_json::to_value(message).unwrap()["plan"], true);
+    }
+
+    #[test]
+    fn tool_chat_messages_round_trip() {
+        let message: ChatMessage = serde_json::from_str(
+            r#"{"id":"tool-entry","role":"assistant","body":"","createdAt":"2026-09-10T00:00:00.000Z","tool":{"id":"tool-1","name":"Command","status":"failed","durationMs":200}}"#,
+        ).unwrap();
+        let saved = serde_json::to_value(message).unwrap();
+        assert_eq!(saved["tool"]["status"], "failed");
+        assert_eq!(saved["tool"]["durationMs"], 200);
     }
 
     #[test]
