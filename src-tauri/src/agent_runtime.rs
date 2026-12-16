@@ -11,10 +11,10 @@ use std::{
     process::{Child, ChildStdin, Command, Stdio},
     sync::{atomic::{AtomicU64, Ordering}, mpsc, Arc, Mutex},
     thread,
-    time::{Duration, SystemTime, UNIX_EPOCH},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 use tauri::{ipc::Channel, AppHandle, Emitter, Manager};
-use crate::debug_events::{report as report_debug_message, report_lifecycle, Lifecycle as DebugLifecycle, Role as DebugRole};
+use crate::debug_events::{report as report_debug_message, report_lifecycle, Lifecycle as DebugLifecycle, Role as DebugRole, TurnOutcome};
 
 pub struct ChatStart<'a> {
     pub window_label: String,
@@ -413,6 +413,7 @@ impl ApprovalMode {
 #[derive(Clone)]
 struct ActiveTurn {
     request_id: String,
+    started_at: Option<Instant>,
     thread_id: String,
     turn_id: Option<String>,
     window_label: String,
@@ -436,6 +437,16 @@ struct ActiveTurn {
     watchdog: Option<mpsc::Sender<()>>,
 }
 impl ActiveTurn {
+    fn report_finished(&self, app: Option<&AppHandle>, outcome: TurnOutcome) {
+        if let (Some(app), Some(started_at)) = (app, self.started_at) {
+            report_lifecycle(app, &self.thread_id, DebugLifecycle::TurnFinished {
+                request_id: &self.request_id,
+                duration_ms: u64::try_from(started_at.elapsed().as_millis()).unwrap_or(u64::MAX),
+                outcome,
+            });
+        }
+    }
+
     fn route_event(&mut self, method: &str, source_turn: Option<&str>) -> bool {
         if let Some(turn_id) = source_turn {
             if method == "turn/started" && (self.turn_id.is_none() || self.goal_enabled || self.retry_pending) {
@@ -1528,6 +1539,7 @@ impl AgentRuntime {
                 request_id.clone(),
                 ActiveTurn {
                     request_id: request_id.clone(),
+                    started_at: None,
                     thread_id: thread_id.clone(),
                     turn_id: None,
                     window_label,
@@ -1554,7 +1566,12 @@ impl AgentRuntime {
         }
         drop(reservation);
         self.prepare_chat_goal(&request_id, generation, &goal, &goal_objective, resuming)?;
-        report_lifecycle(app, &thread_id, DebugLifecycle::TurnStarted { request_id: &request_id });
+        {
+            let mut runtime = self.0.lock().map_err(|_| "Cannot track App Server turn")?;
+            let active = runtime.active.get_mut(&request_id).ok_or("The agent turn is no longer active")?;
+            active.started_at = Some(Instant::now());
+            report_lifecycle(app, &thread_id, DebugLifecycle::TurnStarted { request_id: &request_id });
+        }
         let response = match self.request_with_status(
             "turn/start",
             turn_config(&thread_id, input, &request_id, &model, &effort, mode, approval_mode),
@@ -1563,7 +1580,9 @@ impl AgentRuntime {
         ) {
             Ok(v) => v,
             Err(e) => {
-                let _ = self.clear_request(&request_id);
+                if let Some(turn) = self.clear_request(&request_id) {
+                    turn.report_finished(Some(app), TurnOutcome::Failed { error_kind: "turn_start" });
+                }
                 return Err(e.into_chat_start_error());
             }
         };
@@ -1573,7 +1592,9 @@ impl AgentRuntime {
             .filter(|id| !id.is_empty())
             .map(str::to_owned)
         else {
-            let _ = self.clear_request(&request_id);
+            if let Some(turn) = self.clear_request(&request_id) {
+                turn.report_finished(Some(app), TurnOutcome::Failed { error_kind: "missing_turn_id" });
+            }
             return Err(ChatStartError::StartUncertain("App Server did not return a turn ID".into()));
         };
         if let Some(instructions) = mode.instructions() {
@@ -1592,7 +1613,9 @@ impl AgentRuntime {
             }
             if let Err(error) = activation {
                 let _ = self.cancel(&request_id);
-                let _ = self.clear_request(&request_id);
+                if let Some(turn) = self.clear_request(&request_id) {
+                    turn.report_finished(Some(app), TurnOutcome::Failed { error_kind: "goal_activation" });
+                }
                 return Err(ChatStartError::StartUncertain(error));
             }
         }
@@ -1714,6 +1737,7 @@ impl AgentRuntime {
     fn fail_request(&self, app: Option<&AppHandle>, request_id: &str, message: &str) {
         let active = self.clear_request(request_id);
         if let Some(turn) = active {
+            turn.report_finished(app, TurnOutcome::Failed { error_kind: "runtime" });
             if turn.goal_enabled {
                 let _ = self.request("thread/goal/set", json!({"threadId":turn.thread_id,"status":"paused","origin":"automatic"}), Duration::from_secs(10));
             }
@@ -1899,7 +1923,7 @@ impl AgentRuntime {
     pub fn has_active_workspace_task(&self, root: &Path, task_id: &str) -> bool {
         self.0.lock().map(|runtime| runtime.active.values().any(|turn| turn.root == root && turn.task_id.as_deref() == Some(task_id))).unwrap_or(true)
     }
-    pub fn cancel_window(&self, window_label: &str) {
+    pub fn cancel_window(&self, app: &AppHandle, window_label: &str) {
         let turns = self
             .0
             .lock()
@@ -1922,7 +1946,9 @@ impl AgentRuntime {
                 json!({"threadId":thread_id,"turnId":turn_id}),
                 Duration::from_secs(10),
             );
-            let _ = self.clear_request(&request_id);
+            if let Some(turn) = self.clear_request(&request_id) {
+                turn.report_finished(Some(app), TurnOutcome::Cancelled);
+            }
         }
     }
     fn reserve_chat_start<'a>(&'a self, request_id: &'a str, root: &Path, thread_id: Option<&str>) -> Result<ChatStartReservation<'a>, String> {
@@ -2219,8 +2245,11 @@ impl AgentRuntime {
                     request_id,
                 }));
         }
-        if !intentional_shutdown {
-            for a in active {
+        for a in active {
+            if intentional_shutdown {
+                a.report_finished(app, TurnOutcome::Cancelled);
+            } else {
+                a.report_finished(app, TurnOutcome::Failed { error_kind: "server_disconnected" });
                 let Some(turn_id) = a.turn_id else {
                     continue;
                 };
@@ -2713,9 +2742,15 @@ impl AgentRuntime {
         if method == "turn/completed"
             || (method == "error" && !p.get("willRetry").and_then(Value::as_bool).unwrap_or(false))
         {
-            if self.clear_request_if(&event.request_id, |turn| turn.turn_id.as_deref() == Some(&event.turn_id)).is_none() {
+            let Some(turn) = self.clear_request_if(&event.request_id, |turn| turn.turn_id.as_deref() == Some(&event.turn_id)) else {
                 return;
-            }
+            };
+            let outcome = match event.kind {
+                "cancelled" => TurnOutcome::Cancelled,
+                "failed" => TurnOutcome::Failed { error_kind: "codex" },
+                _ => TurnOutcome::Completed,
+            };
+            turn.report_finished(Some(app), outcome);
         }
         if let Some(text) = event.final_text.as_deref().filter(|_| event.kind == "assistantMessageCompleted") {
             report_debug_message(app, &event.thread_id, DebugRole::Agent, text);
@@ -2778,6 +2813,7 @@ impl AgentRuntime {
                 turn.turn_id.as_deref() == Some(&turn_id) && (!goal_active || turn.cancel_requested)
             });
             if let Some(turn) = finished {
+                turn.report_finished(app.as_ref(), if turn.cancel_requested { TurnOutcome::Cancelled } else { TurnOutcome::Completed });
                 let _ = events.send(AgentTurnEvent::Chat(ChatEvent {
                     request_id, thread_id, turn_id, kind: if turn.cancel_requested { "cancelled" } else { "completed" },
                     message: None, delta: None, final_text: None, label: None, changes: None, explanation: None, plan: None,
@@ -2890,6 +2926,7 @@ for line in sys.stdin:
             Ok(())
         });
         let turn = ActiveTurn {
+            started_at: None,
             request_id: "goal".into(), thread_id: "thread".into(), turn_id: Some("first".into()),
             window_label: "main".into(), task_id: None, agent_name: None, feed_capability: None, repository: PathBuf::from("/tmp"), root: PathBuf::from("/tmp/goal"), events: events.clone(),
             input: Vec::new(), model: String::new(), effort: String::new(), mode: ChatMode::Default,
@@ -4060,6 +4097,7 @@ mod tests {
             "chat".into(),
             ActiveTurn {
                 request_id: "chat".into(),
+                started_at: None,
                 thread_id: "thread-chat".into(),
                 turn_id: Some("turn-chat".into()),
                 window_label: "main".into(),
@@ -4087,6 +4125,7 @@ mod tests {
             "other".into(),
             ActiveTurn {
                 request_id: "other".into(),
+                started_at: None,
                 thread_id: "thread-other".into(),
                 turn_id: Some("turn-other".into()),
                 window_label: "review-2".into(),
@@ -4163,6 +4202,7 @@ mod tests {
 
     fn track_turn(runtime: &AgentRuntime, request_id: &str, thread_id: &str, turn_id: Option<&str>) {
         runtime.0.lock().unwrap().active.insert(request_id.into(), ActiveTurn {
+            started_at: None,
             request_id: request_id.into(), thread_id: thread_id.into(), turn_id: turn_id.map(str::to_owned),
             window_label: "main".into(), task_id: None, agent_name: None, feed_capability: None, repository: PathBuf::from("/tmp"), root: PathBuf::from("/tmp").join(thread_id),
             events: Channel::new(|_| Ok(())), input: Vec::new(), model: String::new(), effort: String::new(),

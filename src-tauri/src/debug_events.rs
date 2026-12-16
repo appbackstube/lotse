@@ -51,6 +51,21 @@ pub enum Lifecycle<'a> {
     ThreadResumed,
     #[serde(rename = "chat_turn_started")]
     TurnStarted { #[serde(rename = "requestId")] request_id: &'a str },
+    #[serde(rename = "chat_turn_finished", rename_all = "camelCase")]
+    TurnFinished {
+        request_id: &'a str,
+        duration_ms: u64,
+        #[serde(flatten)]
+        outcome: TurnOutcome,
+    },
+}
+
+#[derive(Serialize)]
+#[serde(tag = "outcome", rename_all = "lowercase", rename_all_fields = "camelCase")]
+pub enum TurnOutcome {
+    Completed,
+    Cancelled,
+    Failed { error_kind: &'static str },
 }
 
 #[derive(Serialize)]
@@ -141,6 +156,28 @@ mod tests {
             assert_eq!(fields.remove("sessionId").unwrap(), "thread-123");
             assert_eq!(fields.remove("eventName").unwrap(), name);
             assert_eq!(fields.remove("requestId"), request_id.map(serde_json::Value::from));
+            assert!(fields.is_empty());
+        }
+    }
+
+    #[test]
+    fn chat_turn_finished_matches_the_collector_contract() {
+        for (outcome, name, error_kind) in [
+            (TurnOutcome::Completed, "completed", None),
+            (TurnOutcome::Cancelled, "cancelled", None),
+            (TurnOutcome::Failed { error_kind: "turn_start" }, "failed", Some("turn_start")),
+        ] {
+            let mut payload = serde_json::to_value(LifecycleEvent::new("thread-123", Lifecycle::TurnFinished {
+                request_id: "request-123", duration_ms: 42, outcome,
+            })).unwrap();
+            let fields = payload.as_object_mut().unwrap();
+            assert!(fields.remove("timestamp").unwrap().as_str().unwrap().parse::<jiff::Timestamp>().is_ok());
+            assert_eq!(fields.remove("sessionId").unwrap(), "thread-123");
+            assert_eq!(fields.remove("eventName").unwrap(), "chat_turn_finished");
+            assert_eq!(fields.remove("requestId").unwrap(), "request-123");
+            assert_eq!(fields.remove("durationMs").unwrap(), 42);
+            assert_eq!(fields.remove("outcome").unwrap(), name);
+            assert_eq!(fields.remove("errorKind"), error_kind.map(serde_json::Value::from));
             assert!(fields.is_empty());
         }
     }
