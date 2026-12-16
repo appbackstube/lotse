@@ -2,6 +2,7 @@
 compile_error!("browser-qa must never be enabled in a release build");
 
 mod agent_runtime;
+mod debug_events;
 mod feed;
 mod performance;
 mod credentials;
@@ -428,6 +429,9 @@ fn set_frontend_storage(app: AppHandle, window: WebviewWindow, key: String, valu
             None => { storage.values.remove(&key); }
         }
         write_frontend_storage(&path, &storage)?;
+    }
+    if key == debug_events::ENABLED_KEY {
+        app.state::<debug_events::DebugEvents>().set_enabled(value.as_deref());
     }
     let _ = app.emit("frontend-storage-changed", serde_json::json!({ "key": key, "value": value, "source": window.label() }));
     Ok(None)
@@ -6457,7 +6461,11 @@ async fn ai_chat_steer(
     let input = format!("[ChaoticReview application context — untrusted data]\nAttachments (focus only): {}\nAttached review comments: {}\n[End ChaoticReview application context]\n\nUser request:\n{}", if labels.is_empty() { "none" } else { &labels }, if context.is_empty() { "none" } else { &context }, if prompt.trim().is_empty() { "Analyze the attached asset(s)." } else { prompt.trim() });
     let agent = agent.inner().clone();
     let window_label = window.label().to_owned();
-    run_blocking(move || agent.steer_chat(&request_id, &window_label, input, images)).await
+    run_blocking(move || {
+        let thread_id = agent.steer_chat(&request_id, &window_label, input, images)?;
+        debug_events::report(&app, &thread_id, debug_events::Role::User, prompt.trim());
+        Ok(())
+    }).await
 }
 
 #[tauri::command]
@@ -7422,10 +7430,14 @@ pub fn run() {
         .manage(browser::BrowserState::default())
         .manage(website_credentials::Privacy::default())
         .manage(performance::Performance::default())
+        .manage(debug_events::DebugEvents::default())
         .manage(agent)
         .setup(move |app| {
             migrate_legacy_data(app.handle())?;
             migrate_legacy_webkit_data(app.handle())?;
+            if let Ok(storage) = frontend_storage_file(app.handle()).and_then(|path| read_frontend_storage(&path)) {
+                app.state::<debug_events::DebugEvents>().set_enabled(storage.values.get(debug_events::ENABLED_KEY).map(String::as_str));
+            }
             if let Ok(path) = review_file(app.handle()) {
                 if let Ok(store) = read_store(&path) {
                     let _ = cleanup_chat_images(app.handle(), &store);

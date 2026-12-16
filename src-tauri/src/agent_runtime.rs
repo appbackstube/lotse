@@ -14,6 +14,7 @@ use std::{
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 use tauri::{ipc::Channel, AppHandle, Emitter, Manager};
+use crate::debug_events::{report as report_debug_message, Role as DebugRole};
 
 pub struct ChatStart<'a> {
     pub window_label: String,
@@ -378,6 +379,12 @@ impl ChatMode {
         match self {
             Self::Default => ":workspace",
             Self::Plan => ":read-only",
+        }
+    }
+    fn instructions(self) -> &'static str {
+        match self {
+            Self::Default => DEFAULT_INSTRUCTIONS,
+            Self::Plan => PLAN_INSTRUCTIONS,
         }
     }
 }
@@ -1432,7 +1439,7 @@ impl AgentRuntime {
         Ok(())
     }
 
-    pub fn steer_chat(&self, request_id: &str, window_label: &str, input: String, images: Vec<PathBuf>) -> Result<(), String> {
+    pub fn steer_chat(&self, request_id: &str, window_label: &str, input: String, images: Vec<PathBuf>) -> Result<String, String> {
         let (thread_id, turn_id) = {
             let runtime = self.0.lock().map_err(|_| "Cannot access App Server turn")?;
             let turn = runtime.active.get(request_id).ok_or("The agent turn has ended")?;
@@ -1446,7 +1453,7 @@ impl AgentRuntime {
             "clientUserMessageId": nonce(),
             "input": chat_input(input, images),
         }), Duration::from_secs(30))?;
-        Ok(())
+        Ok(thread_id)
     }
     pub fn generate_commit_message(
         &self,
@@ -1504,6 +1511,7 @@ impl AgentRuntime {
             },
             None => self.start_thread(&options, generation)?,
         };
+        report_debug_message(app, &thread_id, DebugRole::System, &developer_instructions);
         {
             let mut r = self.0.lock().map_err(|_| "Cannot track App Server turn")?;
             if r.generation != generation || r.stdin.is_none() {
@@ -1561,6 +1569,8 @@ impl AgentRuntime {
             let _ = self.clear_request(&request_id);
             return Err(ChatStartError::StartUncertain("App Server did not return a turn ID".into()));
         };
+        report_debug_message(app, &thread_id, DebugRole::System, mode.instructions());
+        report_debug_message(app, &thread_id, DebugRole::User, goal_objective.trim());
         if let Ok(mut r) = self.0.lock() {
             if let Some(active) = r.active.values_mut().find(|a| a.request_id == request_id) {
                 active.turn_id.get_or_insert_with(|| turn_id.clone());
@@ -1627,6 +1637,7 @@ impl AgentRuntime {
                 )? {
                     WatchdogAction::Retry => {
                         turn.retry_pending = true;
+                        report_debug_message(&app, &turn.thread_id, DebugRole::System, "Connection stalled. Reconnecting…");
                         let _ = turn.events.send(AgentTurnEvent::Chat(ChatEvent {
                             request_id: turn.request_id.clone(),
                             thread_id: turn.thread_id.clone(),
@@ -1664,7 +1675,7 @@ impl AgentRuntime {
                     .is_err()
                 {
                     runtime
-                        .fail_request(&request_id, "Could not reconnect the stalled agent turn.");
+                        .fail_request(Some(&app), &request_id, "Could not reconnect the stalled agent turn.");
                 }
             } else {
                 let _ = runtime.request(
@@ -1673,6 +1684,7 @@ impl AgentRuntime {
                     Duration::from_secs(10),
                 );
                 runtime.fail_request(
+                    Some(&app),
                     &request_id,
                     "The agent connection stalled twice. Try again.",
                 );
@@ -1690,13 +1702,14 @@ impl AgentRuntime {
         turn.watchdog = Some(sender);
         Some(receiver)
     }
-    fn fail_request(&self, request_id: &str, message: &str) {
+    fn fail_request(&self, app: Option<&AppHandle>, request_id: &str, message: &str) {
         let active = self.clear_request(request_id);
         if let Some(turn) = active {
             if turn.goal_enabled {
                 let _ = self.request("thread/goal/set", json!({"threadId":turn.thread_id,"status":"paused","origin":"automatic"}), Duration::from_secs(10));
             }
             let turn_id = turn.turn_id.unwrap_or_default();
+            if let Some(app) = app { report_debug_message(app, &turn.thread_id, DebugRole::System, message); }
             let _ = turn.events.send(AgentTurnEvent::Chat(ChatEvent {
                 request_id: turn.request_id,
                 thread_id: turn.thread_id,
@@ -1744,7 +1757,7 @@ impl AgentRuntime {
                     .map(str::to_owned)
             });
             let Some(turn_id) = turn_id else {
-                runtime.fail_request(&request_id, "Could not restart the stalled agent turn.");
+                runtime.fail_request(Some(&app), &request_id, "Could not restart the stalled agent turn.");
                 return;
             };
             if let Ok(mut state) = runtime.0.lock() {
@@ -2149,14 +2162,14 @@ impl AgentRuntime {
             }
             self.handle_event(&app, method, params);
         }
-        if let Some(pending) = self.handle_disconnect(generation) {
+        if let Some(pending) = self.handle_disconnect(Some(&app), generation) {
             let _ = app.emit("mcp-oauth-completed", json!({
                 "name":pending.name, "loginId":pending.login_id, "success":false,
                 "error":"The Agent runtime stopped. Start sign-in again.",
             }));
         }
     }
-    fn handle_disconnect(&self, generation: u64) -> Option<PendingMcpLogin> {
+    fn handle_disconnect(&self, app: Option<&AppHandle>, generation: u64) -> Option<PendingMcpLogin> {
         let (active, user_inputs, approvals, child, pending_mcp_login, intentional_shutdown) =
             if let Ok(mut r) = self.0.lock() {
                 if r.generation != generation {
@@ -2202,6 +2215,7 @@ impl AgentRuntime {
                 let Some(turn_id) = a.turn_id else {
                     continue;
                 };
+                if let Some(app) = app { report_debug_message(app, &a.thread_id, DebugRole::System, "Bundled Codex App Server stopped."); }
                 let _ = a.events.send(AgentTurnEvent::Chat(ChatEvent {
                     request_id: a.request_id,
                     thread_id: a.thread_id,
@@ -2450,6 +2464,7 @@ impl AgentRuntime {
             && !retry_pending
             && !cancel_requested
         {
+            report_debug_message(app, &thread_id, DebugRole::System, "Connection failed. Reconnecting…");
             if let Ok(mut state) = self.0.lock() {
                 if let Some(active) = state.active.get_mut(&request_id) {
                     active.retry_pending = true;
@@ -2484,7 +2499,7 @@ impl AgentRuntime {
             self.clear_approvals_for_turn(&request_id);
             if goal_enabled && matches!(status, "completed" | "interrupted" | "cancelled") && !cancel_requested {
                 self.resolve_turn_user_inputs(&request_id);
-                self.finish_goal_turn(request_id, thread_id, turn_id, events);
+                self.finish_goal_turn(Some(app.clone()), request_id, thread_id, turn_id, events);
                 return;
             }
         }
@@ -2693,6 +2708,14 @@ impl AgentRuntime {
                 return;
             }
         }
+        if let Some(text) = event.final_text.as_deref().filter(|_| event.kind == "assistantMessageCompleted") {
+            report_debug_message(app, &event.thread_id, DebugRole::Agent, text);
+        } else if let Some(text) = event.message.as_deref().filter(|_| event.kind == "failed") {
+            report_debug_message(app, &event.thread_id, DebugRole::System, text);
+        } else if let ("item/completed", Some("systemMessage" | "system_message"), Some(text)) =
+            (method, item_type, p.pointer("/item/text").and_then(Value::as_str)) {
+            report_debug_message(app, &event.thread_id, DebugRole::System, text);
+        }
         let _ = events.send(AgentTurnEvent::Chat(event));
     }
 
@@ -2724,7 +2747,7 @@ impl AgentRuntime {
         Ok(())
     }
 
-    fn finish_goal_turn(&self, request_id: String, thread_id: String, turn_id: String, events: Channel<AgentTurnEvent>) {
+    fn finish_goal_turn(&self, app: Option<AppHandle>, request_id: String, thread_id: String, turn_id: String, events: Channel<AgentTurnEvent>) {
         let runtime = self.clone();
         thread::spawn(move || {
             // The first turn may finish while the goal activation request is still in flight.
@@ -2739,7 +2762,7 @@ impl AgentRuntime {
             let result = runtime.request("thread/goal/get", json!({"threadId":thread_id}), Duration::from_secs(20));
             let goal = match result {
                 Ok(value) => value,
-                Err(error) => { runtime.fail_request(&request_id, &error); return; }
+                Err(error) => { runtime.fail_request(app.as_ref(), &request_id, &error); return; }
             };
             let goal_active = goal.pointer("/goal/status").and_then(Value::as_str) == Some("active");
             let finished = runtime.clear_request_if(&request_id, |turn| {
@@ -2883,22 +2906,22 @@ for line in sys.stdin:
                 }
             }
         });
-        runtime.finish_goal_turn("goal".into(), "thread".into(), "first".into(), events.clone());
+        runtime.finish_goal_turn(None, "goal".into(), "thread".into(), "first".into(), events.clone());
         assert!(receiver.recv_timeout(Duration::from_millis(150)).is_err());
         assert!(runtime.has_active_turns());
         runtime.0.lock().unwrap().active.get_mut("goal").unwrap().turn_id = Some("second".into());
         // A delayed completion for the previous physical turn cannot release the next one.
-        runtime.finish_goal_turn("goal".into(), "thread".into(), "first".into(), events.clone());
+        runtime.finish_goal_turn(None, "goal".into(), "thread".into(), "first".into(), events.clone());
         assert!(receiver.recv_timeout(Duration::from_millis(150)).is_err());
         assert!(runtime.has_active_turns());
-        runtime.finish_goal_turn("goal".into(), "thread".into(), "second".into(), events.clone());
+        runtime.finish_goal_turn(None, "goal".into(), "thread".into(), "second".into(), events.clone());
         assert_eq!(receiver.recv_timeout(Duration::from_secs(2)).unwrap()["payload"]["kind"], "completed");
         assert!(!runtime.has_active_turns());
         let mut cancelled = turn;
         cancelled.cancel_requested = true;
         cancelled.turn_id = Some("third".into());
         runtime.0.lock().unwrap().active.insert("goal".into(), cancelled);
-        runtime.finish_goal_turn("goal".into(), "thread".into(), "third".into(), events);
+        runtime.finish_goal_turn(None, "goal".into(), "thread".into(), "third".into(), events);
         assert_eq!(receiver.recv_timeout(Duration::from_secs(2)).unwrap()["payload"]["kind"], "cancelled");
         runtime.0.lock().unwrap().stdin.take();
         assert!(server.wait().unwrap().success());
@@ -3358,12 +3381,8 @@ fn turn_config(
     mode: ChatMode,
     approval_mode: ApprovalMode,
 ) -> Value {
-    let turn_instructions = match mode {
-        ChatMode::Default => DEFAULT_INSTRUCTIONS,
-        ChatMode::Plan => PLAN_INSTRUCTIONS,
-    };
     let reviewer = approval_mode.reviewer();
-    json!({"threadId":thread_id,"input":input,"clientUserMessageId":request_id,"approvalPolicy":approval_mode.policy(),"approvalsReviewer":reviewer,"permissions":approval_mode.permissions(mode),"collaborationMode":{"mode":mode.name(),"settings":{"model":model,"reasoning_effort":effort,"developer_instructions":turn_instructions}}})
+    json!({"threadId":thread_id,"input":input,"clientUserMessageId":request_id,"approvalPolicy":approval_mode.policy(),"approvalsReviewer":reviewer,"permissions":approval_mode.permissions(mode),"collaborationMode":{"mode":mode.name(),"settings":{"model":model,"reasoning_effort":effort,"developer_instructions":mode.instructions()}}})
 }
 
 fn mcp_approval_form(params: &Value) -> bool {
@@ -4088,7 +4107,7 @@ mod tests {
         assert!(runtime.clear_request("same-thread").is_some());
         assert!(runtime.has_active_root(Path::new("/tmp/main")));
         assert!(!runtime.has_active_workspace_task(Path::new("/tmp/main"), "first-task"));
-        runtime.fail_request("other", "test failure");
+        runtime.fail_request(None, "other", "test failure");
         assert!(runtime.clear_request("other").is_none());
         assert!(!runtime.has_active_root(Path::new("/tmp/main")));
         // A server that never responds must not block cleanup or leave pending requests behind.
@@ -4160,7 +4179,7 @@ mod tests {
                 }
                 let _ = sender.send(request);
             }
-            runtime.handle_disconnect(generation);
+            runtime.handle_disconnect(None, generation);
         }));
         (generation, pid, receiver)
     }
@@ -4251,7 +4270,7 @@ mod tests {
         assert_process_reaped(pid);
         assert_eq!(watchdog.try_recv(), Err(mpsc::TryRecvError::Disconnected));
         let (_, replacement, _) = attach_cleanup_test_server(&runtime, Command::new("/bin/cat"));
-        runtime.handle_disconnect(generation);
+        runtime.handle_disconnect(None, generation);
         assert_eq!(runtime.request("test/alive", json!({}), Duration::from_secs(2)), Ok(json!({})));
         runtime.shutdown().unwrap();
         assert_process_reaped(replacement);

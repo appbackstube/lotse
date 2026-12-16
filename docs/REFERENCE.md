@@ -127,6 +127,12 @@ When Lotse feels slow, open **Settings → Diagnostics → Save performance repo
 - `processSamples` contains a sample every five seconds: resident bytes, cumulative CPU nanoseconds and thread count for Lotse and the bundled Codex App Server on macOS, plus the active-run count and a server generation to distinguish restarts. It does not include WebKit helper processes. Unavailable values are `null`; Lotse is still sampled when Codex runtime state is unavailable.
 - The report includes the Lotse version, platform, architecture, and timestamps. It does not capture prompts, responses, repository paths, task names, credentials, or raw diagnostic logs.
 
+## Local debug events
+
+**Settings → Diagnostics → Activate Debug Events** is off by default. When enabled, Lotse posts new chat messages to `http://localhost:3001/api/events`. Each `chat_message` event has an ISO 8601 `timestamp`, the thread ID as `sessionId`, a `role` (`user`, `system`, or `agent`), and the `message` text. System text includes instructions Lotse passes to its agent runtime. Lotse reports completed agent messages, not streaming fragments, and does not send chat history or attachment files.
+
+Delivery is best-effort: if the local collector is unavailable, the chat continues and Lotse does not retry the event. The collector can store message contents. Use only with non-sensitive chats and do not expose an unauthenticated collector publicly.
+
 ## Task changes
 
 The Changes tab compares the task against the current selected base branch using its merge base with the task's HEAD (a three-dot comparison), including uncommitted task work. Choose a local or remote base branch in the comparison header; Lotse remembers it for this task. The visible tab refreshes every 2.5 seconds, so pulls, rebases, merges and new commits update the file list and invalidate stale diffs. Remote branches reflect the last fetch; the comparison does not fetch automatically. If a local base is strictly behind its configured tracking branch, Changes uses that fetched tracking branch and shows its name in the header, with the reason in the base selector tooltip. It does not move the local branch. Local bases without tracking, ahead of tracking, or diverged from tracking keep their selected local reference. Changes made only on the base branch do not appear as task deletions. Tasks without a distinct base branch initially show their starting commit until a base is selected.
