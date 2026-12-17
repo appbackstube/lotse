@@ -34,7 +34,7 @@ import { applyTaskSandboxUpdate, sandboxRevision } from "./taskSandbox";
 import { useVoiceMessage } from "./components/VoiceMessage";
 import { insertComposerTranscript } from "./composerTranscript";
 import { VoiceSettings, voiceAutoSendKey } from "./components/VoiceSettings";
-import { completionThresholdKey, defaultCompletionThreshold, loadCompletionDefault, parseCompletionThreshold, taskCompletionContext, taskCompletionOutcome, type CompletionDecision } from "./taskCompletion";
+import { completionCriteriaKey, completionThresholdKey, defaultCompletionThreshold, loadCompletionDefault, parseCompletionThreshold, taskCompletionContext, taskCompletionOutcome, type CompletionDecision } from "./taskCompletion";
 import { MeetingNotesSettings } from "./components/MeetingNotesSettings";
 import { playSpeech, readCompletedResponse, stopAutomaticSpeech, stopChatSpeech, stopSpeech, useSpeechPlayback } from "./speech";
 import { WebsiteCredentialsSettings } from "./components/WebsiteCredentialsSettings";
@@ -207,6 +207,7 @@ const AgentsSettings = lazy(() => import("./components/AgentsSettings").then((mo
 const UsageSettings = lazy(() => import("./components/UsageSettings").then((module) => ({ default: module.UsageSettings })));
 const PlaybooksSettings = lazy(() => import("./components/PlaybooksSettings").then((module) => ({ default: module.PlaybooksSettings })));
 const OpenRouterCredentials = lazy(() => import("./components/OpenRouterCredentials").then((module) => ({ default: module.OpenRouterCredentials })));
+const JevSettings = lazy(() => import("./components/JevSettings").then((module) => ({ default: module.JevSettings })));
 const CodeMirrorReviewWorkspace = lazy(() => import("./components/CodeMirrorEditors").then((module) => ({ default: module.CodeMirrorReviewWorkspace })));
 const CodeMirrorFileEditor = lazy(() => import("./components/CodeMirrorEditors").then((module) => ({ default: module.CodeMirrorFileEditor })));
 const ChatCodeBlock = lazy(() => import("./components/CodeMirrorEditors").then((module) => ({ default: module.ChatCodeBlock })));
@@ -322,7 +323,8 @@ async function evaluateCompletion(completion: ChatCompletion, timeline: ChatMess
   const report = timeline.filter((entry) => entry.role === "assistant" && !entry.tool && entry.body.trim()).at(-1)?.body.trim() ?? "";
   const changedFiles = new Set(timeline.flatMap((entry) => entry.appliedDiffs?.map((change) => change.path) ?? [])).size;
   const threshold = parseCompletionThreshold(fileStore.getItem(completionThresholdKey)) ?? defaultCompletionThreshold;
-  const decision = report ? await invoke<CompletionDecision>("check_task_completion", { state: taskCompletionContext(completion.objective, completion.description, report, changedFiles, unfinishedSteps) }) : null;
+  const criteria = fileStore.getItem(completionCriteriaKey) ?? "";
+  const decision = report ? await invoke<CompletionDecision>("check_task_completion", { state: taskCompletionContext(completion.objective, completion.description, report, changedFiles, unfinishedSteps, criteria) }) : null;
   return { report, outcome: taskCompletionOutcome(decision, threshold, completion.rounds, report, changedFiles ? undefined : completion.lastReport) };
 }
 
@@ -7068,6 +7070,7 @@ function App() {
           <div hidden={settingsPage !== "pipelines"} data-settings-page="pipelines">
             <PipelineDesigner pipelines={pipelines} agents={agents} onChange={(next) => { setPipelines(next); fileStore.setJSON(pipelinesStorageKey, next); }} onConfirm={setConfirmation} />
           </div>
+          {settingsPage === "jev" && <div data-settings-page="jev"><Suspense fallback={null}><JevSettings onOpenCredentials={() => setSettingsPage("providers")} /></Suspense></div>}
           <div hidden={settingsPage !== "providers"} data-settings-page="providers">
             {settingsPage === "providers" && <Suspense fallback={null}><OpenRouterCredentials /></Suspense>}
             <section className="mt-10">

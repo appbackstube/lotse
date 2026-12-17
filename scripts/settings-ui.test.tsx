@@ -21,6 +21,7 @@ let approvalSettings = defaultApprovals;
 const approvalServers = [{ name: "docs", enabled: true, binding: "docs-binding" }, { name: "issues", enabled: true, binding: "issues-binding" }];
 let approvalDiscoveries = 0;
 const websiteCredentialReads: string[] = [];
+const jevPreviewStates: string[] = [];
 let feedEntries = [{ id: "entry", taskId: "existing", taskTitle: "Original task", taskNumber: 7, agentName: "Reviewer", createdAt: 1797330000000, markdown: "**Status** ![external](https://example.com/image.png)" }];
 const taskControlAcknowledgements: { operationId: string; error: string | null; result: { id: string } | null }[] = [];
 const storage: Record<string, string> = {
@@ -43,6 +44,7 @@ mockIPC(async (command, args: any) => {
   if (command === "list_website_credentials") { websiteCredentialReads.push(command); return []; }
   if (command === "get_feed_enabled") return feedEnabled;
   if (command === "voice_key_configured") return true;
+  if (command === "check_task_completion") { jevPreviewStates.push(args.state); return { choice: "continue", confidence: 0.9 }; }
   if (command === "set_feed_enabled") { feedEnabled = args.enabled; await emit("feed-settings-changed", feedEnabled); return; }
   if (command === "list_feed_entries") return [...feedEntries];
   if (command === "delete_feed_entry") { feedEntries = feedEntries.filter((entry) => entry.id !== args.id); await emit("feed-changed", repo.rootPath); return true; }
@@ -185,15 +187,24 @@ try {
   check(active()?.querySelectorAll(".usage-card strong")[0].textContent === "1", "Period must filter the overview");
   await click(nav("Providers and Credentials"));
   check(active()?.querySelector<HTMLInputElement>("#voice-key")?.placeholder === "Key configured", "Providers and Credentials must show the existing shared Voice and Jev key without revealing it");
+  const provider = control("Provider display name") as HTMLInputElement;
+  await change(provider, "Draft provider");
+  await click(nav("Jev"));
   check(control("Enable Jev by default")?.getAttribute("aria-checked") === "false", "Jev must be off by default without a saved preference");
   await click(control("Enable Jev by default"));
   check(storage["chaoticreview.jev-enabled-by-default"] === "true", "Enabling the Jev default must persist it");
-  const provider = control("Provider display name") as HTMLInputElement;
-  await change(provider, "Draft provider");
-  await click(nav("General"));
+  const criteria = active()!.querySelector<HTMLTextAreaElement>("#jev-criteria")!;
+  await change(criteria, "Report the relevant tests that ran.");
+  await click([...active()!.querySelectorAll("button")].find((item) => item.textContent === "Run preview"));
+  check(jevPreviewStates.length === 1 && JSON.parse(jevPreviewStates[0]).completionCriteria === criteria.value, "Preview must send the unsaved criteria");
+  check(active()?.textContent?.includes("Would: Continue the task") && active()?.textContent?.includes("Confidence: 90%"), "Preview must show the outcome and confidence");
+  check(storage["chaoticreview.jev-completion-criteria"] === undefined, "Preview must not save criteria");
+  await click([...active()!.querySelectorAll("button")].find((item) => item.textContent === "Save Jev settings"));
   await click(nav("Providers and Credentials"));
   check(provider.value === "Draft provider", "Provider draft lost during navigation");
+  await click(nav("Jev"));
   check(control("Enable Jev by default")?.getAttribute("aria-checked") === "true", "The saved Jev default must survive reopening the page");
+  check(active()?.querySelector<HTMLTextAreaElement>("#jev-criteria")?.value === "Report the relevant tests that ran.", "The saved criteria must survive reopening the page");
   check(document.activeElement === document.querySelector('.settings-page-title'), "Page navigation must focus its heading");
   const search = control("Search settings") as HTMLInputElement;
   await change(search, "  KEYCHAIN  ");
@@ -402,7 +413,7 @@ try {
   };
   await chooseAgent(agent.title);
   check(storage[defaultAgentStorageKey] === agent.id, "Default agent selection must persist");
-  await click(nav("Providers and Credentials"));
+  await click(nav("Jev"));
   await click(control("Enable Jev by default"));
   check(storage["chaoticreview.jev-enabled-by-default"] === "false", "Disabling the Jev default must persist it");
   await click(control("Close settings"));

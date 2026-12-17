@@ -1,5 +1,5 @@
 import { useRef, useState, type ReactNode } from "react";
-import { BarChart3, Blocks, Bot, CircleHelp, FileText, FolderGit2, GitPullRequest, KeyRound, ListTodo, Mic, Plug, Route, Search, Settings, SlidersHorizontal, Users, X } from "lucide-react";
+import { BarChart3, Blocks, Bot, CircleHelp, FileText, FolderGit2, GitPullRequest, KeyRound, ListTodo, ListChecks, Mic, Plug, Route, Search, Settings, SlidersHorizontal, Users, X } from "lucide-react";
 import { Input } from "./ui/input";
 import { Button } from "./ui/button";
 
@@ -8,7 +8,8 @@ const pages = [
   { id: "voice", label: "Voice", group: "Personal", icon: Mic, keywords: "speech transcription audio openrouter" },
   { id: "meeting-notes", label: "Meeting Notes", group: "Personal", icon: FileText, keywords: "recordings microphone transcript language summaries model" },
   { id: "tasks", label: "Tasks", group: "Personal", icon: ListTodo, keywords: "kanban gantt list modal custom fields options statuses order default workflow" },
-  { id: "providers", label: "Providers and Credentials", group: "Agent", icon: SlidersHorizontal, keywords: "model providers api keys openrouter jev global repository default credentials setup onboarding" },
+  { id: "providers", label: "Providers and Credentials", group: "Agent", icon: SlidersHorizontal, keywords: "model providers api keys openrouter global repository default credentials setup onboarding" },
+  { id: "jev", label: "Jev", group: "Agent", icon: ListChecks, keywords: "work until complete verification confidence threshold completion criteria automatic continuation" },
   { id: "agent", label: "Agent preferences", group: "Agent", icon: Bot, keywords: "default agent role models favorites effort task location branch prefix commit user rules personalization" },
   { id: "approvals", label: "Approvals & Access", group: "Agent", icon: KeyRound, keywords: "permissions sandbox network file path tools MCP review approval" },
   { id: "agents", label: "Agents", group: "Agent", icon: Users, keywords: "roles prompts models" },

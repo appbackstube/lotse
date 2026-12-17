@@ -244,13 +244,13 @@ try {
   check(![...document.querySelectorAll('[role="alert"]')].some((alert) => alert.textContent?.includes("Jev: Completion not verified")), "A Jev stop must not duplicate its chat message in an error banner");
 
   await click(button("Settings"));
-  await click(button("Providers and Credentials"));
+  await click(button("Jev"));
   const thresholdInput = document.querySelector<HTMLInputElement>("#jev-confidence-threshold")!;
   check(thresholdInput?.value === "80", "Jev threshold must default to 80%");
   await typeValue(thresholdInput, "101");
-  check(button("Save threshold").hasAttribute("disabled"), "An out-of-range threshold must not be saveable");
+  check(button("Save Jev settings").hasAttribute("disabled"), "An out-of-range threshold must not be saveable");
   await typeValue(thresholdInput, "79");
-  await click(button("Save threshold"));
+  await click(button("Save Jev settings"));
   check(storage[completionThresholdKey] === "79", "Saving a threshold must persist it");
   await click(button("Close settings"));
   await click([...document.querySelectorAll<HTMLElement>(".task-card-title")].find((item) => item.textContent === first.title) ?? button(first.title));

@@ -3,6 +3,8 @@ import { fileStore } from "./fileStore";
 export const maxTaskContinuations = 3;
 export const completionThresholdKey = "chaoticreview.jev-confidence-threshold";
 export const defaultCompletionThreshold = 80;
+export const completionCriteriaKey = "chaoticreview.jev-completion-criteria";
+export const maxCompletionCriteriaLength = 1200;
 const completionDefaultKey = "chaoticreview.jev-enabled-by-default";
 
 export function loadCompletionDefault(): boolean {
@@ -22,13 +24,14 @@ export function parseCompletionThreshold(value: string | null) {
   return Number.isInteger(threshold) && threshold >= 1 && threshold <= 100 ? threshold : null;
 }
 
-export function taskCompletionContext(objective: string, description: string, report: string, changedFiles: number, unfinishedSteps: number) {
+export function taskCompletionContext(objective: string, description: string, report: string, changedFiles: number, unfinishedSteps: number, criteria = "") {
   const excerpt = (text: string, size: number) => text.length > size ? `${text.slice(0, size)}\n[truncated]` : text;
   return JSON.stringify({
     objective: excerpt(objective, 2400),
     taskDescription: excerpt(description, 1600),
     agentReport: excerpt(report, 3600),
     observed: { changedFiles, unfinishedSteps },
+    ...(criteria.trim() ? { completionCriteria: criteria.trim().slice(0, maxCompletionCriteriaLength) } : {}),
   });
 }
 
