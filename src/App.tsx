@@ -253,11 +253,11 @@ type BoardTab = "detail" | "changes" | "draw" | "sandbox" | "browser";
 type TaskDetailsTab = "details" | "changes" | "draw" | "sandbox" | "browser";
 type NotificationTarget = { windowLabel: string; repositoryRoot: string; taskId: string | null };
 
-function storedBoardTab(rootPath: string, taskId: string, sandboxSupported: boolean, browserSupported: boolean): BoardTab {
+function storedBoardTab(rootPath: string, task: RepositoryTask, sandboxSupported: boolean, browserSupported: boolean): BoardTab {
   try {
     const tabs = JSON.parse(fileStore.getItem(boardTabStorageKey) ?? "{}");
-    const tab = tabs?.[rootPath]?.[taskId];
-    return tab === "changes" || tab === "draw" || (sandboxSupported && tab === "sandbox") || (browserSupported && tab === "browser") ? tab : "detail";
+    const tab = tabs?.[rootPath]?.[task.id];
+    return tab === "changes" || tab === "draw" || (sandboxSupported && task.sandboxHtml && tab === "sandbox") || (browserSupported && tab === "browser") ? tab : "detail";
   } catch { return "detail"; }
 }
 
@@ -2254,12 +2254,6 @@ function App() {
   const [browserSupported, setBrowserSupported] = useState(false);
   useEffect(() => { void invoke<boolean>("task_browser_supported").then((supported) => setBrowserSupported(supported === true)).catch(() => setBrowserSupported(false)); }, []);
   useEffect(() => { void invoke<boolean>("task_sandbox_supported").then(setSandboxSupported).catch(() => setSandboxSupported(false)); }, []);
-  useEffect(() => {
-    if (sandboxSupported === false) {
-      setTaskDetailsTab((tab) => tab === "sandbox" ? "details" : tab);
-      setBoardTab((tab) => tab === "sandbox" ? "detail" : tab);
-    }
-  }, [sandboxSupported]);
   const [taskView, setTaskView] = useState<TaskView>("list");
   const [taskFilter, setTaskFilter] = useState("");
   const [boardDrawerOpen, setBoardDrawerOpen] = useState(false);
@@ -4832,10 +4826,10 @@ function App() {
       if (inlineTaskMode || boardDrawerOpen || zenMode) measureUiFrame("chatOpen");
     }
     setSelectedTaskId(task.id);
-    if (inlineTaskMode && repository) setBoardTab(storedBoardTab(repository.rootPath, task.id, sandboxSupported === true, browserSupported));
+    if (inlineTaskMode && repository) setBoardTab(storedBoardTab(repository.rootPath, task, sandboxSupported === true, browserSupported));
     if (markRead && task.unreadAgentResult) updateTask(task.id, (current) => ({ ...current, unreadAgentResult: false }));
   };
-  const openBoardTask = (task: RepositoryTask, tab: BoardTab = repository ? storedBoardTab(repository.rootPath, task.id, sandboxSupported === true, browserSupported) : "detail") => {
+  const openBoardTask = (task: RepositoryTask, tab: BoardTab = repository ? storedBoardTab(repository.rootPath, task, sandboxSupported === true, browserSupported) : "detail") => {
     if (!inlineTaskMode && !boardDrawerOpen && !zenMode) measureUiFrame("chatOpen");
     selectTask(task);
     setBoardTab(tab);
@@ -6185,6 +6179,9 @@ function App() {
   const emptyWorkspaceComparison = workspaceMode === "workspace" && !!repository && !!comparison && comparison.files.length === 0;
   const agentChatExpanded = !zenMode && emptyWorkspaceComparison && !terminalOpen;
   const selectedTask = tasks.find((task) => task.id === selectedTaskId) ?? null;
+  const showSandboxTab = sandboxSupported === true && !!selectedTask?.sandboxHtml;
+  if (!showSandboxTab && taskDetailsTab === "sandbox") setTaskDetailsTab("details");
+  if (!showSandboxTab && boardTab === "sandbox") setBoardTab("detail");
   const searchChatMessage = useMemo(() => {
     if (!searchSource) return undefined;
     const target = searchSource.document.target;
@@ -6751,7 +6748,7 @@ function App() {
           <Tabs.List className="task-modal-tabs" aria-label="Task panels">
             <Tabs.Tab value="detail" className="task-board-modal-tab">Detail</Tabs.Tab>
             <Tabs.Tab value="draw" className="task-board-modal-tab">Draw</Tabs.Tab>
-            {sandboxSupported && <Tabs.Tab value="sandbox" className="task-board-modal-tab">Sandbox</Tabs.Tab>}
+            {showSandboxTab && <Tabs.Tab value="sandbox" className="task-board-modal-tab">Sandbox</Tabs.Tab>}
             {browserSupported && <Tabs.Tab value="browser" className="task-board-modal-tab">Browser</Tabs.Tab>}
             <Tabs.Tab value="changes" className="task-board-modal-tab">Changes{selectedTaskHasPendingChanges && <span className="ml-1 inline-block size-1.5 rounded-full bg-[#FFD28A]" aria-label="Uncommitted changes" />}</Tabs.Tab>
           </Tabs.List>
@@ -6787,7 +6784,7 @@ function App() {
           {/* Preserve iframe viewport sizes; inactive panels remain inert and visually hidden. */}
           <Tabs.Panel value="detail" keepMounted hidden={false} className="task-board-modal-panel"><div ref={setBoardDetailHost} className="task-board-detail-host flex h-full min-h-0 flex-col" /></Tabs.Panel>
           <Tabs.Panel value="draw" keepMounted hidden={false} className="task-board-modal-panel"><div ref={setBoardDrawHost} className="flex h-full min-h-0 flex-col" /></Tabs.Panel>
-          {sandboxSupported && <Tabs.Panel value="sandbox" keepMounted hidden={false} className="task-board-modal-panel"><div ref={setBoardSandboxHost} className="flex h-full min-h-0 flex-col" /></Tabs.Panel>}
+          {showSandboxTab && <Tabs.Panel value="sandbox" keepMounted hidden={false} className="task-board-modal-panel"><div ref={setBoardSandboxHost} className="flex h-full min-h-0 flex-col" /></Tabs.Panel>}
           {browserSupported && <Tabs.Panel value="browser" keepMounted hidden={false} className="task-board-modal-panel"><div ref={setBoardBrowserHost} className="flex h-full min-h-0 flex-col" /></Tabs.Panel>}
           <Tabs.Panel value="changes" keepMounted hidden={false} className="task-board-modal-panel"><div ref={setBoardChangesHost} className="flex h-full min-h-0 flex-col" /></Tabs.Panel>
           {inlineTaskMode && <button type="button" role="separator" aria-orientation="vertical" aria-label="Resize Details and Agent columns" aria-valuenow={Math.round(taskColumns.changes / taskGridWidth * 100)} aria-valuetext={`${Math.round(taskColumns.changes)} pixels`} onPointerDown={(event) => startTaskResizing("changes", event)} onKeyDown={(event) => { if (event.key === "ArrowLeft" || event.key === "ArrowRight") { event.preventDefault(); adjustTaskDivider("changes", event.key === "ArrowRight" ? 16 : -16); } }} className="sidebar-resize-handle right-[-4px]" />}
@@ -7601,11 +7598,11 @@ function App() {
 
         {repository && (taskMode || taskTerminals.length > 0) && <div className={zenMode || !taskMode || boardMode ? "hidden" : "relative flex min-h-0 min-w-0 flex-col"} style={{ gridColumn: 2, gridRow: 1 }}>
           <div className="task-list-toolbar flex min-h-12 min-w-0 shrink-0 flex-wrap items-center gap-2 border-b border-[#294536] bg-[#0B110E] px-3 py-1">
-            <div role="tablist" aria-label="Task panels" onKeyDown={(event) => { if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return; event.preventDefault(); const tabs: TaskDetailsTab[] = ["details", "changes", "draw", ...(sandboxSupported ? ["sandbox" as const] : []), ...(browserSupported ? ["browser" as const] : [])]; const next = tabs[(tabs.indexOf(taskDetailsTab) + (event.key === "ArrowRight" ? 1 : tabs.length - 1)) % tabs.length]; setTaskDetailsTab(next); (event.currentTarget.querySelector(`#task-${next}-tab`) as HTMLButtonElement | null)?.focus(); }} className="task-modal-tabs">
+            <div role="tablist" aria-label="Task panels" onKeyDown={(event) => { if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return; event.preventDefault(); const tabs: TaskDetailsTab[] = ["details", "changes", "draw", ...(showSandboxTab ? ["sandbox" as const] : []), ...(browserSupported ? ["browser" as const] : [])]; const next = tabs[(tabs.indexOf(taskDetailsTab) + (event.key === "ArrowRight" ? 1 : tabs.length - 1)) % tabs.length]; setTaskDetailsTab(next); (event.currentTarget.querySelector(`#task-${next}-tab`) as HTMLButtonElement | null)?.focus(); }} className="task-modal-tabs">
               <button id="task-details-tab" type="button" role="tab" aria-controls="task-details-panel" aria-selected={taskDetailsTab === "details"} tabIndex={taskDetailsTab === "details" ? 0 : -1} onClick={() => setTaskDetailsTab("details")} className="task-board-modal-tab">Details</button>
               <button id="task-changes-tab" type="button" role="tab" aria-controls="task-changes-panel" aria-selected={taskDetailsTab === "changes"} aria-label={selectedTaskHasPendingChanges ? "Changes, uncommitted changes" : "Changes"} tabIndex={taskDetailsTab === "changes" ? 0 : -1} onClick={() => setTaskDetailsTab("changes")} className="task-board-modal-tab">Changes{selectedTaskHasPendingChanges && <span className="ml-1 size-1.5 shrink-0 rounded-full bg-[#FFD28A]" aria-hidden="true" />}</button>
               <button id="task-draw-tab" type="button" role="tab" aria-controls="task-draw-panel" aria-selected={taskDetailsTab === "draw"} tabIndex={taskDetailsTab === "draw" ? 0 : -1} onClick={() => setTaskDetailsTab("draw")} className="task-board-modal-tab">Draw</button>
-              {sandboxSupported && <button id="task-sandbox-tab" type="button" role="tab" aria-controls="task-sandbox-panel" aria-selected={taskDetailsTab === "sandbox"} tabIndex={taskDetailsTab === "sandbox" ? 0 : -1} onClick={() => setTaskDetailsTab("sandbox")} className="task-board-modal-tab">Sandbox</button>}
+              {showSandboxTab && <button id="task-sandbox-tab" type="button" role="tab" aria-controls="task-sandbox-panel" aria-selected={taskDetailsTab === "sandbox"} tabIndex={taskDetailsTab === "sandbox" ? 0 : -1} onClick={() => setTaskDetailsTab("sandbox")} className="task-board-modal-tab">Sandbox</button>}
               {browserSupported && <button id="task-browser-tab" type="button" role="tab" aria-controls="task-browser-panel" aria-selected={taskDetailsTab === "browser"} tabIndex={taskDetailsTab === "browser" ? 0 : -1} onClick={() => setTaskDetailsTab("browser")} className="task-board-modal-tab">Browser</button>}
             </div>
             {taskMode && !boardMode && !zenMode && taskGitToolbar && <div className="ml-auto flex min-w-0 items-center gap-1">{taskGitToolbar}</div>}
@@ -7624,7 +7621,7 @@ function App() {
               else saveTasks(rootPath, next);
             }} />}</TaskSurface>
           </div>
-          {sandboxSupported && <div id="task-sandbox-panel" role="tabpanel" aria-labelledby="task-sandbox-tab" data-active={taskDetailsTab === "sandbox"} className="task-tab-panel min-h-0 flex-1" style={{ display: taskDetailsTab === "sandbox" ? undefined : "none" }}>
+          {showSandboxTab && <div id="task-sandbox-panel" role="tabpanel" aria-labelledby="task-sandbox-tab" data-active={taskDetailsTab === "sandbox"} className="task-tab-panel min-h-0 flex-1" style={{ display: taskDetailsTab === "sandbox" ? undefined : "none" }}>
             <TaskSurface board={boardMode} target={boardSandboxHost}>{selectedTask && taskVisualSessionOpen && <TaskSandboxPanel key={`${repository.rootPath}:${selectedTask.id}`} active={boardMode ? boardTab === "sandbox" : taskDetailsTab === "sandbox"} repositoryRoot={repository.rootPath} taskId={selectedTask.id} value={selectedTask.sandboxHtml} />}</TaskSurface>
           </div>}
           {browserSupported && <div id="task-browser-panel" role="tabpanel" aria-labelledby="task-browser-tab" data-active={taskDetailsTab === "browser"} className="task-tab-panel min-h-0 flex-1" style={{ display: taskDetailsTab === "browser" ? undefined : "none" }}>

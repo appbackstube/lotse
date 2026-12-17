@@ -71,6 +71,8 @@ mockWindows("main");
 mockConvertFileSrc("macos");
 mockIPC(async (command, args: any) => {
   if (command === "task_sandbox_supported" || command === "task_browser_supported") return true;
+  if (command === "prepare_task_sandbox") return { token: "sandbox-tab-fixture", url: "about:blank" };
+  if (command === "release_task_sandbox") return;
   if (command === "task_browser_hide") { browserViews.push({ visible: false }); await browserHideGate; return; }
   if (command === "task_browser_view") { browserViews.push(args); return args.visible ? browserState() : null; }
   if (command === "task_browser_action") { browserUrl = "https://example.com/"; return browserState(); }
@@ -1096,7 +1098,8 @@ try {
   await click([...document.querySelectorAll<HTMLElement>('[role="option"]')].find((element) => element.textContent?.trim() === "In review")!);
   check(JSON.parse(storage[taskStorageKey(repo.rootPath)])[0].manualStatus === "inReview", "Grouped status control must still save changes");
   check(tab("Detail").getAttribute("aria-selected") === "true", "Legacy Chat tab preference must open Detail with Chat visible");
-  check(["Detail", "Draw", "Sandbox", "Changes"].every((name) => tab(name)) && visible(composer()), "Detail, Draw, Sandbox and Changes should be tabs; Chat must remain visible");
+  check(["Detail", "Draw", "Changes"].every((name) => tab(name)) && visible(composer()), "Detail, Draw and Changes should be tabs; Chat must remain visible");
+  check(!tab("Sandbox"), "An empty sandbox must not be a tab in the task modal");
   check(!JSON.parse(storage[taskStorageKey(repo.rootPath)])[0].unreadAgentResult, "Opening the visible chat must mark its result read");
   const asset = { id: "agent-123-456-1.txt", name: "Agent report.txt", image: false };
   const assetEvent = { repositoryRoot: repo.rootPath, taskId: task.id, assets: [asset] };
@@ -1144,6 +1147,18 @@ try {
   const listTab = (name: string) => [...listWorkspace().querySelectorAll<HTMLButtonElement>('[role="tab"]')].find((element) => element.textContent?.startsWith(name))!;
   const listComposer = () => listWorkspace().querySelector<HTMLTextAreaElement>('[aria-label="Review Agent message"]')!;
   check(visible(listWorkspace()) && listComposer().value.includes("Keep this draft"), "List must show the selected task and preserve its chat draft inline");
+  check(!listTab("Sandbox"), "An empty sandbox must not be a tab in List");
+  const updateSandboxFixture = async (sandboxHtml?: string) => {
+    const key = taskStorageKey(repo.rootPath);
+    await settle();
+    storage[key] = JSON.stringify(JSON.parse(storage[key]).map((entry: typeof task) => entry.id === task.id ? { ...entry, sandboxHtml } : entry));
+    await act(async () => { await emit("frontend-storage-changed", { key, value: storage[key], source: "other-window" }); });
+  };
+  await updateSandboxFixture("<!doctype html><h1>Sandbox content</h1>");
+  await click(listTab("Sandbox"));
+  check(listTab("Sandbox").getAttribute("aria-selected") === "true", "New sandbox content must make the tab selectable");
+  await updateSandboxFixture();
+  check(!listTab("Sandbox") && listTab("Detail").getAttribute("aria-selected") === "true", "Clearing the open sandbox must remove the tab and return to Detail");
   await click(listTab("Changes"));
   check(listTab("Changes").getAttribute("aria-selected") === "true", "List must show task changes inline");
   await click(listTab("Detail"));
