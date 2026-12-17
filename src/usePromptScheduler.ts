@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { fileStore } from "./fileStore";
@@ -19,7 +19,7 @@ export function usePromptScheduler(options: Options) {
   const [actionError, setActionError] = useState("");
   const [actionBusy, setActionBusy] = useState(false);
   const latest = useRef(options);
-  latest.current = options;
+  useLayoutEffect(() => { latest.current = options; }, [options]);
   const epoch = useRef(0);
   const listVersion = useRef(0);
   const invalidate = useCallback(() => { epoch.current++; }, []);
@@ -28,7 +28,8 @@ export function usePromptScheduler(options: Options) {
   const tickPending = useRef(false);
   const tickRef = useRef<() => Promise<void>>(async () => {});
 
-  tickRef.current = async () => {
+  useLayoutEffect(() => { tickRef.current = tickSchedules; });
+  async function tickSchedules() {
     if (!latest.current.rootPath || !latest.current.ready) return;
     if (processing.current || mutating.current) {
       tickPending.current = true;
@@ -73,7 +74,7 @@ export function usePromptScheduler(options: Options) {
       processing.current = false;
       if (tickPending.current) void tickRef.current();
     }
-  };
+  }
 
   useEffect(() => {
     epoch.current++;

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { ArrowDown, ArrowUp, ChevronDown, GitBranch, LoaderCircle, RefreshCw } from "lucide-react";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
@@ -25,7 +25,7 @@ export function TaskGitToolbar({ task, running, revision, busy, compact = false,
   const [actionError, setActionError] = useState("");
   const operation = useRef(false);
   const dirtyChange = useRef(onDirtyChange);
-  dirtyChange.current = onDirtyChange;
+  useLayoutEffect(() => { dirtyChange.current = onDirtyChange; }, [onDirtyChange]);
   useEffect(() => { dirtyChange.current?.(status?.dirty ?? false); }, [status?.dirty]);
   const ready = task.location === "workspace" || !!task.worktree;
   const taskId = task.location === "worktree" ? task.id : null;

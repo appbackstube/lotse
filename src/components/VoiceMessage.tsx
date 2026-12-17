@@ -1,6 +1,6 @@
 import { useCallback, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import { ArrowUp, Mic, Square, X } from "lucide-react";
+import { ArrowUp, Mic, X } from "lucide-react";
 import { fileStore } from "../fileStore";
 import { startVoiceWaveform } from "./voiceWaveform";
 import { voiceAutoSendKey, voiceLanguageKey, voiceModelKey } from "./VoiceSettings";
@@ -232,7 +232,6 @@ export function useVoiceMessage({ context, suspended, disabled, onOpenSettings, 
         <span aria-hidden="true" className={`ios-chat-voice-spinner ${phase === "starting" ? "is-visible" : ""}`} />
         <span role="status" className={status && phase !== "starting" ? "ios-chat-voice-status" : "sr-only"}>{status || (phase === "recording" ? "Recording…" : "Recording stopped")}</span>
       </div>
-      {!retrying && <button type="button" className="ios-chat-add-image" aria-label="Stop recording" title="Stop recording (Esc)" disabled={phase !== "recording"} onClick={() => stop("stopping")}><Square size={14} fill="currentColor" /></button>}
       <button ref={transcribeButton} type="button" className={`accent-button shrink-0 ${retrying ? "" : "!size-[30px] !p-0"}`} aria-label={transcribeLabel} title={transcribeLabel} disabled={disabled || (phase !== "recording" && phase !== "recorded" && !retrying)} onClick={submitRecording}>{retrying ? "Retry" : <ArrowUp size={14} />}</button>
     </div></>,
   };

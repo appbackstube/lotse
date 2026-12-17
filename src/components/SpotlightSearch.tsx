@@ -1,4 +1,4 @@
-import { Fragment, useEffect, useMemo, useRef, useState } from "react";
+import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Dialog as DialogPrimitive } from "@base-ui/react/dialog";
 import { invoke } from "@tauri-apps/api/core";
 import { FileText, ListTodo, MessageCircle, Search, X, CircleX } from "lucide-react";
@@ -33,7 +33,7 @@ export function SpotlightSearch({ repositoryRoot, repositoryName, tasks, review,
   const mounted = useRef(true);
   const navigation = useRef<AbortController | null>(null);
   const onOpeningRef = useRef(onOpening);
-  onOpeningRef.current = onOpening;
+  useLayoutEffect(() => { onOpeningRef.current = onOpening; }, [onOpening]);
   const hasQuery = searchWords(query).length > 0;
   const liveDocuments = useMemo(() => [...taskSearchDocuments(tasks), ...workspaceSearchDocuments(review)], [tasks, review]);
   const currentContext = review ? workspaceSearchContext(review) : null;

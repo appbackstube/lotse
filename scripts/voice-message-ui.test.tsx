@@ -105,6 +105,12 @@ const check = (condition: unknown, message: string) => { if (!condition) throw n
 const settle = async () => { await act(async () => { await new Promise(resolve => setTimeout(resolve, 650)); }); };
 const button = (label: string) => [...document.querySelectorAll<HTMLButtonElement>("button")].find(item => item.getBoundingClientRect().width > 0 && (item.textContent?.trim() === label || item.getAttribute("aria-label") === label));
 const click = async (label: string) => { const item = button(label); check(item, `Missing button: ${label}`); await act(async () => item!.click()); await settle(); };
+const stopWithEscape = async () => {
+  const discard = button("Discard recording");
+  check(discard && document.activeElement === discard, "Recording must focus discard");
+  await act(async () => { discard!.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true })); });
+  await settle();
+};
 const updateOtherWindowSetting = async (key: string, value: string | null) => {
   await act(async () => emit("frontend-storage-changed", { key, value, source: "another-window" }));
 };
@@ -122,9 +128,10 @@ try {
   await click("Record voice message");
   const canvas = document.querySelector<HTMLCanvasElement>(".ios-chat-voice-wave canvas");
   check(!draft.getBoundingClientRect().width && canvas?.getContext("2d")?.getImageData(0, 0, canvas.width, canvas.height).data.some((channel, index) => index % 4 === 3 && channel > 0), "Recording must replace the text composer and draw the audio waveform");
+  check(document.querySelectorAll(".ios-chat-voice-bar button").length === 2 && button("Discard recording") && button("Transcribe for review"), "The recording bar must only offer discard and submit");
   await holdForEvidence();
-  await click("Stop recording");
-  check(stopped === 1 && transcriptions === 0 && button("Stop recording")?.disabled && !button("Transcribe for review")?.disabled, "Stopping must release the microphone without uploading");
+  await stopWithEscape();
+  check(stopped === 1 && transcriptions === 0 && !button("Transcribe for review")?.disabled, "Escape must release the microphone without uploading");
   await click("Transcribe for review");
   check(draft.value === `${existingDraft} Synthetic transcript` && draft.selectionStart === draft.value.length && draft.selectionEnd === draft.value.length && sends === 0 && modelUsed === "synthetic/audio-model", "Transcript must preserve draft whitespace, separate words, and leave the caret after the insertion without sending");
   await holdForEvidence();
@@ -144,7 +151,7 @@ try {
     await click("Retry transcription");
     check(transcriptions === 3 && stopped === stoppedBeforeRetry && modelUsed === "synthetic/audio-model" && draft.value === `${existingDraft} Synthetic transcript Retried transcript` && !document.querySelector('[role="alert"]') && sends === 0, "Retry must reuse the clip without reopening the microphone, altering the draft, or sending");
     await holdForEvidence();
-    await click("Record voice message"); await click("Stop recording"); await click("Transcribe for review");
+    await click("Record voice message"); await stopWithEscape(); await click("Transcribe for review");
     check(transcriptions === 4 && button("Retry transcription"), "Failure after stopping first must also allow retry");
     await click("Discard recording");
     check(transcriptions === 4 && !button("Retry transcription") && button("Record voice message") && !document.querySelector('[role="alert"]') && draft.value.endsWith("Retried transcript"), "Discard must clear the failed clip and error without uploading or changing the draft");

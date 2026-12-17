@@ -1,4 +1,4 @@
-import { useEffect, useRef } from "react";
+import { useEffect, useLayoutEffect, useRef } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { fileStore } from "./fileStore";
@@ -14,7 +14,8 @@ type Options = {
 const reason = (error: unknown) => error instanceof Error ? error.message : String(error);
 
 export function useTaskControl(options: Options) {
-  const latest = useRef(options); latest.current = options;
+  const latest = useRef(options);
+  useLayoutEffect(() => { latest.current = options; }, [options]);
   useEffect(() => {
     if (!options.root || !options.ready) return;
     let disposed = false;

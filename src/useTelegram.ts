@@ -1,5 +1,6 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
+import { createTimeout } from "./lib/timeout";
 import type { TelegramStatus } from "./components/TelegramSettings";
 import { advanceTelegramOffset, readTelegramJournal, telegramJournalKey, updateTelegramJournal } from "./telegramJournal";
 
@@ -10,9 +11,11 @@ export function useTelegram(repositoryRoot: string | null, receive: (root: strin
   const [status, setStatus] = useState<TelegramStatus | null>(null);
   const [error, setError] = useState("");
   const receiveRef = useRef(receive);
-  receiveRef.current = receive;
   const recoverRef = useRef(recover);
-  recoverRef.current = recover;
+  useLayoutEffect(() => {
+    receiveRef.current = receive;
+    recoverRef.current = recover;
+  }, [receive, recover]);
   const updateStatus = useCallback((value: TelegramStatus | null) => { setStatus(value); setError(""); }, []);
 
   useEffect(() => {
@@ -30,7 +33,7 @@ export function useTelegram(repositoryRoot: string | null, receive: (root: strin
     const key = telegramJournalKey(root, status.journalId);
     let cancelled = false;
     let recovered = false;
-    let timer: ReturnType<typeof setTimeout> | undefined;
+    const timer = createTimeout();
     const poll = async () => {
       try {
         if (!recovered) {
@@ -47,13 +50,13 @@ export function useTelegram(repositoryRoot: string | null, receive: (root: strin
         }
         if (cancelled) return;
         await updateTelegramJournal(key, (current) => advanceTelegramOffset(current, batch.nextOffset));
-        if (!cancelled) { setError(""); timer = setTimeout(() => void poll(), 100); }
+        if (!cancelled) { setError(""); timer.schedule(() => void poll(), 100); }
       } catch (reason) {
-        if (!cancelled) { const detail = String(reason); setError(detail); timer = setTimeout(() => void poll(), detail.includes("Waiting for the repository's Workspace chat") ? 500 : 10_000); }
+        if (!cancelled) { const detail = String(reason); setError(detail); timer.schedule(() => void poll(), detail.includes("Waiting for the repository's Workspace chat") ? 500 : 10_000); }
       }
     };
     void poll();
-    return () => { cancelled = true; clearTimeout(timer); };
+    return () => { cancelled = true; timer.cancel(); };
   }, [repositoryRoot, status?.enabled, status?.connectionId, status?.journalId]);
 
   return { status, updateStatus, error };

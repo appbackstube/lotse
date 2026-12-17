@@ -1,4 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { createTimeout } from "../lib/timeout";
 import { invoke } from "@tauri-apps/api/core";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { fileStore } from "../fileStore";
@@ -20,10 +21,10 @@ export function TaskSandbox({ repositoryRoot, taskId, value, active = true }: { 
     let cancelled = false;
     let openingLink = false;
     let token: string | undefined;
-    let timer: ReturnType<typeof setTimeout> | undefined;
+    const timer = createTimeout();
     let ready = false;
     let loaded = false;
-    const finish = () => { if (ready && loaded) { clearTimeout(timer); setLoading(false); } };
+    const finish = () => { if (ready && loaded) { timer.cancel(); setLoading(false); } };
     onFrameLoad.current = () => { loaded = true; finish(); };
     setPreview(null);
     setErrors([]);
@@ -54,14 +55,14 @@ export function TaskSandbox({ repositoryRoot, taskId, value, active = true }: { 
         token = result.token;
         if (cancelled) { await invoke("release_task_sandbox", { token }); return; }
         setPreview({ ...result, html: value });
-        timer = setTimeout(() => { setLoading(false); setErrors((current) => [...current, "Preview did not start. Try loading it again."]); }, 15_000);
+        timer.schedule(() => { setLoading(false); setErrors((current) => [...current, "Preview did not start. Try loading it again."]); }, 15_000);
       } catch (reason) {
         if (!cancelled) { setLoading(false); setErrors([String(reason)]); }
       }
     })();
     return () => {
       cancelled = true;
-      clearTimeout(timer);
+      timer.cancel();
       onFrameLoad.current = () => {};
       window.removeEventListener("message", report);
       if (token) void invoke("release_task_sandbox", { token }).catch(console.error);

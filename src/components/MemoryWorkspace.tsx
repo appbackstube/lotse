@@ -1,4 +1,4 @@
-import { lazy, Suspense, useCallback, useEffect, useRef, useState, type Dispatch, type ReactNode, type RefObject, type SetStateAction } from "react";
+import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState, type Dispatch, type ReactNode, type RefObject, type SetStateAction } from "react";
 import { DragDropProvider, useDraggable, useDroppable, type DragEndEvent } from "@dnd-kit/react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
@@ -110,7 +110,7 @@ export function MemoryWorkspace({ repositoryRoot, flushRef, openRef, visible, wo
     if (okay && fileRef.current?.path === current.path && fileRef.current.draft !== fileRef.current.content) return save();
     return okay;
   };
-  saveRef.current = save;
+  useLayoutEffect(() => { saveRef.current = save; });
   useEffect(() => { flushRef.current = () => saveRef.current(); return () => { flushRef.current = null; }; }, [flushRef]);
 
   useEffect(() => {

@@ -49,7 +49,7 @@ import { measureCodexResponse, measureUiFrame } from "./performance";
 import { TaskBrowser, hideTaskBrowsers } from "./components/TaskBrowser";
 import { TaskDrawingPanel, TaskSandboxPanel } from "./components/TaskVisualPanel";
 import { Channel, convertFileSrc, invoke } from "@tauri-apps/api/core";
-import { emit, listen } from "@tauri-apps/api/event";
+import { emit, listen, type EventCallback } from "@tauri-apps/api/event";
 import { ask, open } from "@tauri-apps/plugin-dialog";
 import { isPermissionGranted, onAction, registerActionTypes, requestPermission, sendNotification } from "@tauri-apps/plugin-notification";
 import { openUrl } from "@tauri-apps/plugin-opener";
@@ -679,6 +679,17 @@ function FeedWorkspace({ repositoryRoot, tasks, onOpenTask }: { repositoryRoot: 
   </section>;
 }
 
+function subscribeToWindowEvent<Payload>(name: string, handler: EventCallback<Payload>) {
+  let active = true;
+  const registration = getCurrentWindow().listen<Payload>(name, (event) => {
+    if (active) handler(event);
+  }).catch((reason: unknown) => { console.error(reason); });
+  return () => {
+    active = false;
+    void registration.then((unlisten) => unlisten?.()).catch(console.error);
+  };
+}
+
 function TaskCustomFieldValue({ task, field }: { task: RepositoryTask; field: TaskCustomField }) {
   const value = taskCustomFieldLabel(task, field);
   const url = field.hyperlink ? taskCustomFieldUrl(value) : null;
@@ -705,8 +716,10 @@ function ChatTable({ children }: { children?: ReactNode }) {
 const ChatMarkdown = memo(function ChatMarkdown({ text, onFileReference, onOpenTask }: { text: string; onFileReference: (reference: FileReference) => void; onOpenTask: (id: string) => void }) {
   const onFileReferenceRef = useRef(onFileReference);
   const onOpenTaskRef = useRef(onOpenTask);
-  onFileReferenceRef.current = onFileReference;
-  onOpenTaskRef.current = onOpenTask;
+  useLayoutEffect(() => {
+    onFileReferenceRef.current = onFileReference;
+    onOpenTaskRef.current = onOpenTask;
+  }, [onFileReference, onOpenTask]);
   return useMemo(() => <ReactMarkdown remarkPlugins={[remarkGfm]} components={{
     table: ChatTable,
     pre: ({ children }) => <>{children}</>,
@@ -724,7 +737,7 @@ const ChatMarkdown = memo(function ChatMarkdown({ text, onFileReference, onOpenT
 
 function TaskCommentMarkdown({ body, onChange }: { body: string; onChange: (body: string) => void }) {
   const onChangeRef = useRef(onChange);
-  onChangeRef.current = onChange;
+  useLayoutEffect(() => { onChangeRef.current = onChange; }, [onChange]);
   return useMemo(() => <ReactMarkdown remarkPlugins={[remarkGfm]} components={{
     a: ({ href, children }) => <ExternalLink href={href}>{children}</ExternalLink>,
     li: ({ node, children, ...props }) => {
@@ -1271,7 +1284,7 @@ function AiChatPanel({
             ) : entry.tool ? <ChatToolActivity key={entry.id} tool={streamingEntries.find((live) => live.id === entry.id)?.tool ?? entry.tool} /> : (
               <article key={entry.id} data-search-message={entry.id} className={`ios-chat-assistant ${entry.plan ? "ios-chat-plan" : ""}`}>
                 {entry.plan && <div className="ios-chat-plan-header"><span>Plan ready</span>{entry.canImplementPlan && <button type="button" onClick={onImplementPlan} disabled={running} className="accent-button h-8 px-3 text-xs disabled:opacity-50">Implement now <ArrowUp size={12} /></button>}</div>}
-                <div className="chat-markdown text-[#E8FFF0]"><ChatMarkdown text={entry.body} onFileReference={setFileReference} onOpenTask={onOpenTask} /></div>
+                <div className={`chat-markdown ${entry.body.startsWith("Jev: ") ? "ios-chat-jev-note" : "text-[#E8FFF0]"}`}><ChatMarkdown text={entry.body} onFileReference={setFileReference} onOpenTask={onOpenTask} /></div>
                 <AppliedDiffs changes={entry.appliedDiffs ?? []} />
                 <div className="ios-chat-message-actions">
                   <button
@@ -2156,11 +2169,11 @@ function App() {
   const repositoryRoot = repository?.rootPath ?? null;
   const telegram = useTelegram(repositoryRoot, (root, connectionId, update) => receiveTelegram(root, connectionId, update), (root, connectionId) => recoverTelegram(root, connectionId));
   const telegramRef = useRef(telegram);
-  telegramRef.current = telegram;
+  useLayoutEffect(() => { telegramRef.current = telegram; }, [telegram]);
   const [comparison, setComparison] = useState<Comparison | null>(null);
   const [branchComparisonError, setBranchComparisonError] = useState("");
   const comparisonRef = useRef(comparison);
-  comparisonRef.current = comparison;
+  useLayoutEffect(() => { comparisonRef.current = comparison; }, [comparison]);
   const [comparisonMode, setComparisonMode] = useState<"workingCopy" | "branch">("workingCopy");
   const [branchRefs, setBranchRefs] = useState<BranchRefs | null>(null);
   const [branchFilter, setBranchFilter] = useState("");
@@ -2388,7 +2401,7 @@ function App() {
   const [tasks, replaceTasks] = useState<RepositoryTask[]>([]);
   const tasksRef = useRef(tasks);
   const repositoryRef = useRef(repository);
-  repositoryRef.current = repository;
+  useLayoutEffect(() => { repositoryRef.current = repository; }, [repository]);
   const [taskStorageRoot, setTaskStorageRoot] = useState<string | null>(null);
   const [taskStatuses, setTaskStatusSettings] = useState(() => loadTaskStatuses(repositoryRoot));
   const boardStatusColumns = taskStatuses.statuses;
@@ -2451,7 +2464,7 @@ function App() {
   const taskDeltaFrameRef = useRef<number | null>(null);
   const taskControlConfirmationRef = useRef<(() => void) | null>(null);
   const systemNotificationsRef = useRef(systemNotifications);
-  systemNotificationsRef.current = systemNotifications;
+  useLayoutEffect(() => { systemNotificationsRef.current = systemNotifications; }, [systemNotifications]);
   const notificationListenerReadyRef = useRef<Promise<void> | null>(null);
   const notificationPermissionRef = useRef<Promise<boolean> | null>(null);
   const notificationPermissionRequestedRef = useRef(false);
@@ -3561,7 +3574,7 @@ function App() {
   }, []);
 
   useEffect(() => {
-    const drawingUpdated = getCurrentWindow().listen<{ repositoryRoot: string; taskId: string; requestId: string; update: unknown }>("mcp-task-drawing-update", (event) => {
+    return subscribeToWindowEvent<{ repositoryRoot: string; taskId: string; requestId: string; update: unknown }>("mcp-task-drawing-update", (event) => {
       const { repositoryRoot, taskId, requestId, update } = event.payload;
       void (async () => {
         try {
@@ -3580,12 +3593,11 @@ function App() {
         }
       })();
     });
-    return () => { void drawingUpdated.then((unlisten) => unlisten()); };
   }, [setTasks]);
 
   useEffect(() => {
     let queue = Promise.resolve();
-    const updated = getCurrentWindow().listen<{ repositoryRoot: string; taskId: string; requestId: string; update: unknown }>("mcp-task-sandbox-update", (event) => {
+    return subscribeToWindowEvent<{ repositoryRoot: string; taskId: string; requestId: string; update: unknown }>("mcp-task-sandbox-update", (event) => {
       const { repositoryRoot, taskId, requestId, update } = event.payload;
       queue = queue.then(async () => {
         try {
@@ -3604,7 +3616,6 @@ function App() {
         }
       }).catch((reason) => setError(message(reason)));
     });
-    return () => { void updated.then((unlisten) => unlisten()); };
   }, []);
 
   useEffect(() => {
@@ -3665,7 +3676,7 @@ function App() {
     if (mode === selectedWorkspaceMode) return;
     discardFileEdit(() => { setZenMode(false); setBoardDrawerOpen(false); setWorkspaceMode(mode); });
   };
-  modeSwitchRef.current = selectWorkspaceMode;
+  useLayoutEffect(() => { modeSwitchRef.current = selectWorkspaceMode; });
 
   useEffect(() => {
     const warn = (event: BeforeUnloadEvent) => { if (fileEditDirty) { event.preventDefault(); event.returnValue = ""; } };
@@ -4220,7 +4231,8 @@ function App() {
     return () => void requested.then((unlisten) => unlisten());
   }, []);
 
-  refreshRef.current = async () => {
+  useLayoutEffect(() => { refreshRef.current = refreshCurrentRepository; });
+  async function refreshCurrentRepository() {
     if (!repository) return;
     const repo = await invoke<RepositoryInfo>("refresh_repository");
     setRepository(repo);
@@ -4249,7 +4261,7 @@ function App() {
       return;
     }
     await loadComparison(repo, true, comparisonMode);
-  };
+  }
 
   useEffect(() => {
     const root = repository?.rootPath;
@@ -4831,7 +4843,8 @@ function App() {
     return true;
   };
 
-  openNotificationRef.current = (target) => {
+  useLayoutEffect(() => { openNotificationRef.current = openNotificationTarget; });
+  function openNotificationTarget(target: NotificationTarget) {
     const window = getCurrentWindow();
     void window.show().then(() => window.unminimize()).then(() => window.setFocus()).catch((reason) => setNotificationError(message(reason)));
     if (repositoryRef.current?.rootPath !== target.repositoryRoot) {
@@ -4864,7 +4877,7 @@ function App() {
       setWorkspaceMode("tasks");
       if (task) openBoardTask(task);
     });
-  };
+  }
 
   const clearTaskChat = (task: RepositoryTask) => {
     void removeTaskImages(task);
@@ -5328,7 +5341,8 @@ function App() {
     }
   }
 
-  queueDispatchRef.current = (key) => {
+  useLayoutEffect(() => { queueDispatchRef.current = dispatchQueuedChat; });
+  function dispatchQueuedChat(key: string) {
     if (pausedQueueKeysRef.current.has(key) || queueBusyRef.current.has(key) || telegramSendingKeysRef.current.has(key)) return;
     if (!modelsLoaded) return;
     const item = chatQueuesRef.current[key]?.[0];
@@ -5391,7 +5405,7 @@ function App() {
       queueBusyRef.current.delete(key);
       if (chatQueuesRef.current[key]?.length && !pausedQueueKeysRef.current.has(key)) queueMicrotask(() => queueDispatchRef.current(key));
     });
-  };
+  }
 
   useEffect(() => {
     if (modelsLoaded) for (const key of Object.keys(chatQueuesRef.current)) queueDispatchRef.current(key);

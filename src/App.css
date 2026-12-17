@@ -1036,7 +1036,7 @@ select { color-scheme: light dark; }
 }
 .ios-chat-assistant { min-width: 0; padding: 0 2px; }
 .ios-chat-tool { display: flex; align-items: center; gap: 8px; min-width: 0; border-left: 1px solid var(--ios-separator); padding: 6px 8px 6px 16px; font-size: 12px; }
-.ios-chat-tool > strong { color: var(--ios-secondary-label); }
+.ios-chat-tool > strong, .ios-chat-jev-note { color: var(--ios-secondary-label); }
 .ios-chat-tool-mark { display: grid; width: 14px; place-items: center; }
 .ios-chat-tool-failed .ios-chat-tool-mark, .ios-chat-tool-failed .ios-chat-tool-state { color: #fb7185; }
 .ios-chat-tool-state { margin-left: auto; color: var(--ios-secondary-label); white-space: nowrap; }

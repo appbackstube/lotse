@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import type { RepositoryTask } from "./types";
@@ -26,7 +26,7 @@ export function useGitHubInbox(options: {
   const [importing, setImporting] = useState(false);
   const importingRef = useRef(false);
   const latest = useRef({ ...options, account, repository });
-  latest.current = { ...options, account, repository };
+  useLayoutEffect(() => { latest.current = { ...options, account, repository }; }, [options, account, repository]);
   const generation = useRef(0);
   const accountRequest = useRef(0);
   const invalidateConnection = useCallback(() => { accountRequest.current++; generation.current++; }, []);

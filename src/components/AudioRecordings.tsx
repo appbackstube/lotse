@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { createTimeout } from "../lib/timeout";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { ask } from "@tauri-apps/plugin-dialog";
@@ -251,7 +252,7 @@ export function AudioRecordings({ repositoryRoot, onOpenSettings }: { repository
   useEffect(() => {
     if (!open || !running || selectedId) return;
     let active = true;
-    let timer: number;
+    const timer = createTimeout();
     const refresh = async () => {
       try {
         const result = await invoke<Transcript>("live_audio_transcript");
@@ -259,16 +260,16 @@ export function AudioRecordings({ repositoryRoot, onOpenSettings }: { repository
       } catch {
         if (!active) return;
       }
-      if (active) timer = window.setTimeout(() => void refresh(), 1000);
+      if (active) timer.schedule(() => void refresh(), 1000);
     };
     void refresh();
-    return () => { active = false; window.clearTimeout(timer); };
+    return () => { active = false; timer.cancel(); };
   }, [open, running, selectedId]);
 
   useEffect(() => {
     if (!open || !running || selectedId) return;
     let active = true;
-    let timer: number;
+    const timer = createTimeout();
     const refresh = async () => {
       try {
         const result = await invoke<AudioLevels>("audio_recording_levels");
@@ -276,10 +277,10 @@ export function AudioRecordings({ repositoryRoot, onOpenSettings }: { repository
       } catch {
         if (active) setLevels(silentLevels);
       }
-      if (active) timer = window.setTimeout(() => void refresh(), 120);
+      if (active) timer.schedule(() => void refresh(), 120);
     };
     void refresh();
-    return () => { active = false; window.clearTimeout(timer); };
+    return () => { active = false; timer.cancel(); };
   }, [open, running, selectedId]);
 
   useEffect(() => {

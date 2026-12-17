@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { MergeView } from "@codemirror/merge";
 import { HighlightStyle, syntaxHighlighting } from "@codemirror/language";
 import { openSearchPanel, search, searchKeymap } from "@codemirror/search";
@@ -39,7 +39,8 @@ export function CodeMirrorReviewWorkspace({ mode, diff, changeBlocks, navigation
   const host = useRef<HTMLDivElement>(null);
   const viewRef = useRef<EditorView | MergeView | null>(null);
   const selectionCompartment = useRef(new Compartment());
-  const onSelectLineRef = useRef(onSelectLine); onSelectLineRef.current = onSelectLine;
+  const onSelectLineRef = useRef(onSelectLine);
+  useLayoutEffect(() => { onSelectLineRef.current = onSelectLine; }, [onSelectLine]);
   const baseLines = useMemo<ReviewCodeLine[]>(() => diff.hunks.flatMap((hunk, index) => [...reviewGap(diff, index), ...hunk.rows.flatMap((row) => row.old ? [{ cell: row.old, side: "base" as const, kind: row.kind === "changed" || row.kind === "removed" ? "removed" as const : "context" as const }] : [])]), [diff]);
   const compareLines = useMemo<ReviewCodeLine[]>(() => diff.hunks.flatMap((hunk, index) => [...reviewGap(diff, index), ...hunk.rows.flatMap((row) => row.new ? [{ cell: row.new, side: "compare" as const, kind: row.kind === "changed" || row.kind === "added" ? "added" as const : "context" as const }] : [])]), [diff]);
   const unifiedLines = useMemo(() => reviewUnifiedLines(diff), [diff]);
@@ -112,8 +113,12 @@ export function CodeMirrorReviewWorkspace({ mode, diff, changeBlocks, navigation
 export function CodeMirrorFileEditor({ path, content, onChange, onSave }: { path: string; content: string; onChange: (content: string) => void; onSave: () => void }) {
   const host = useRef<HTMLDivElement>(null);
   const documentRef = useRef(content);
-  const onChangeRef = useRef(onChange); onChangeRef.current = onChange;
-  const onSaveRef = useRef(onSave); onSaveRef.current = onSave;
+  const onChangeRef = useRef(onChange);
+  const onSaveRef = useRef(onSave);
+  useLayoutEffect(() => {
+    onChangeRef.current = onChange;
+    onSaveRef.current = onSave;
+  }, [onChange, onSave]);
   const language = useCodeMirrorLanguage(path);
   useEffect(() => {
     if (!host.current) return;

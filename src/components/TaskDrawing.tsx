@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { CaptureUpdateAction, Excalidraw, restoreElements, serializeAsJSON } from "@excalidraw/excalidraw";
 import type { ExcalidrawImperativeAPI, ExcalidrawProps } from "@excalidraw/excalidraw/types";
 import "@excalidraw/excalidraw/index.css";
@@ -39,7 +39,7 @@ export default function TaskDrawing({ value, onChange, active = true }: { value?
   const saved = useRef(value);
   const pending = useRef<Parameters<NonNullable<ExcalidrawProps["onChange"]>> | null>(null);
   const change = useRef(onChange);
-  change.current = onChange;
+  useLayoutEffect(() => { change.current = onChange; }, [onChange]);
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const flush = useCallback(() => {
     if (timer.current) clearTimeout(timer.current);
