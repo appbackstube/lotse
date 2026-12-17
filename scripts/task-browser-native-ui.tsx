@@ -4,7 +4,8 @@ import { flushSync } from "react-dom";
 import { invoke } from "@tauri-apps/api/core";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { initializeFileStore, fileStore } from "../src/fileStore";
-import { TaskBrowser, hideTaskBrowsers } from "../src/components/TaskBrowser";
+import { TaskBrowser } from "../src/components/TaskBrowser";
+import { hideTaskBrowsers } from "../src/taskBrowserPresentation";
 import "../src/App.css";
 
 // Keep layout/lifecycle checks independent of other desktop windows occluding the test app.

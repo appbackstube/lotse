@@ -5,18 +5,13 @@ import { ArrowLeft, ArrowRight, LoaderCircle, RotateCw } from "lucide-react";
 import { Button } from "./ui/button";
 import { Input } from "./ui/input";
 import { fileStore } from "../fileStore";
+import { hideTaskBrowsers, nextPresentationRevision } from "../taskBrowserPresentation";
 
 type BrowserState = { repositoryRoot: string; taskId: string; url: string; title: string; canGoBack: boolean; canGoForward: boolean; loading: boolean; error: string | null };
 type Action = { action: "navigate"; url: string } | { action: "back" | "forward" | "reload" };
 type Bounds = { x: number; y: number; width: number; height: number };
 
 const rememberedStates = new Map<string, BrowserState>();
-let presentationRevision = Date.now() * 1000;
-const nextPresentationRevision = () => ++presentationRevision;
-
-export function hideTaskBrowsers() {
-  return invoke<void>("task_browser_hide", { revision: nextPresentationRevision() });
-}
 
 export function TaskBrowser({ repositoryRoot, taskId, active }: { repositoryRoot: string; taskId: string; active: boolean }) {
   const stateKey = `${repositoryRoot}:${taskId}`;

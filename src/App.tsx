@@ -46,7 +46,8 @@ import { handoffDispatchError, handoffQueueItem, loadPipelines, pipelineChatConf
 import { SettingsLayout, type SettingsPage } from "./components/SettingsLayout";
 import { PerformanceDiagnostics } from "./components/PerformanceDiagnostics";
 import { measureCodexResponse, measureUiFrame } from "./performance";
-import { TaskBrowser, hideTaskBrowsers } from "./components/TaskBrowser";
+import { TaskBrowser } from "./components/TaskBrowser";
+import { hideTaskBrowsers } from "./taskBrowserPresentation";
 import { TaskDrawingPanel, TaskSandboxPanel } from "./components/TaskVisualPanel";
 import { Channel, convertFileSrc, invoke } from "@tauri-apps/api/core";
 import { emit, listen, type EventCallback } from "@tauri-apps/api/event";
