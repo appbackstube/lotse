@@ -43,7 +43,6 @@ import { getPipeline, pipelineMetadata, pipelineToolKeys } from "./pipelineContr
 import { loadPipelineRuns, newPipelineRun, observePipelineRun, removePipelineRuns, savePipelineRun, updatePipelineMessage } from "./pipelineRuns";
 import { handoffDispatchError, handoffQueueItem, loadPipelines, pipelineChatConfig, pipelineError, pipelineQueue, pipelinesStorageKey, pipelineTurn, taskHistoryWithPrompt, type Pipeline } from "./pipelines";
 import { SettingsLayout, type SettingsPage } from "./components/SettingsLayout";
-import { ApprovalsSettings } from "./components/ApprovalsSettings";
 import { PerformanceDiagnostics } from "./components/PerformanceDiagnostics";
 import { measureCodexResponse, measureUiFrame } from "./performance";
 import { TaskBrowser, hideTaskBrowsers } from "./components/TaskBrowser";
@@ -209,6 +208,7 @@ import { moveWorkspaceTab, parseWorkspaceNavigation, workspaceLabels, workspaceM
 import { branchPrefixStorageKey, defaultBranchStartStorageKey, loadDefaultBranchStart, saveDefaultBranchStart, loadBranchPrefix, saveBranchPrefix, taskNewBranchName, taskColors, taskStorageKey, customFieldsStorageKey, filterVisibleTasks, hasTaskCustomFieldLineBreaks, loadCloseKanbanModalOnOutsideClick, loadCollapsedTaskIds, loadOpenNewTaskInDrawer, loadTaskCustomFields, loadTaskLocationDefault, loadTaskView, loadTasks, mergeMcpTaskUpdates, moveTask, moveTaskCustomField, moveTaskProjected, moveTaskToBoardIndex, moveTaskWithinStatus, normalizeTask, removeTaskCustomFieldValues, saveCloseKanbanModalOnOutsideClick, saveCollapsedTaskIds, saveOpenNewTaskInDrawer, saveTaskCustomFields, saveTaskLocationDefault, saveTaskView, saveTasks, timestampTaskUpdates, taskAssetAttachments, taskBoardStatus, taskCustomFieldUrl, taskListMetadata, taskMcpContext, taskLocationFields, taskStartEditable, taskStartSelected, taskSubtreeIds, toggleTaskCommentCheckbox, type TaskBoardStatus, type TaskLocation, type TaskView } from "./tasks";
 
 const TelegramSettings = lazy(() => import("./components/TelegramSettings").then((module) => ({ default: module.TelegramSettings })));
+const ApprovalsSettings = lazy(() => import("./components/ApprovalsSettings").then((module) => ({ default: module.ApprovalsSettings })));
 const TaskArchive = lazy(() => import("./components/TaskArchive"));
 const AgentsSettings = lazy(() => import("./components/AgentsSettings").then((module) => ({ default: module.AgentsSettings })));
 const UsageSettings = lazy(() => import("./components/UsageSettings").then((module) => ({ default: module.UsageSettings })));
@@ -6827,7 +6827,7 @@ function App() {
       {settingsOpen && (
         <SettingsLayout page={settingsPage} onPageChange={setSettingsPage} onClose={closeSettings} browserSupported={browserSupported}>
           <div hidden={settingsPage !== "approvals"} data-settings-page="approvals">
-            {settingsPage === "approvals" && <ApprovalsSettings />}
+            {settingsPage === "approvals" && <Suspense fallback={null}><ApprovalsSettings /></Suspense>}
           </div>
           <div hidden={settingsPage !== "general"} data-settings-page="general">
             <section className="mt-10">
