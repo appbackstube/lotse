@@ -104,22 +104,25 @@ pub(super) fn preserve_saved_html(saved: Option<&str>, incoming: &str) -> Result
     if changed { serde_json::to_string(&tasks).map_err(|error| error.to_string()) } else { Ok(incoming.into()) }
 }
 
-fn replace_html(tasks: &mut Value, task_id: &str, html: &str, expected: Option<&str>) -> Result<(), String> {
-    validate_html(html)?;
+fn replace_html(tasks: &mut Value, task_id: &str, html: Option<&str>, expected: Option<&str>) -> Result<(), String> {
+    if let Some(html) = html { validate_html(html)?; }
     if html_from_tasks(tasks, task_id)?.as_deref().map(revision).as_deref() != expected {
-        return Err("Sandbox changed. Read get_task_sandbox before updating again.".into());
+        return Err(if html.is_some() { "Sandbox changed. Read get_task_sandbox before updating again." } else { "Sandbox changed. Review it before clearing again." }.into());
     }
     let task = tasks.as_array_mut().ok_or("Task storage is invalid")?.iter_mut()
         .find(|task| task["id"].as_str() == Some(task_id)).ok_or("The task no longer exists.")?;
     if super::task_is_archived(task) { return Err("Archived tasks are read only.".into()); }
     let updated_at = task_timestamp()?.max(task["updatedAt"].as_u64().unwrap_or(0));
     let task = task.as_object_mut().ok_or("Task storage is invalid")?;
-    task.insert("sandboxHtml".into(), Value::String(html.into()));
+    match html {
+        Some(html) => { task.insert("sandboxHtml".into(), Value::String(html.into())); }
+        None => { task.remove("sandboxHtml"); }
+    }
     task.insert("updatedAt".into(), serde_json::json!(updated_at));
     Ok(())
 }
 
-fn save_html_at(path: &Path, repository_root: &str, task_id: &str, html: &str, expected: Option<&str>) -> Result<SavedRepositoryTasks, String> {
+fn save_html_at(path: &Path, repository_root: &str, task_id: &str, html: Option<&str>, expected: Option<&str>) -> Result<SavedRepositoryTasks, String> {
     let raw = read_repository_tasks(path, repository_root)?.ok_or("Task storage is unavailable")?;
     let mut tasks: Value = serde_json::from_str(&raw).map_err(|error| error.to_string())?;
     replace_html(&mut tasks, task_id, html, expected)?;
@@ -129,18 +132,28 @@ fn save_html_at(path: &Path, repository_root: &str, task_id: &str, html: &str, e
 
 #[tauri::command]
 pub(super) fn save_task_sandbox(app: AppHandle, window: WebviewWindow, repository_root: String, task_id: String, update: Value) -> Result<Value, String> {
-    supported()?;
     let (html, expected) = validate_update(update)?;
-    let _guard = FRONTEND_STORAGE_LOCK.lock().map_err(|error| error.to_string())?;
-    let root = repository_path(&app.state::<AppState>(), &window)?;
-    if root != Path::new(&repository_root) { return Err("Repository changed. Read the task again.".into()); }
-    let path = frontend_storage_file(&app)?;
-    let saved = save_html_at(&path, &repository_root, &task_id, &html, expected.as_deref())?;
+    let saved = commit_task_sandbox(&app, &window, &repository_root, &task_id, Some(&html), expected.as_deref())?;
     let tasks: Value = serde_json::from_str(&saved.value).map_err(|error| error.to_string())?;
     let updated_at = tasks.as_array().and_then(|tasks| tasks.iter().find(|task| task["id"].as_str() == Some(&task_id)))
         .and_then(|task| task["updatedAt"].as_u64()).ok_or("Saved task timestamp is unavailable")?;
-    publish_repository_tasks(&app, &repository_root, &saved, window.label());
     Ok(serde_json::json!({"value":saved.value,"revision":saved.revision,"updatedAt":updated_at}))
+}
+
+#[tauri::command]
+pub(super) fn clear_task_sandbox(app: AppHandle, window: WebviewWindow, repository_root: String, task_id: String, expected_revision: String) -> Result<SavedRepositoryTasks, String> {
+    commit_task_sandbox(&app, &window, &repository_root, &task_id, None, Some(&expected_revision))
+}
+
+fn commit_task_sandbox(app: &AppHandle, window: &WebviewWindow, repository_root: &str, task_id: &str, html: Option<&str>, expected: Option<&str>) -> Result<SavedRepositoryTasks, String> {
+    supported()?;
+    let _guard = FRONTEND_STORAGE_LOCK.lock().map_err(|error| error.to_string())?;
+    let root = repository_path(&app.state::<AppState>(), window)?;
+    if root != Path::new(repository_root) { return Err("Repository changed. Read the task again.".into()); }
+    let path = frontend_storage_file(app)?;
+    let saved = save_html_at(&path, repository_root, task_id, html, expected)?;
+    publish_repository_tasks(app, repository_root, &saved, window.label());
+    Ok(saved)
 }
 
 impl SandboxState {
@@ -314,8 +327,8 @@ mod tests {
         write_repository_tasks(&path, "/repo", original).unwrap();
         let unchanged = r#"[{"title":"Original","id":"one"}]"#;
         assert_eq!(preserve_saved_html(Some(original), unchanged).unwrap(), unchanged, "Unchanged writes must retain serialization order to avoid cross-window save loops");
-        let saved = save_html_at(&path, "/repo", "one", "<h1>New</h1>", None).unwrap().value;
-        assert!(save_html_at(&path, "/repo", "one", "stale", None).is_err());
+        let saved = save_html_at(&path, "/repo", "one", Some("<h1>New</h1>"), None).unwrap().value;
+        assert!(save_html_at(&path, "/repo", "one", Some("stale"), None).is_err());
         assert_eq!(read_repository_tasks(&path, "/repo").unwrap().unwrap(), saved);
         let stale = r#"[{"id":"one","title":"Renamed","sandboxHtml":"stale"},{"id":"two"}]"#;
         let merged: Value = serde_json::from_str(&preserve_saved_html(Some(&saved), stale).unwrap()).unwrap();
@@ -329,9 +342,29 @@ mod tests {
         assert_eq!(merged[1]["sandboxHtml"], "other");
         let destination = repository_tasks_file(&path, "/repo").unwrap();
         fs::create_dir(destination.with_extension("json.tmp")).unwrap();
-        assert!(save_html_at(&path, "/repo", "one", "cannot save", Some(&revision("<h1>New</h1>"))).is_err());
+        assert!(save_html_at(&path, "/repo", "one", Some("cannot save"), Some(&revision("<h1>New</h1>"))).is_err());
         assert_eq!(read_repository_tasks(&path, "/repo").unwrap().unwrap(), saved);
-        assert!(save_html_at(&path, "/repo", "missing", "hello", None).is_err());
+        assert!(save_html_at(&path, "/repo", "missing", Some("hello"), None).is_err());
+        fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn clearing_sandbox_requires_current_revision_and_survives_stale_metadata() {
+        let directory = std::env::temp_dir().join(format!("lotse-sandbox-{}", agent_id().unwrap()));
+        fs::create_dir_all(&directory).unwrap();
+        let path = directory.join("storage.json");
+        let original = r#"[{"id":"one","title":"Original","sandboxHtml":"current"},{"id":"two","sandboxHtml":"other"}]"#;
+        let saved = write_repository_tasks(&path, "/repo", original).unwrap();
+        assert!(save_html_at(&path, "/repo", "one", None, Some(&revision("stale"))).is_err());
+        assert_eq!(read_repository_tasks(&path, "/repo").unwrap().unwrap(), saved.value);
+        let cleared = save_html_at(&path, "/repo", "one", None, Some(&revision("current"))).unwrap();
+        assert_eq!(read_repository_tasks(&path, "/repo").unwrap().unwrap(), cleared.value);
+        let persisted: Value = serde_json::from_str(&cleared.value).unwrap();
+        assert!(persisted[0].get("sandboxHtml").is_none());
+        assert_eq!(persisted[0]["title"], "Original");
+        assert_eq!(persisted[1]["sandboxHtml"], "other");
+        let merged: Value = serde_json::from_str(&preserve_saved_html(Some(&cleared.value), original).unwrap()).unwrap();
+        assert!(merged[0].get("sandboxHtml").is_none());
         fs::remove_dir_all(directory).unwrap();
     }
 

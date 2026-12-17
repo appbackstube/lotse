@@ -30,7 +30,7 @@ import { useTaskFieldDraft } from "./useTaskFieldDraft";
 import { TaskFilter } from "./components/TaskFilter";
 import { matchesTaskFilter, parseTaskFilter, taskFilterFields } from "./taskFilter";
 import { readTaskDrawing } from "./taskDrawing";
-import { applyTaskSandboxUpdate } from "./taskSandbox";
+import { applyTaskSandboxUpdate, sandboxRevision } from "./taskSandbox";
 import { useVoiceMessage } from "./components/VoiceMessage";
 import { insertComposerTranscript } from "./composerTranscript";
 import { VoiceSettings, voiceAutoSendKey } from "./components/VoiceSettings";
@@ -4890,6 +4890,26 @@ function App() {
     });
   };
 
+  const confirmClearTaskSandbox = (task: RepositoryTask) => {
+    const root = repository?.rootPath;
+    const html = task.sandboxHtml;
+    if (!root || !html) return;
+    setConfirmation({
+      title: "Clear task sandbox?",
+      description: "This permanently removes the sandbox from this task. The conversation, comments, and drawing are kept.",
+      actionLabel: "Clear sandbox",
+      action: () => {
+        void (async () => {
+          const expectedRevision = await sandboxRevision(html);
+          await fileStore.flush();
+          if (repositoryRef.current?.rootPath !== root) return;
+          const saved = await invoke<{ value: string; revision: number }>("clear_task_sandbox", { repositoryRoot: root, taskId: task.id, expectedRevision });
+          fileStore.acceptRepositoryTasks(taskStorageKey(root), saved);
+        })().catch((reason) => setError(`Could not clear the sandbox: ${message(reason)}`));
+      },
+    });
+  };
+
   const sendTaskMessage = async (task: RepositoryTask, mode = task.chatMode, promptOverride?: string, queuedItem?: QueuedChatMessage, schedule?: PromptSchedule, playbook?: UsageItem): Promise<boolean> => {
     if (taskDeletionBusyRef.current || !tasksRef.current.some((current) => current.id === task.id)) return false;
     if (taskGitAction) { setError("Wait for the task Git operation to finish before starting an agent."); return false; }
@@ -6694,6 +6714,7 @@ function App() {
               <DropdownMenuItem onClick={() => setZenMode(true)}><Maximize2 size={14} /> Enter Zen Mode</DropdownMenuItem>
               <DropdownMenuItem disabled={!selectedTask?.chatMessages.length && !(activeQueueKey && chatQueues[activeQueueKey]?.length) || !!selectedTaskRun} onClick={() => { if (selectedTask) clearTaskChat(selectedTask); }}><RotateCcw size={14} /> Clear conversation</DropdownMenuItem>
               <DropdownMenuItem variant="destructive" disabled={!selectedTask?.comments.length} onClick={() => { if (selectedTask) confirmClearTaskComments(selectedTask); }}><Trash2 size={14} /> Clear comments</DropdownMenuItem>
+              {sandboxSupported && <DropdownMenuItem variant="destructive" disabled={!selectedTask?.sandboxHtml} onClick={() => { if (selectedTask) confirmClearTaskSandbox(selectedTask); }}><Trash2 size={14} /> Clear sandbox</DropdownMenuItem>}
               <DropdownMenuSeparator />
               {selectedTask && renderArchiveTaskOption(selectedTask)}
               <DropdownMenuItem variant="destructive" disabled={!selectedTask || protectedTaskIds.has(selectedTask.id)} onClick={() => { if (selectedTask) confirmDeleteTasks(taskSubtreeIds(tasks, [selectedTask.id])); }}><Trash2 size={14} /> Delete task</DropdownMenuItem>

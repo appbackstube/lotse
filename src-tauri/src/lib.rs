@@ -7607,6 +7607,7 @@ pub fn run() {
             sandbox::prepare_task_sandbox,
             sandbox::release_task_sandbox,
             sandbox::save_task_sandbox,
+            sandbox::clear_task_sandbox,
             task_control::task_control_active,
             task_control::task_control_ack,
             scheduler::scheduler_list,
