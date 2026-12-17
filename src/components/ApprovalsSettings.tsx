@@ -39,11 +39,15 @@ const defaults: Settings = {
   files: "workspace", network: false, paths: [], serverDefault: null, tools: {}, externalServers: {},
 };
 
-function Choice<Key extends string>({ label, value, options, onChange }: { label: string; value: Key; options: Record<Key, string>; onChange: (value: Key) => void }) {
+function Choice<Key extends string>({ label, value, options, displayValue, onChange }: { label: string; value: Key; options: Record<Key, string>; displayValue?: string; onChange: (value: Key) => void }) {
   return <Select value={value} onValueChange={(next) => { if (next && Object.prototype.hasOwnProperty.call(options, next)) onChange(next as Key); }}>
-    <SelectTrigger aria-label={label} className="min-h-9 w-full border-[#294536] bg-[#050807] text-[#E8FFF0]"><SelectValue>{() => options[value]}</SelectValue></SelectTrigger>
+    <SelectTrigger aria-label={label} className="min-h-9 w-full border-[#294536] bg-[#050807] text-[#E8FFF0]"><SelectValue>{() => displayValue ?? options[value]}</SelectValue></SelectTrigger>
     <SelectContent className="ios-select-content">{(Object.keys(options) as Key[]).map((key) => <SelectItem key={key} value={key}>{options[key]}</SelectItem>)}</SelectContent>
   </Select>;
+}
+
+function ToolChoice({ label, rule, inherited, onChange }: { label: string; rule?: ToolMode; inherited: keyof typeof approvalModes | null; onChange: (value: keyof typeof toolModes) => void }) {
+  return <Choice label={label} value={rule ?? "inherit"} options={toolModes} displayValue={!rule && inherited ? approvalModes[inherited] : undefined} onChange={onChange} />;
 }
 
 function Setting({ title, help, children }: { title: string; help: ReactNode; children: ReactNode }) {
@@ -166,7 +170,7 @@ export function ApprovalsSettings() {
               const inherited = draft.serverDefault ?? snapshot.builtInApprovals[name]?.approval_mode ?? "auto";
               return <div key={name} className="grid gap-2 py-2 pr-2 sm:grid-cols-2 sm:items-center">
                 <div className="min-w-0"><code className="break-all text-xs text-[#E8FFF0]">{name}</code><p className="text-xs text-[#7C9B88]">{rule ? "Tool exception" : `Inherits: ${approvalModes[inherited]}`}</p></div>
-                <Choice label={`Approval rule for ${name}`} value={rule ?? "inherit"} options={toolModes} onChange={(mode) => setTool(name, mode)} />
+                <ToolChoice label={`Approval rule for ${name}`} rule={rule} inherited={inherited} onChange={(mode) => setTool(name, mode)} />
               </div>;
             })}
           </div>
@@ -186,7 +190,7 @@ export function ApprovalsSettings() {
             const names = [...new Set([...(discovered?.names ?? []), ...exceptions])].sort();
             const filtered = names.filter((name) => name.toLowerCase().includes(externalFilter.trim().toLowerCase()));
             return <div key={server.binding + server.name} className="space-y-3 py-3">
-              <Setting title={server.name} help={server.enabled ? "Unlisted tools use this server’s default." : "This server is disabled. Saved rules apply when it is enabled again."}>
+              <Setting title={server.name} help={server.enabled ? "Tools without an exception follow this server’s default." : "This server is disabled. Saved rules apply when it is enabled again."}>
                 <Choice label={`${server.name} server default`} value={rules.serverDefault ?? "configured"} options={{ configured: "Keep existing default", ...approvalModes }} onChange={(value) => editExternal(server, { ...rules, serverDefault: value === "configured" ? null : value })} />
               </Setting>
               <details className="ml-3 space-y-3 border-l border-[#294536] pl-4">
@@ -198,7 +202,7 @@ export function ApprovalsSettings() {
                 <div className="max-h-80 divide-y divide-[var(--ios-separator)] overflow-y-auto">
                   {filtered.map((name) => <div key={name} className="grid gap-2 py-2 pr-2 sm:grid-cols-2 sm:items-center">
                     <code className="break-all text-xs text-[#E8FFF0]">{name}</code>
-                    <Choice label={`Approval rule for ${server.name}: ${name}`} value={Object.prototype.hasOwnProperty.call(rules.tools, name) ? rules.tools[name] : "inherit"} options={toolModes} onChange={(mode) => {
+                    <ToolChoice label={`Approval rule for ${server.name}: ${name}`} rule={Object.prototype.hasOwnProperty.call(rules.tools, name) ? rules.tools[name] : undefined} inherited={rules.serverDefault} onChange={(mode) => {
                       const tools = { ...rules.tools };
                       if (mode === "inherit") delete tools[name];
                       editExternal(server, { ...rules, tools: mode === "inherit" ? tools : { ...tools, [name]: mode } });

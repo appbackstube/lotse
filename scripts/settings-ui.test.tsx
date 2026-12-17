@@ -38,7 +38,7 @@ mockIPC(async (command, args: any) => {
   if (command === "load_approval_settings" || command === "save_approval_settings") return { settings: approvalSettings, toolNames: ["get_task_sandbox", "update_task_sandbox"], builtInApprovals: {}, externalServers: approvalServers };
   if (command === "discover_approval_tools") {
     approvalDiscoveries += 1;
-    return Object.fromEntries(approvalServers.map(({ name, binding }) => [name, { binding, names: ["search"] }]));
+    return Object.fromEntries(approvalServers.map(({ name, binding }) => [name, { binding, names: ["search", "read"] }]));
   }
   if (command === "list_website_credentials") { websiteCredentialReads.push(command); return []; }
   if (command === "get_feed_enabled") return feedEnabled;
@@ -342,10 +342,17 @@ try {
   await chooseApprovalOption("Approval rule for get_task_sandbox", "Pre-allow");
   await chooseApprovalOption("Approval rule for update_task_sandbox", "Require confirmation");
   check(approvalDiscoveries === 0, "Opening approvals must not discover external tools automatically");
-  await chooseApprovalOption("docs server default", "Require confirmation");
+  await chooseApprovalOption("docs server default", "Pre-allow");
   await click(approvalsButton("Load tools"));
   const toolRules = (name: string) => [...active()!.querySelectorAll<HTMLElement>("summary")].find((item) => item.textContent?.startsWith(`${name} tool rules`));
   await click(toolRules("docs"));
+  const approvalValue = (label: string) => control(label)?.querySelector('[data-slot="select-value"]')?.textContent;
+  check(approvalValue("Approval rule for docs: search") === "Pre-allow" && approvalValue("Approval rule for docs: read") === "Pre-allow", "Tools must show the inherited server default");
+  await chooseApprovalOption("Approval rule for docs: search", "Disable tool");
+  await chooseApprovalOption("docs server default", "Require confirmation");
+  check(approvalValue("Approval rule for docs: search") === "Disable tool" && approvalValue("Approval rule for docs: read") === "Require confirmation", "Changing the default must update inherited tools without replacing exceptions");
+  await chooseApprovalOption("Approval rule for docs: search", "Use server default");
+  check(approvalValue("Approval rule for docs: search") === "Require confirmation", "Resetting a tool must display the inherited default again");
   await chooseApprovalOption("Approval rule for docs: search", "Disable tool");
   await click(toolRules("issues"));
   await chooseApprovalOption("Approval rule for issues: search", "Pre-allow");
@@ -353,7 +360,7 @@ try {
   check(approvalSettings.prompts === "never" && approvalSettings.network && approvalSettings.paths.length === 2, "Central settings must save both path rules and independent network access");
   check(JSON.stringify(approvalSettings.tools) === JSON.stringify({ get_task_sandbox: "approve", update_task_sandbox: "prompt" }), `The two tool rules must save independently: ${JSON.stringify(approvalSettings.tools)}`);
   const external = approvalSettings.externalServers as Record<string, { serverDefault: string | null; tools: Record<string, string>; binding: string }>;
-  check(external.docs?.serverDefault === "prompt" && external.docs.tools.search === "disabled" && external.docs.binding === "docs-binding"
+  check(external.docs?.serverDefault === "prompt" && external.docs.tools.search === "disabled" && !("read" in external.docs.tools) && external.docs.binding === "docs-binding"
     && external.issues?.serverDefault === null && external.issues.tools.search === "approve" && external.issues.binding === "issues-binding",
   `External defaults and same-name tool rules must save per server: ${JSON.stringify(external)}`);
   await click(nav("Agents"));
