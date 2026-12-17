@@ -3025,7 +3025,7 @@ function App() {
       if (key && update.kind === "completed") window.setTimeout(() => queueDispatchRef.current(key), 0);
       else if (key) setQueuePaused(key, true);
       if (run.mode === "default") void refreshRef.current();
-      if (update.kind === "failed" && update.message) setError(update.message);
+      if (update.kind === "failed" && update.message && !afterVerification) setError(update.message);
       const telegramRoot = repositoryRef.current?.rootPath;
       const telegramConnection = telegramRef.current.status;
       if (telegramRoot && telegramConnection?.enabled && telegramConnection.remoteControlEnabled && telegramConnection.connectionId) {

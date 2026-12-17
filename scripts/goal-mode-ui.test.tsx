@@ -237,6 +237,7 @@ try {
   await decide(4, "continue", 0.794);
   await fileStore.flush();
   check(sends.length === belowMinimum + 1 && storedTask().chatMessages.some((entry) => entry.body.includes("Confidence below the minimum. Confidence: 79.4%. Jev’s choice: Work remains. Minimum: 80%.")), "A score below 80% must stop and persist the reason, score, choice and threshold in chat");
+  check(![...document.querySelectorAll('[role="alert"]')].some((alert) => alert.textContent?.includes("Jev: Completion not verified")), "A Jev stop must not duplicate its chat message in an error banner");
 
   await click(button("Settings"));
   await click(button("Providers and Credentials"));
