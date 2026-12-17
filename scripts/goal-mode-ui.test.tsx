@@ -5,7 +5,7 @@ import { mockConvertFileSrc, mockWindows } from "@tauri-apps/api/mocks";
 import { mockIPC } from "./mockTauri";
 import { fileStore, initializeFileStore } from "../src/fileStore";
 import { taskStorageKey, normalizeTask } from "../src/tasks";
-import type { CompletionVerdict } from "../src/taskCompletion";
+import { completionThresholdKey, type CompletionDecision } from "../src/taskCompletion";
 import App from "../src/App";
 let fixtureRoot: ReturnType<typeof createRoot> | undefined;
 
@@ -16,7 +16,7 @@ const savedAgent = { id: "owner", title: "Product owner", prompt: "Clarify goals
 const first = normalizeTask({ id: "12345678-1234-1234-1234-123456789abc", title: "Polish keyboard navigation", manualStatus: "inbox", chatMode: "default", location: "workspace", chatAgent: savedAgent, attachments: [] })!;
 const sends: any[] = [];
 const failures: string[] = [];
-const checks: { state: string; resolve: (verdict: CompletionVerdict) => void }[] = [];
+const checks: { state: string; resolve: (decision: CompletionDecision) => void }[] = [];
 
 const storage: Record<string, string> = {
   "chaoticreview.auth-onboarding-v1": "complete",
@@ -34,6 +34,7 @@ mockIPC(async (command, args: any) => {
   if (command === "task_sandbox_supported") return true;
   if (command === "task_browser_supported") return false;
   if (command === "get_feed_enabled") return false;
+  if (command === "voice_key_configured") return true;
   if (command === "list_audio_recordings") return [];
   if (command === "record_performance") return;
   if (command === "conversation_settings") return { enabled: false };
@@ -59,7 +60,7 @@ mockIPC(async (command, args: any) => {
   if (command === "list_memory" || command === "load_mcp_servers") return [];
   if (command === "scheduler_list") return [];
   if (command === "cleanup_unstarted_task_worktree") return;
-  if (command === "check_task_completion") return new Promise<CompletionVerdict>((resolve) => checks.push({ state: args.state, resolve }));
+  if (command === "check_task_completion") return new Promise<CompletionDecision>((resolve) => checks.push({ state: args.state, resolve }));
   if (command === "ai_chat_send") { sends.push(args); return { requestId: `run-${sends.length}`, threadId: args.agentThreadId ?? `thread-${sends.length}`, turnId: `turn-${sends.length}` }; }
   failures.push(command); throw new Error(`Unexpected IPC command: ${command}`);
 }, { shouldMockEvents: true });
@@ -203,9 +204,9 @@ try {
     await event(index, { kind: "assistantMessageCompleted", finalText });
     await event(index, { kind: "completed" });
   };
-  const decide = async (index: number, verdict: CompletionVerdict) => {
+  const decide = async (index: number, choice: CompletionDecision["choice"], confidence: number | null = 0.8) => {
     check(checks[index], "Expected a pending Jev check");
-    await act(async () => checks[index].resolve(verdict));
+    await act(async () => checks[index].resolve({ choice, confidence }));
     await settle();
   };
   const initial = await sendTask("Finish keyboard navigation and tests");
@@ -229,9 +230,34 @@ try {
   const uncertain = await sendTask("Confirm the final result");
   await report(uncertain, "I do not have enough evidence to confirm completion.");
   await decide(3, "uncertain");
-  check(sends.length === uncertain + 1 && document.body.textContent?.includes("Completion not verified"), "Uncertainty must stop without claiming completion");
+  check(sends.length === uncertain + 1 && document.body.textContent?.includes("Jev’s choice: Unclear"), "Uncertainty at the threshold must stop without claiming completion");
+
+  const belowMinimum = await sendTask("Check keyboard shortcuts");
+  await report(belowMinimum, "I still need to check the keyboard shortcuts.");
+  await decide(4, "continue", 0.794);
+  await fileStore.flush();
+  check(sends.length === belowMinimum + 1 && storedTask().chatMessages.some((entry) => entry.body.includes("Confidence below the minimum. Confidence: 79.4%. Jev’s choice: Work remains. Minimum: 80%.")), "A score below 80% must stop and persist the reason, score, choice and threshold in chat");
+
+  await click(button("Settings"));
+  await click(button("Providers and Credentials"));
+  const thresholdInput = document.querySelector<HTMLInputElement>("#jev-confidence-threshold")!;
+  check(thresholdInput?.value === "80", "Jev threshold must default to 80%");
+  await typeValue(thresholdInput, "101");
+  check(button("Save threshold").hasAttribute("disabled"), "An out-of-range threshold must not be saveable");
+  await typeValue(thresholdInput, "79");
+  await click(button("Save threshold"));
+  check(storage[completionThresholdKey] === "79", "Saving a threshold must persist it");
+  await click(button("Close settings"));
+  await click([...document.querySelectorAll<HTMLElement>(".task-card-title")].find((item) => item.textContent === first.title) ?? button(first.title));
+  const customMinimum = await sendTask("Try checking keyboard shortcuts again");
+  await report(customMinimum, "I still need to check the keyboard shortcuts.");
+  await decide(5, "continue", 0.794);
+  check(sends.length === customMinimum + 2, "The same confidence must now continue with the saved 79% threshold");
+  await report(customMinimum + 1, "Keyboard shortcuts checked.");
+  await decide(6, "complete", null);
+  check(sends.length === customMinimum + 2 && document.body.textContent?.includes("No confidence score was reported"), "A missing score must not confirm completion");
   check(!failures.length, `Unexpected IPC commands: ${failures.join(", ")}`);
-  document.getElementById("result")!.textContent = "PASS: Goal UI and task isolation; Jev opt-in, same-thread continuation, saved verdicts, unchanged board status, Stop and uncertainty (synthetic agent).";
+  document.getElementById("result")!.textContent = "PASS: Goal UI and task isolation; Jev continuation, chat scores and reasons, configurable confidence threshold, unchanged board status, and Stop (synthetic agent).";
 } catch (error) {
   document.getElementById("result")!.textContent = `FAIL: ${error instanceof Error ? error.stack : error}`;
 } finally {

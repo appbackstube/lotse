@@ -57,7 +57,7 @@ Organize work in List, Kanban, or Gantt. Keep descriptions, attachments, dates, 
 
 Scheduled prompts run once, at a fixed interval, or on selected weekdays at local times in a chosen time zone while the repository is open.
 
-Enable **Work until complete** from the **+** menu in a task chat to let Jev check the agent’s result. It shares excerpts of the request, task description, and agent report with OpenRouter and Jev using the same key as Voice (**Settings → Providers and Credentials**). If Jev confidently finds work remaining, the agent resumes the same conversation automatically without bypassing approvals. The chat records the verdict; the board status stays unchanged. The loop stops on confirmation, a blocker, uncertainty, manual stop, or after three automatic continuations.
+Enable **Work until complete** from the **+** menu in a task chat to let Jev check the agent’s result. It shares excerpts of the request, task description, and agent report with OpenRouter and Jev using the same key as Voice (**Settings → Providers and Credentials**). If Jev confidently finds work remaining, the agent resumes the same conversation automatically without bypassing approvals. The chat records Jev’s choice, confidence, and the threshold used; the board status stays unchanged. The threshold defaults to 80% and can be changed in **Settings → Providers and Credentials**. The loop stops on confirmation, a blocker, uncertainty, manual stop, or after three automatic continuations.
 
 Enable the optional Feed in **Settings → General** to read status updates posted by task agents with `post_feed_entry`. Entries are stored locally per repository; you can open the originating task or delete an entry. Disabling the Feed keeps existing entries.
 

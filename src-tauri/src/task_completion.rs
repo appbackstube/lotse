@@ -1,12 +1,18 @@
 use std::{io::Read, time::Duration};
 
+use serde::Serialize;
 use serde_json::{json, Value};
 use tauri::AppHandle;
 
 const MODEL: &str = "typesafe/jev-1.16";
-const MIN_CONFIDENCE: f64 = 0.8;
 
-fn verdict(value: &Value) -> Result<&'static str, String> {
+#[derive(Debug, PartialEq, Serialize)]
+pub struct CompletionDecision {
+    choice: &'static str,
+    confidence: Option<f64>,
+}
+
+fn verdict(value: &Value) -> Result<CompletionDecision, String> {
     let answer = value.pointer("/answers/completion").ok_or("OpenRouter returned no completion verdict.")?;
     if answer.get("type").and_then(Value::as_str) != Some("choice") {
         return Err("OpenRouter returned an invalid completion verdict.".into());
@@ -14,20 +20,18 @@ fn verdict(value: &Value) -> Result<&'static str, String> {
     let choice = answer.get("choice").and_then(Value::as_str).ok_or("OpenRouter returned no completion choice.")?;
     let probability = answer.get("probabilities").and_then(|values| values.get(choice)).and_then(Value::as_f64)
         .or_else(|| answer.get("confidence").and_then(Value::as_f64));
-    if !probability.is_some_and(|value| (MIN_CONFIDENCE..=1.0).contains(&value)) {
-        return Ok("uncertain");
-    }
-    match choice {
-        "complete" => Ok("complete"),
-        "continue" => Ok("continue"),
-        "blocked" => Ok("blocked"),
-        "uncertain" => Ok("uncertain"),
-        _ => Err("OpenRouter returned an unknown completion choice.".into()),
-    }
+    let choice = match choice {
+        "complete" => "complete",
+        "continue" => "continue",
+        "blocked" => "blocked",
+        "uncertain" => "uncertain",
+        _ => return Err("OpenRouter returned an unknown completion choice.".into()),
+    };
+    Ok(CompletionDecision { choice, confidence: probability.filter(|value| (0.0..=1.0).contains(value)) })
 }
 
 #[tauri::command]
-pub async fn check_task_completion(app: AppHandle, state: String) -> Result<&'static str, String> {
+pub async fn check_task_completion(app: AppHandle, state: String) -> Result<CompletionDecision, String> {
     if state.trim().is_empty() || state.len() > 32_000 {
         return Err("Invalid task completion context.".into());
     }
@@ -68,13 +72,12 @@ mod tests {
     use super::*;
 
     #[test]
-    fn only_a_confident_known_choice_can_continue() {
+    fn preserves_choice_and_confidence_for_the_ui() {
         let answer = |choice: &str, probability: f64| json!({"answers": {"completion": {"type": "choice", "choice": choice, "probabilities": { (choice): probability }}}});
-        assert_eq!(verdict(&answer("continue", 0.8)).unwrap(), "continue");
-        assert_eq!(verdict(&answer("complete", 0.95)).unwrap(), "complete");
-        assert_eq!(verdict(&answer("continue", 0.79)).unwrap(), "uncertain");
-        assert_eq!(verdict(&answer("continue", 1.01)).unwrap(), "uncertain");
-        assert_eq!(verdict(&answer("blocked", 1.0)).unwrap(), "blocked");
+        assert_eq!(verdict(&answer("continue", 0.79)).unwrap(), CompletionDecision { choice: "continue", confidence: Some(0.79) });
+        assert_eq!(verdict(&answer("continue", 1.01)).unwrap().confidence, None);
+        let fallback = json!({"answers": {"completion": {"type": "choice", "choice": "uncertain", "confidence": 0.9}}});
+        assert_eq!(verdict(&fallback).unwrap(), CompletionDecision { choice: "uncertain", confidence: Some(0.9) });
         assert!(verdict(&answer("unexpected", 1.0)).is_err());
         assert!(verdict(&json!({})).is_err());
     }

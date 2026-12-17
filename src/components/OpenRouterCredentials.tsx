@@ -1,5 +1,7 @@
 import { useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
+import { fileStore } from "../fileStore";
+import { completionThresholdKey, defaultCompletionThreshold, parseCompletionThreshold } from "../taskCompletion";
 import { Input } from "./ui/input";
 
 export function OpenRouterCredentials() {
@@ -8,6 +10,10 @@ export function OpenRouterCredentials() {
   const [busy, setBusy] = useState(true);
   const [notice, setNotice] = useState("");
   const [error, setError] = useState("");
+  const [threshold, setThreshold] = useState(() => String(parseCompletionThreshold(fileStore.getItem(completionThresholdKey)) ?? defaultCompletionThreshold));
+  const [thresholdStatus, setThresholdStatus] = useState<{ text: string; error: boolean } | null>(null);
+  const [savingThreshold, setSavingThreshold] = useState(false);
+  const parsedThreshold = parseCompletionThreshold(threshold);
 
   useEffect(() => {
     let active = true;
@@ -34,5 +40,23 @@ export function OpenRouterCredentials() {
     </div>
     {notice && <p role="status" className="mt-2 text-xs">{notice}</p>}
     {error && <p role="alert" className="mt-2 text-xs text-[#FB7185]">{error}</p>}
+    <form className="mt-4 rounded-xl border border-[#294536] bg-[#111A15] px-5 py-5" onSubmit={async (event) => {
+      event.preventDefault();
+      if (parsedThreshold === null || savingThreshold) return;
+      setSavingThreshold(true);
+      setThresholdStatus(null);
+      try {
+        fileStore.setItem(completionThresholdKey, String(parsedThreshold));
+        await fileStore.flush();
+        setThresholdStatus({ text: `Jev confidence threshold saved: ${parsedThreshold}%.`, error: false });
+      } catch (reason) { setThresholdStatus({ text: `Could not save the Jev threshold: ${String(reason)}`, error: true }); }
+      finally { setSavingThreshold(false); }
+    }}>
+      <div className="flex flex-wrap items-center justify-between gap-5">
+        <div><label className="font-semibold" htmlFor="jev-confidence-threshold">Jev confidence threshold</label><p id="jev-threshold-help" className="mt-1 text-sm text-[#7C9B88]">Minimum confidence to accept a Jev result. Enter 1–100%. Default: 80%.</p></div>
+        <div className="flex items-center gap-2"><Input id="jev-confidence-threshold" type="number" min={1} max={100} step={1} required aria-describedby="jev-threshold-help" className="w-24" value={threshold} disabled={savingThreshold} onChange={(event) => { setThreshold(event.currentTarget.value); setThresholdStatus(null); }} /><span aria-hidden="true">%</span><button type="submit" className="quiet-button" disabled={savingThreshold || parsedThreshold === null}>Save threshold</button></div>
+      </div>
+      {thresholdStatus && <p role={thresholdStatus.error ? "alert" : "status"} className={thresholdStatus.error ? "mt-2 text-xs text-[#FB7185]" : "mt-2 text-xs"}>{thresholdStatus.text}</p>}
+    </form>
   </section>;
 }

@@ -34,7 +34,7 @@ import { applyTaskSandboxUpdate } from "./taskSandbox";
 import { useVoiceMessage } from "./components/VoiceMessage";
 import { insertComposerTranscript } from "./composerTranscript";
 import { VoiceSettings, voiceAutoSendKey } from "./components/VoiceSettings";
-import { taskCompletionContext, taskCompletionOutcome, type CompletionVerdict } from "./taskCompletion";
+import { completionThresholdKey, defaultCompletionThreshold, parseCompletionThreshold, taskCompletionContext, taskCompletionOutcome, type CompletionDecision } from "./taskCompletion";
 import { MeetingNotesSettings } from "./components/MeetingNotesSettings";
 import { playSpeech, readCompletedResponse, stopAutomaticSpeech, stopChatSpeech, stopSpeech, useSpeechPlayback } from "./speech";
 import { WebsiteCredentialsSettings } from "./components/WebsiteCredentialsSettings";
@@ -3060,10 +3060,11 @@ function App() {
       const changedFiles = new Set(timeline.flatMap((entry) => entry.appliedDiffs?.map((change) => change.path) ?? [])).size;
       const unfinishedSteps = run.plan?.plan.filter((step) => step.status !== "completed").length ?? 0;
       if (!taskIsOpen()) { cancel(); return; }
-      const verdict = report ? await invoke<CompletionVerdict>("check_task_completion", { state: taskCompletionContext(completion.objective, completion.description, report, changedFiles, unfinishedSteps) }) : "uncertain";
+      const threshold = parseCompletionThreshold(fileStore.getItem(completionThresholdKey)) ?? defaultCompletionThreshold;
+      const decision = report ? await invoke<CompletionDecision>("check_task_completion", { state: taskCompletionContext(completion.objective, completion.description, report, changedFiles, unfinishedSteps) }) : null;
       if (!isCurrent()) return;
       if (!taskIsOpen()) { cancel(); return; }
-      const outcome = taskCompletionOutcome(verdict, completion.rounds, report, changedFiles ? undefined : completion.lastReport);
+      const outcome = taskCompletionOutcome(decision, threshold, completion.rounds, report, changedFiles ? undefined : completion.lastReport);
       if (outcome.kind !== "continue") { finish(outcome.kind, outcome.text); return; }
 
       const active = taskRunsRef.current[taskId];

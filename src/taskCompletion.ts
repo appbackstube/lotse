@@ -1,6 +1,15 @@
 export const maxTaskContinuations = 3;
+export const completionThresholdKey = "chaoticreview.jev-confidence-threshold";
+export const defaultCompletionThreshold = 80;
 
-export type CompletionVerdict = "complete" | "continue" | "blocked" | "uncertain";
+const choiceLabels = { complete: "Complete", continue: "Work remains", blocked: "Blocked", uncertain: "Unclear" };
+export type CompletionDecision = { choice: keyof typeof choiceLabels; confidence: number | null };
+
+export function parseCompletionThreshold(value: string | null) {
+  if (!value?.trim()) return null;
+  const threshold = Number(value);
+  return Number.isInteger(threshold) && threshold >= 1 && threshold <= 100 ? threshold : null;
+}
 
 export function taskCompletionContext(objective: string, description: string, report: string, changedFiles: number, unfinishedSteps: number) {
   const excerpt = (text: string, size: number) => text.length > size ? `${text.slice(0, size)}\n[truncated]` : text;
@@ -12,11 +21,19 @@ export function taskCompletionContext(objective: string, description: string, re
   });
 }
 
-export function taskCompletionOutcome(verdict: CompletionVerdict, rounds: number, report: string, lastReport?: string) {
-  if (verdict === "complete") return { kind: "completed", text: "Jev: Task completion confirmed." } as const;
-  if (verdict === "blocked") return { kind: "failed", text: "Jev: Completion not verified. Further work needs human input or access." } as const;
-  if (verdict !== "continue") return { kind: "failed", text: "Jev: Completion not verified. There is not enough evidence to continue automatically." } as const;
-  if (report === lastReport) return { kind: "failed", text: "Jev: Completion not verified. The agent repeated its previous report without showing progress." } as const;
-  if (rounds >= maxTaskContinuations) return { kind: "failed", text: "Jev: Completion not verified. The automatic continuation limit was reached." } as const;
-  return { kind: "continue", text: "Jev: Work remains. The agent is continuing automatically." } as const;
+export function taskCompletionOutcome(decision: CompletionDecision | null, threshold: number, rounds: number, report: string, lastReport?: string) {
+  const stopped = (reason: string) => ({ kind: "failed", text: `Jev: Completion not verified. ${reason}` } as const);
+  if (!decision) return stopped("There is no agent report to check.");
+  const { choice, confidence } = decision;
+  const details = `Jev’s choice: ${choiceLabels[choice]}. Minimum: ${threshold}%.`;
+  if (confidence === null) return stopped(`No confidence score was reported. ${details}`);
+  const percent = `${Number((confidence * 100).toPrecision(12))}%`;
+  const score = `Confidence: ${percent}. ${details}`;
+  if (choice === "uncertain") return stopped(`Jev could not determine whether actionable work remains. ${score}`);
+  if (confidence < threshold / 100) return stopped(`Confidence below the minimum. ${score}`);
+  if (choice === "complete") return { kind: "completed", text: `Jev: Task completion confirmed. ${score}` } as const;
+  if (choice === "blocked") return stopped(`Further work needs human input or access. ${score}`);
+  if (report === lastReport) return stopped(`The agent repeated its previous report without showing progress. ${score}`);
+  if (rounds >= maxTaskContinuations) return stopped(`The automatic continuation limit was reached. ${score}`);
+  return { kind: "continue", text: `Jev: Work remains. The agent is continuing automatically. ${score}` } as const;
 }
