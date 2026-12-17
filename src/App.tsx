@@ -1751,9 +1751,10 @@ function TaskTextField({ value, onChange, multiline, type, linkLabel, ...props }
 }
 
 function TaskDetailsTitleInput({ value, onChange }: { value: string; onChange: (value: string) => void }) {
-  const [draft, setDraft] = useState(value);
-  useEffect(() => { setDraft(value); }, [value]);
-  return <Input value={draft} onChange={(event) => setDraft(event.currentTarget.value)} onBlur={() => { const title = draft.trim(); if (title && title !== value) onChange(title); else setDraft(value); }} onKeyDown={(event) => { if (event.key === "Enter") event.currentTarget.blur(); }} maxLength={500} className="task-details-title-input" />;
+  const [edit, setEdit] = useState<{ source: string; draft: string } | null>(null);
+  if (edit && edit.source !== value) setEdit(null);
+  const draft = edit?.source === value ? edit.draft : value;
+  return <Input value={draft} onChange={(event) => setEdit({ source: value, draft: event.currentTarget.value })} onBlur={() => { const title = draft.trim(); if (title && title !== value) onChange(title); else setEdit(null); }} onKeyDown={(event) => { if (event.key === "Enter") event.currentTarget.blur(); }} maxLength={500} className="task-details-title-input" />;
 }
 
 function TaskCommentForm({ taskId, drafts, onAdd }: { taskId: string; drafts: Map<string, string>; onAdd: (body: string) => void }) {
@@ -1796,17 +1797,21 @@ function TaskDetailsPanel({ task, commentDrafts, commentSortDefault, active, bra
 }) {
   const [commentSort, setCommentSort] = useState(commentSortDefault);
   useEffect(() => { setCommentSort(commentSortDefault); }, [task?.id, commentSortDefault, active]);
-  const [copyError, setCopyError] = useState<string | null>(null);
+  const taskId = task?.id;
+  const [feedback, setFeedback] = useState({ taskId, copyError: "", assetDownloadError: "" });
+  const { copyError, assetDownloadError } = feedback;
+  const setFeedbackError = (field: "copyError" | "assetDownloadError", error: string) => {
+    setFeedback((current) => current.taskId === taskId ? { ...current, [field]: error } : current);
+  };
   const [draggingAssets, setDraggingAssets] = useState(false);
-  const [assetDownloadError, setAssetDownloadError] = useState<string | null>(null);
   const [downloadingAssetId, setDownloadingAssetId] = useState<string | null>(null);
   const [previewAsset, setPreviewAsset] = useState<{ taskId: string; assetId: string; preview?: TaskAssetPreview; error?: string } | null>(null);
   const addAssetsRef = useRef(onAddAssets);
   const dropEnabledRef = useRef(!!task && !assetBusy);
   const branchFilter = Combobox.useFilter();
-  useEffect(() => { setCopyError(null); }, [task?.id]);
-  useEffect(() => { setAssetDownloadError(null); }, [task?.id]);
-  useEffect(() => { addAssetsRef.current = onAddAssets; dropEnabledRef.current = !!task && !assetBusy; if (assetBusy || !task) setDraggingAssets(false); }, [onAddAssets, assetBusy, task]);
+  if (feedback.taskId !== taskId) setFeedback({ taskId, copyError: "", assetDownloadError: "" });
+  if (draggingAssets && (feedback.taskId !== taskId || assetBusy || !taskId)) setDraggingAssets(false);
+  useLayoutEffect(() => { addAssetsRef.current = onAddAssets; dropEnabledRef.current = !!taskId && !assetBusy; }, [onAddAssets, assetBusy, taskId]);
   useEffect(() => {
     let unlisten: (() => void) | undefined;
     let disposed = false;
@@ -1834,10 +1839,10 @@ function TaskDetailsPanel({ task, commentDrafts, commentSortDefault, active, bra
   const expandedAsset = task && previewAsset && task.id === previewAsset.taskId ? task.assets.find((asset) => asset.id === previewAsset.assetId) : null;
   const downloadAsset = async (asset: TaskAsset) => {
     if (!task) return;
-    setAssetDownloadError(null);
+    setFeedbackError("assetDownloadError", "");
     setDownloadingAssetId(asset.id);
     try { await invoke("download_task_asset", { taskId: task.id, assetId: asset.id, name: asset.name }); }
-    catch (reason) { setAssetDownloadError(message(reason)); }
+    catch (reason) { setFeedbackError("assetDownloadError", message(reason)); }
     finally { setDownloadingAssetId(null); }
   };
   const start = task?.worktreeStart;
@@ -1855,7 +1860,7 @@ function TaskDetailsPanel({ task, commentDrafts, commentSortDefault, active, bra
     {!task ? <p className="p-5 text-sm text-[#7C9B88]">Select a task to see its details.</p> : <div data-search-task={task.id} className="task-details-form min-h-0 flex-1 overflow-y-auto">
       <label className="task-details-title"><span className="sr-only">Task title</span><TaskDetailsTitleInput key={task.id} value={task.title} onChange={onTitleChange} /></label>
       <GitHubTaskLink key={`github-${task.id}`} task={task} />
-      <div className="task-details-description space-y-2"><div className="flex items-center justify-between gap-2"><span className="text-xs font-semibold text-[#7C9B88]">Description</span><div className="flex items-center gap-1"><button type="button" disabled={!task.description} onClick={() => { void navigator.clipboard.writeText(task.description).then(() => setCopyError(null)).catch((reason) => setCopyError(message(reason))); }} className="task-details-copy quiet-button h-7 px-2 text-xs disabled:opacity-40" aria-label="Copy issue description" title="Copy description"><Copy size={13} /></button></div></div><TaskDescriptionEditor key={task.id} github={task.github} value={task.description} onChange={onDescriptionChange} />{copyError && <p role="alert" className="text-xs text-[#FB7185]">Could not copy description: {copyError}</p>}</div>
+      <div className="task-details-description space-y-2"><div className="flex items-center justify-between gap-2"><span className="text-xs font-semibold text-[#7C9B88]">Description</span><div className="flex items-center gap-1"><button type="button" disabled={!task.description} onClick={() => { void navigator.clipboard.writeText(task.description).then(() => setFeedbackError("copyError", "")).catch((reason) => setFeedbackError("copyError", message(reason))); }} className="task-details-copy quiet-button h-7 px-2 text-xs disabled:opacity-40" aria-label="Copy issue description" title="Copy description"><Copy size={13} /></button></div></div><TaskDescriptionEditor key={task.id} github={task.github} value={task.description} onChange={onDescriptionChange} />{copyError && <p role="alert" className="text-xs text-[#FB7185]">Could not copy description: {copyError}</p>}</div>
       <section aria-label="Task properties">
         <h3 className="task-details-heading">Properties</h3>
         <div className="task-details-properties">
@@ -1934,6 +1939,18 @@ const taskChangesCache = new Map<string, TaskChanges>();
 type TaskChangeKind = "staged" | "unstaged" | "commit";
 type TaskDiffResult = { snapshot: string } & ({ diff: FileDiff } | { error: string });
 
+function createTaskChangesView(scope: string) {
+  return {
+    scope,
+    identity: {},
+    diffs: {} as Record<string, TaskDiffResult>,
+    expandedFiles: new Set<string>(),
+    commitMessage: "",
+    error: "",
+    comparisonBranches: null as BranchRefs | null,
+  };
+}
+
 function TaskChangesPanel({ task, repository, model, revision, active, taskRunning, runningBranches, onMerged, onWorkspaceCommit, onPendingChange }: {
   task: RepositoryTask | null;
   repository: RepositoryInfo;
@@ -1948,13 +1965,9 @@ function TaskChangesPanel({ task, repository, model, revision, active, taskRunni
 }) {
   const [loaded, setLoaded] = useState<{ scope: string; changes: TaskChanges } | null>(null);
   const reportPendingChange = useEffectEvent(onPendingChange);
-  const [diffs, setDiffs] = useState<Record<string, TaskDiffResult>>({});
-  const [expandedFiles, setExpandedFiles] = useState<Set<string>>(() => new Set());
   const diffRequests = useRef(new Map<string, { snapshot: string }>());
-  const [commitMessage, setCommitMessage] = useState("");
   const [busy, setBusy] = useState(false);
   const [generating, setGenerating] = useState(false);
-  const [error, setError] = useState("");
   const [localRevision, setLocalRevision] = useState(0);
   const [mergeOpen, setMergeOpen] = useState(false);
   const [mergeMessage, setMergeMessage] = useState("");
@@ -1966,15 +1979,23 @@ function TaskChangesPanel({ task, repository, model, revision, active, taskRunni
   const comparisonBranchKey = `chaoticreview.task-comparison-base:${repository.rootPath}:${task?.id ?? ""}`;
   const [selectedBase, setSelectedBase] = useState<{ key: string; branch: string } | null>(null);
   const comparisonBranch = selectedBase?.key === comparisonBranchKey ? selectedBase.branch : fileStore.getItem(comparisonBranchKey);
-  const [comparisonBranches, setComparisonBranches] = useState<BranchRefs | null>(null);
   const taskId = task?.id;
   const location = task?.location;
   const baseOid = task?.worktree?.baseOid;
   const scope = JSON.stringify([repository.rootPath, taskId, location, task?.worktree?.branch, baseOid, comparisonBranch, location === "workspace" ? repository.currentBranch : null]);
+  const [view, setView] = useState(() => createTaskChangesView(scope));
+  if (view.scope !== scope) setView(createTaskChangesView(scope));
+  const { identity, diffs, expandedFiles, commitMessage, error, comparisonBranches } = view;
+  const updateView = (update: (current: typeof view) => Partial<typeof view>) => {
+    setView((current) => current.identity === identity ? { ...current, ...update(current) } : current);
+  };
+  const setCommitMessage = (commitMessage: string) => updateView(() => ({ commitMessage }));
+  const setError = (error: string) => updateView(() => ({ error }));
+  const setComparisonBranches = (comparisonBranches: BranchRefs) => updateView(() => ({ comparisonBranches }));
   const changes = loaded?.scope === scope ? loaded.changes : taskChangesCache.get(scope) ?? null;
   const conflictedPaths = changes?.conflictedPaths ?? [];
 
-  useEffect(() => { diffRequests.current.clear(); setComparisonBranches(null); setDiffs({}); setExpandedFiles(new Set()); setCommitMessage(""); setError(""); }, [scope]);
+  useLayoutEffect(() => { diffRequests.current.clear(); }, [identity]);
 
   useEffect(() => {
     if (!active) return;
@@ -1995,14 +2016,16 @@ function TaskChangesPanel({ task, repository, model, revision, active, taskRunni
           if (taskChangesCache.size > 16) taskChangesCache.delete(taskChangesCache.keys().next().value!);
           setLoaded({ scope, changes: next });
         }
-      } catch (reason) { if (!disposed) setError(message(reason)); }
+      } catch (reason) {
+        if (!disposed) setView((current) => current.identity === identity ? { ...current, error: message(reason) } : current);
+      }
       finally { loading = false; }
     };
     void load();
     const timer = window.setInterval(() => void load(), 2500);
     document.addEventListener("visibilitychange", load);
     return () => { disposed = true; window.clearInterval(timer); document.removeEventListener("visibilitychange", load); };
-  }, [active, taskId, location, baseOid, scope, revision, localRevision, comparisonBranch]);
+  }, [active, taskId, location, baseOid, scope, revision, localRevision, comparisonBranch, identity]);
 
   const diffSnapshot = (file: ChangedFile) => JSON.stringify([file.oldPath, file.snapshotId]);
   const loadFile = useEffectEvent(async (file: ChangedFile, key: string, kind: TaskChangeKind, commitOid?: string) => {
@@ -2013,7 +2036,7 @@ function TaskChangesPanel({ task, repository, model, revision, active, taskRunni
     const request = { snapshot };
     diffRequests.current.set(key, request);
     const saveResult = (result: TaskDiffResult) => {
-      if (diffRequests.current.get(key) === request) setDiffs((current) => ({ ...current, [key]: result }));
+      if (diffRequests.current.get(key) === request) updateView((current) => ({ diffs: { ...current.diffs, [key]: result } }));
     };
     try {
       const diff = await invoke<FileDiff>("load_task_section_diff", { input: { taskId: task.id, baseOid, baseRef: comparisonBranch, kind, commitOid, snapshotId: file.snapshotId, path: file.path, oldPath: file.oldPath } });
@@ -2035,10 +2058,16 @@ function TaskChangesPanel({ task, repository, model, revision, active, taskRunni
 
   const toggleFile = (file: ChangedFile, key: string) => {
     if (!active) return;
-    const expanded = expandedFiles.has(key);
-    setExpandedFiles((current) => { const next = new Set(current); if (expanded) next.delete(key); else next.add(key); return next; });
-    const result = diffs[key];
-    if (!expanded && result?.snapshot === diffSnapshot(file) && "error" in result) setDiffs((current) => { const next = { ...current }; delete next[key]; return next; });
+    updateView((current) => {
+      const expandedFiles = new Set(current.expandedFiles);
+      if (expandedFiles.delete(key)) return { expandedFiles };
+      expandedFiles.add(key);
+      const result = current.diffs[key];
+      if (result?.snapshot !== diffSnapshot(file) || !("error" in result)) return { expandedFiles };
+      const diffs = { ...current.diffs };
+      delete diffs[key];
+      return { expandedFiles, diffs };
+    });
   };
 
   const commit = async () => {
