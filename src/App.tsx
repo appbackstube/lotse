@@ -283,16 +283,18 @@ const isSlackMcp = (url: string) => {
   try { return new URL(url.trim()).hostname === "mcp.slack.com"; } catch { return false; }
 };
 const openRouterProvider: ProviderSettingsEntry = { id: "openrouter", name: "OpenRouter", baseUrl: "https://openrouter.ai/api/v1", envKey: "OPENROUTER_API_KEY" };
+type ChatCompletion = {
+  objective: string;
+  description: string;
+  rounds: number;
+  lastReport?: string;
+  stopped?: boolean;
+  cancelCheck?: () => void;
+  resume: (threadId: string, beforeStart: () => boolean, onEvent: (event: AgentTurnEvent) => void) => Promise<AiChatAccepted>;
+};
+type WorkspaceCompletion = ChatCompletion & { unfinishedSteps: number; branch: string | null };
 type TaskRun = {
-  completion?: {
-    objective: string;
-    description: string;
-    rounds: number;
-    lastReport?: string;
-    stopped?: boolean;
-    cancelCheck?: () => void;
-    resume: (threadId: string, beforeStart: () => boolean, onEvent: (event: AgentTurnEvent) => void) => Promise<AiChatAccepted>;
-  };
+  completion?: ChatCompletion;
   pipeline?: QueuedChatMessage["pipeline"];
   savedResultIds?: string[];
   messageId: string;
@@ -306,6 +308,19 @@ type TaskRun = {
   input: AgentUserInput | null;
   approval: AgentApproval | null;
 };
+
+const jevContinuationPrompt = "Continue the original request in this conversation. Finish any remaining work within the original scope and existing permissions. Do not bypass approvals. Report what is complete, the checks you ran, and any remaining blockers.";
+const jevNote = (body: string): ChatMessage => ({ id: crypto.randomUUID(), role: "assistant", body, createdAt: new Date().toISOString(), selection: null, snapshotId: null, suggestions: [], contexts: [] });
+
+async function evaluateCompletion(completion: ChatCompletion, timeline: ChatMessage[], unfinishedSteps: number) {
+  const report = timeline.filter((entry) => entry.role === "assistant" && !entry.tool && entry.body.trim()).at(-1)?.body.trim() ?? "";
+  const changedFiles = new Set(timeline.flatMap((entry) => entry.appliedDiffs?.map((change) => change.path) ?? [])).size;
+  const threshold = parseCompletionThreshold(fileStore.getItem(completionThresholdKey)) ?? defaultCompletionThreshold;
+  const decision = report ? await invoke<CompletionDecision>("check_task_completion", { state: taskCompletionContext(completion.objective, completion.description, report, changedFiles, unfinishedSteps) }) : null;
+  return { report, outcome: taskCompletionOutcome(decision, threshold, completion.rounds, report, changedFiles ? undefined : completion.lastReport) };
+}
+
+const workspaceJevEnabled = (review: ReviewSession) => !review.chatGoal?.enabled && (review.verifyCompletion ?? loadCompletionDefault());
 
 function taskAttention(task: RepositoryTask, run?: TaskRun): string | null {
   if (run?.input) return "Needs your answer";
@@ -1359,7 +1374,7 @@ function AiChatPanel({
                   {taskMode && <button type="button" disabled={!taskSelected || !taskAssets.length} onClick={() => setAddMenuPage("assets")} className="flex w-full items-center gap-2.5 rounded-md px-2.5 py-2 text-left text-sm hover:bg-[#183522] disabled:opacity-40"><Folder size={15} className="text-[#7C9B88]" /><span className="flex-1">Assets</span>{selectedAssetIds.length > 0 && <span className="text-xs text-[#7C9B88]">{selectedAssetIds.length}</span>}<ChevronRight size={14} className="text-[#7C9B88]" /></button>}
                   <button type="button" role="switch" aria-checked={mode === "plan"} disabled={running || (taskMode && !taskSelected)} onClick={() => { onModeChange(mode === "plan" ? "default" : "plan"); setAddMenuOpen(false); }} className="flex w-full items-center gap-2.5 rounded-md px-2.5 py-2 text-left text-sm hover:bg-[#183522] disabled:opacity-40"><ListTodo size={15} className="text-[#7C9B88]" /><span className="flex-1">Plan</span><span className="text-xs text-[#7C9B88]">{mode === "plan" ? "On" : "Off"}</span></button>
                   <button type="button" role="switch" aria-checked={goalSettings.enabled} disabled={running || (taskMode && !taskSelected)} onClick={() => { onGoalSettingsChange({ ...goalSettings, enabled: !goalSettings.enabled }); setAddMenuOpen(false); }} className="flex w-full items-center justify-between gap-2.5 rounded-md px-2.5 py-2 text-left text-sm hover:bg-[#183522] disabled:opacity-40"><span>Goal</span><span className="text-xs text-[#7C9B88]">{goalSettings.enabled ? "On" : "Off"}</span></button>
-                  {taskMode && <button type="button" role="switch" aria-label="Work until complete" aria-checked={!!verifyCompletion} disabled={running || !taskSelected || mode === "plan"} onClick={() => { onVerifyCompletionChange?.(!verifyCompletion); setAddMenuOpen(false); }} className="flex w-full items-center justify-between gap-2.5 rounded-md px-2.5 py-2 text-left text-sm hover:bg-[#183522] disabled:opacity-40"><span>Work until complete<span className="block text-xs text-[#7C9B88]">Shares task and result excerpts with OpenRouter and Jev.</span></span><span className="text-xs text-[#7C9B88]">{verifyCompletion ? "On" : "Off"}</span></button>}
+                  <button type="button" role="switch" aria-label="Work until complete" aria-checked={!!verifyCompletion} disabled={running || (taskMode ? !taskSelected : !comparison) || mode === "plan"} onClick={() => { onVerifyCompletionChange?.(!verifyCompletion); setAddMenuOpen(false); }} className="flex w-full items-center justify-between gap-2.5 rounded-md px-2.5 py-2 text-left text-sm hover:bg-[#183522] disabled:opacity-40"><span>Work until complete<span className="block text-xs text-[#7C9B88]">Shares request and result excerpts with OpenRouter and Jev.</span></span><span className="text-xs text-[#7C9B88]">{verifyCompletion ? "On" : "Off"}</span></button>
                 </> : <>
                   <button type="button" onClick={() => setAddMenuPage("main")} className="flex w-full items-center gap-2 rounded-md px-2 py-2 text-left text-xs text-[#7C9B88] hover:bg-[#183522]"><ChevronLeft size={14} /> {addMenuPage === "playbooks" ? "Playbooks" : addMenuPage === "pipelines" ? "Pipelines" : "Assets"}</button>
                   {addMenuPage === "pipelines" ? <>
@@ -1423,7 +1438,7 @@ function AiChatPanel({
               </Popover>
               {mode === "plan" && <button type="button" className="ios-chat-plan-toggle" aria-label="Disable Plan mode" aria-pressed="true" title="Disable Plan mode" disabled={running || (taskMode && !taskSelected)} onClick={() => onModeChange("default")}>Plan <span>On</span></button>}
               {goalSettings.enabled && <ChatGoalSettings value={goalSettings} disabled={running || (taskMode && !taskSelected)} onChange={onGoalSettingsChange} />}
-              {taskMode && verifyCompletion && mode !== "plan" && <span className="text-xs text-[#7C9B88]" title="Jev checks the task request and result via OpenRouter and its model provider. Charges may apply.">Jev · Auto-continue</span>}
+              {verifyCompletion && mode !== "plan" && <span className="text-xs text-[#7C9B88]" title="Jev checks the request and result via OpenRouter and its model provider. Charges may apply.">Jev · Auto-continue</span>}
             </div>
             {voice.recordButton}
             {running ? (
@@ -2302,6 +2317,7 @@ function App() {
   const aiChatRunningRef = useRef(false);
   const reviewRunQueueKeyRef = useRef<string | null>(null);
   const reviewRunSessionRef = useRef<ReviewSession | null>(null);
+  const workspaceCompletionRef = useRef<WorkspaceCompletion | null>(null);
   const [aiChatUploads, setAiChatUploads] = useState<ChatAttachment[]>([]);
   const [aiChatModel, setAiChatModel] = useState(chatDefaults.default.model);
   const [aiChatServerModel, setAiChatServerModel] = useState<string | null>(null);
@@ -2696,20 +2712,19 @@ function App() {
     return current && reviewQueueKey(current) === reviewRunQueueKeyRef.current ? current : null;
   };
 
-  const persistAiChatTimeline = async (savedPlan?: ChatMessage) => {
+  const persistAiChatTimeline = async (savedPlan?: ChatMessage, refresh = true) => {
     const entries = persistedChatEntries(aiChatTimelineRef.current);
     const current = visibleReviewRunSession() ?? reviewRunSessionRef.current;
     let saved = true;
     if ((entries.length || savedPlan) && current) {
       const previous = savedPlan ? current.chatMessages.map((entry) => entry.id === savedPlan.id ? savedPlan : entry) : current.chatMessages;
       const next = { ...current, chatMessages: mergeChatEntries(previous, entries).slice(-100) };
+      reviewRunSessionRef.current = next;
       if (reviewRef.current && reviewQueueKey(reviewRef.current) === reviewQueueKey(next)) { reviewRef.current = next; setReview(next); }
       try { await invoke("save_review", { session: next }); }
       catch (reason) { setError(message(reason)); saved = false; }
-      await refreshRef.current().catch((reason) => { setError(message(reason)); saved = false; });
-    } else {
-      await refreshRef.current().catch((reason) => { setError(message(reason)); saved = false; });
     }
+    if (refresh) await refreshRef.current().catch((reason) => { setError(message(reason)); saved = false; });
     return saved;
   };
 
@@ -3046,25 +3061,19 @@ function App() {
     if (!root || !completion) return;
     const isCurrent = () => repositoryRef.current?.rootPath === root && taskRunsRef.current[taskId]?.completion?.cancelCheck === cancel;
     const taskIsOpen = () => tasksRef.current.some((task) => task.id === taskId && !task.completed && !task.archivedAt);
-    const note = (body: string): ChatMessage => ({ id: crypto.randomUUID(), role: "assistant", body, createdAt: new Date().toISOString(), selection: null, snapshotId: null, suggestions: [], contexts: [] });
     const finish = (kind: "completed" | "cancelled" | "failed", text: string) => {
       if (!isCurrent()) return;
-      replaceRun({ ...run, timeline: [...timeline, note(text)] });
+      replaceRun({ ...run, timeline: [...timeline, jevNote(text)] });
       handleTaskEvent(taskId, { ...event, kind, message: kind === "failed" ? text : undefined }, true);
     };
     const cancel = () => finish("cancelled", "Jev: Automatic continuation stopped.");
     replaceRun({ ...run, timeline, approval: null, input: null, status: "Jev is checking completion…", completion: { ...completion, cancelCheck: cancel } });
 
     void (async () => {
-      const report = timeline.filter((entry) => entry.role === "assistant" && !entry.tool && entry.body.trim()).at(-1)?.body.trim() ?? "";
-      const changedFiles = new Set(timeline.flatMap((entry) => entry.appliedDiffs?.map((change) => change.path) ?? [])).size;
-      const unfinishedSteps = run.plan?.plan.filter((step) => step.status !== "completed").length ?? 0;
       if (!taskIsOpen()) { cancel(); return; }
-      const threshold = parseCompletionThreshold(fileStore.getItem(completionThresholdKey)) ?? defaultCompletionThreshold;
-      const decision = report ? await invoke<CompletionDecision>("check_task_completion", { state: taskCompletionContext(completion.objective, completion.description, report, changedFiles, unfinishedSteps) }) : null;
+      const { report, outcome } = await evaluateCompletion(completion, timeline, run.plan?.plan.filter((step) => step.status !== "completed").length ?? 0);
       if (!isCurrent()) return;
       if (!taskIsOpen()) { cancel(); return; }
-      const outcome = taskCompletionOutcome(decision, threshold, completion.rounds, report, changedFiles ? undefined : completion.lastReport);
       if (outcome.kind !== "continue") { finish(outcome.kind, outcome.text); return; }
 
       const active = taskRunsRef.current[taskId];
@@ -3081,7 +3090,7 @@ function App() {
         cancel();
         return;
       }
-      const saved = [...persistedChatEntries(timeline), note(outcome.text)];
+      const saved = [...persistedChatEntries(timeline), jevNote(outcome.text)];
       updateTaskAtRoot(root, taskId, (task) => ({ ...task, chatMessages: mergeChatEntries(task.chatMessages, saved) }));
       replaceRun({ ...run, accepted, status: "Continuing…", timeline: [], plan: null, approval: null, input: null,
         savedResultIds: [...(run.savedResultIds ?? []), ...saved.map((entry) => entry.id)],
@@ -3219,7 +3228,65 @@ function App() {
 
   useEffect(() => { syncTelegramAttention(); }, [telegram.status?.enabled, telegram.status?.remoteControlEnabled, telegram.status?.connectionId]);
 
-  const handleMainChatEvent = (update: AiChatEvent, timelineUpdate: ChatTimelineEvent) => {
+  const checkWorkspaceCompletion = (update: AiChatEvent, accepted: AiChatAccepted, completion: WorkspaceCompletion) => {
+    const session = reviewRunSessionRef.current;
+    const key = reviewRunQueueKeyRef.current;
+    const timeline = aiChatTimelineRef.current;
+    const isCurrent = () => aiChatTurnRef.current === accepted && workspaceCompletionRef.current === checking;
+    const canResume = () => {
+      const visible = visibleReviewRunSession();
+      return isCurrent() && !!session && !!visible && reviewRunQueueKeyRef.current === key && visible.baseOid === session.baseOid
+        && visible.agentThreadId === accepted.threadId && repositoryRef.current?.rootPath === session.repoPath
+        && repositoryRef.current?.currentBranch === completion.branch && comparisonMatchesReview(comparisonRef.current, visible);
+    };
+    const finish = (kind: "completed" | "failed" | "cancelled", text: string) => {
+      if (!isCurrent()) return;
+      workspaceCompletionRef.current = null;
+      aiChatTimelineRef.current = [...timeline, jevNote(text)];
+      const terminal = { ...update, kind };
+      handleMainChatEvent(terminal, terminal, true);
+    };
+    const cancel = () => finish("cancelled", "Jev: Automatic continuation stopped.");
+    const checking = { ...completion, cancelCheck: cancel };
+    workspaceCompletionRef.current = checking;
+    setAiChatStatus("Jev is checking completion…");
+    void (async () => {
+      if (!canResume()) { cancel(); return; }
+      const { report, outcome } = await evaluateCompletion(completion, timeline, completion.unfinishedSteps);
+      if (!canResume()) { cancel(); return; }
+      if (outcome.kind !== "continue") { finish(outcome.kind, outcome.text); return; }
+
+      setAiChatStatus("Jev found work remaining. Resuming the agent…");
+      if (!await persistAiChatTimeline(undefined, false)) throw new Error("Could not save the agent report before continuing.");
+      if (!canResume()) { cancel(); return; }
+      const earlyEvents: AgentTurnEvent[] = [];
+      let nextTurn: AiChatAccepted | null = null;
+      const receive = (event: AgentTurnEvent) => {
+        if (!nextTurn) earlyEvents.push(event);
+        else if (aiChatTurnRef.current === nextTurn) handleTurnEvent(event);
+      };
+      const resumed = await completion.resume(accepted.threadId, canResume, receive);
+      if (canResume()) {
+        aiChatTimelineRef.current = [jevNote(outcome.text)];
+        await persistAiChatTimeline(undefined, false);
+      }
+      if (!canResume()) {
+        await invoke("ai_chat_cancel", { requestId: resumed.requestId }).catch((reason) => setError(`Could not stop the resumed agent: ${message(reason)}`));
+        cancel();
+        return;
+      }
+      resetAiChatTimeline();
+      setAiChatPlan(null);
+      setAiChatStatus("Continuing…");
+      workspaceCompletionRef.current = { ...completion, rounds: completion.rounds + 1, lastReport: report, unfinishedSteps: 0 };
+      aiChatTurnRef.current = resumed;
+      assistantSteerBoundariesRef.current.set(resumed, new AssistantSteerBoundary());
+      nextTurn = resumed;
+      earlyEvents.forEach(receive);
+    })().catch((reason) => finish("failed", `Jev: Completion not verified. ${message(reason)}`));
+  };
+
+  const handleMainChatEvent = (update: AiChatEvent, timelineUpdate: ChatTimelineEvent, afterVerification = false) => {
     const telegramRun = telegramRunsRef.current.get(update.requestId);
     if (telegramRun && update.kind === "assistantMessageCompleted" && update.finalText?.trim()) {
       flushTelegramProgress(telegramRun);
@@ -3230,7 +3297,10 @@ function App() {
     if (update.kind !== "assistantDelta") flushAiChatDeltas();
     if (update.kind === "modelRerouted") { if (update.label) setAiChatServerModel(update.label); return; }
     if (update.kind === "status") { if (update.label) setAiChatStatus(update.label); return; }
-    if (update.kind === "planUpdated") { setAiChatPlan({ explanation: update.explanation, plan: update.plan ?? [] }); return; }
+    if (update.kind === "planUpdated") {
+      if (workspaceCompletionRef.current) workspaceCompletionRef.current.unfinishedSteps = update.plan?.filter((step) => step.status !== "completed").length ?? 0;
+      setAiChatPlan({ explanation: update.explanation, plan: update.plan ?? [] }); return;
+    }
     if (update.kind === "assistantMessageStarted" || update.kind === "fileChanged" || update.kind === "assistantMessageCompleted" || update.kind === "toolStarted" || update.kind === "toolFinished") {
       const timeline = applyChatEvent(aiChatTimelineRef.current, timelineUpdate);
       aiChatTimelineRef.current = timeline;
@@ -3252,6 +3322,12 @@ function App() {
     }
     if (update.kind === "completed") {
       const accepted = aiChatTurnRef.current;
+      const completion = workspaceCompletionRef.current;
+      if (accepted && completion && !aiChatCancelRequested.current) {
+        checkWorkspaceCompletion(update, accepted, completion);
+        return;
+      }
+      workspaceCompletionRef.current = null;
       const plan = aiChatTurnModeRef.current === "plan"
         ? finalizePlanOutput(aiChatTimelineRef.current, accepted ? assistantSteerBoundariesRef.current.get(accepted)?.steeredPlan : undefined)
         : null;
@@ -3286,18 +3362,19 @@ function App() {
       return saved;
     }
     if (update.kind === "failed") {
+      workspaceCompletionRef.current = null;
       if (telegramRun) { notifyTelegramAttention("The agent failed. Open Lotse to check the Workspace chat."); telegramRunsRef.current.delete(update.requestId); void markTelegramUncertain(telegramRun, "The agent failed. Open Lotse to check the Workspace chat.").catch((reason) => setError(message(reason))); }
-      aiChatTimelineRef.current = aiChatTimelineRef.current.filter((entry) => entry.tool);
+      if (!afterVerification) aiChatTimelineRef.current = aiChatTimelineRef.current.filter((entry) => entry.tool);
       const saved = persistAiChatTimeline();
       aiChatTimelineRef.current = []; setAiChatTimeline([]); aiChatTurnRef.current = null; aiChatRunningRef.current = false; setAiChatRunning(false); setAiChatStatus(""); setAiChatPlan(null); setAgentUserInput(null);
       if (reviewRunQueueKeyRef.current) setQueuePaused(reviewRunQueueKeyRef.current, true);
       reviewRunSessionRef.current = null;
-      if (update.message) setError(update.message);
-      void refreshRef.current();
-      notifyAgent(null, "Agent failed. Open the workspace to check the error.");
+      if (update.message && !afterVerification) setError(update.message);
+      notifyAgent(null, afterVerification ? "Jev could not verify completion. Open the Workspace chat to see why." : "Agent failed. Open the workspace to check the error.");
       return saved;
     }
     if (update.kind === "cancelled") {
+      workspaceCompletionRef.current = null;
       if (telegramRun) { notifyTelegramAttention("The agent was stopped. Open Lotse to check the Workspace chat."); telegramRunsRef.current.delete(update.requestId); void markTelegramUncertain(telegramRun, "The agent was stopped. Open Lotse to check the Workspace chat.").catch((reason) => setError(message(reason))); }
       const saved = persistAiChatTimeline(); aiChatTimelineRef.current = []; setAiChatTimeline([]); aiChatTurnRef.current = null;
       aiChatRunningRef.current = false;
@@ -3309,7 +3386,7 @@ function App() {
   };
 
   const handleTurnEvent = (event: AgentTurnEvent, taskId?: string) => {
-    if (taskId && taskRunsRef.current[taskId]?.completion?.cancelCheck) return;
+    if (taskId ? taskRunsRef.current[taskId]?.completion?.cancelCheck : workspaceCompletionRef.current?.cancelCheck) return;
     const accepted = taskId ? taskRunsRef.current[taskId]?.accepted : aiChatTurnRef.current;
     const pendingSteer = accepted && pendingSteerEventsRef.current.get(accepted.requestId);
     if (pendingSteer) { pendingSteer.push(event); return; }
@@ -4433,6 +4510,7 @@ function App() {
   const startChatTurn = async (request: {
     threadId: string | null;
     requireExistingThread?: boolean;
+    currentComparison?: Comparison;
     chatAgent?: ChatAgent | null;
     model: string;
     effort: ChatEffort;
@@ -4454,7 +4532,8 @@ function App() {
     if (request.prepareStart) await request.prepareStart();
     if (request.beforeStart && !request.beforeStart()) throw new Error("The request was not started because the conversation or workspace changed.");
     const responseTiming = measureCodexResponse(onEvent);
-    const accepted = await invoke<AiChatAccepted>("ai_chat_send", { input: { baseOid: comparison!.baseOid, mode: comparison!.mode, baseRef: comparison!.baseRef, compareRef: comparison!.compareRef, snapshotId: comparison!.snapshotId, agentThreadId: request.threadId, ...(request.requireExistingThread ? { requireExistingThread: true } : {}), model: request.model, effort: request.effort, collaborationMode: request.mode, goal: request.mode === "default" ? request.goalSettings ?? defaultChatGoal : defaultChatGoal, prompt: request.prompt, userRules, agentPrompt: request.chatAgent?.prompt ?? "", chatAgent: request.taskId ? request.chatAgent : null, chatContext: request.context, comments: review!.comments, allowLongPrompt: request.allowLongPrompt, taskId: request.taskId, taskLocation: request.taskLocation, taskTitle: request.taskTitle, taskDescription: request.taskDescription, telegramConnectionId: request.telegramConnectionId }, events: new Channel<AgentTurnEvent>(responseTiming.onEvent) }).catch((reason: unknown) => {
+    const turnComparison = request.currentComparison ?? comparison!;
+    const accepted = await invoke<AiChatAccepted>("ai_chat_send", { input: { baseOid: turnComparison.baseOid, mode: turnComparison.mode, baseRef: turnComparison.baseRef, compareRef: turnComparison.compareRef, snapshotId: turnComparison.snapshotId, agentThreadId: request.threadId, ...(request.requireExistingThread ? { requireExistingThread: true } : {}), model: request.model, effort: request.effort, collaborationMode: request.mode, goal: request.mode === "default" ? request.goalSettings ?? defaultChatGoal : defaultChatGoal, prompt: request.prompt, userRules, agentPrompt: request.chatAgent?.prompt ?? "", chatAgent: request.taskId ? request.chatAgent : null, chatContext: request.context, comments: review!.comments, allowLongPrompt: request.allowLongPrompt, taskId: request.taskId, taskLocation: request.taskLocation, taskTitle: request.taskTitle, taskDescription: request.taskDescription, telegramConnectionId: request.telegramConnectionId }, events: new Channel<AgentTurnEvent>(responseTiming.onEvent) }).catch((reason: unknown) => {
       responseTiming.startFailed();
       if (typeof reason === "object" && reason !== null && "message" in reason && typeof reason.message === "string" && "kind" in reason) {
         if (reason.kind === "notStarted") throw new ChatNotStartedError(reason.message);
@@ -4495,6 +4574,7 @@ function App() {
     aiChatRunningRef.current = true;
     reviewRunQueueKeyRef.current = reviewQueueKey(currentReview);
     reviewRunSessionRef.current = pendingReview;
+    workspaceCompletionRef.current = null;
     setAiChatRunning(true);
     setAiChatStatus("Preparing the current review context…");
     setError("");
@@ -4507,6 +4587,25 @@ function App() {
         return false;
       }
       const requestedModel = configurationOverride?.model ?? aiChatModel;
+      const requestedEffort = configurationOverride?.effort ?? aiChatEffort;
+      const verify = turnMode === "default" && !queuedItem?.telegram && workspaceJevEnabled(currentReview);
+      if (verify) workspaceCompletionRef.current = {
+        objective: prompt || "Complete the request for the attached files.",
+        description: "",
+        rounds: 0,
+        unfinishedSteps: 0,
+        branch: repository?.currentBranch ?? null,
+        resume: async (threadId, beforeStart, onEvent) => {
+          const currentComparison = currentReview.mode === "workingCopy"
+            ? await invoke<Comparison>("compare_working_copy")
+            : await invoke<Comparison>("compare_branches", { baseRef: currentReview.baseRef, compareRef: currentReview.compareRef });
+          if (!comparisonMatchesReview(currentComparison, currentReview) || (currentReview.mode === "branch" && currentComparison.compareCommitOid !== comparison.compareCommitOid)) {
+            throw new Error("The comparison changed before the agent could continue.");
+          }
+          return startChatTurn({ threadId, requireExistingThread: true, currentComparison, chatAgent: currentReview.chatAgent,
+            model: requestedModel, effort: requestedEffort, mode: turnMode, prompt: jevContinuationPrompt, context: { mode: "auto", attachments: [] }, beforeStart }, onEvent);
+        },
+      };
       setAiChatServerModel(requestedModel);
       const earlyEvents: AgentTurnEvent[] = [];
       let runReady = false;
@@ -4521,7 +4620,7 @@ function App() {
         goalSettings: normalizeChatGoal(currentReview.chatGoal),
         chatAgent: currentReview.chatAgent,
         model: requestedModel,
-        effort: configurationOverride?.effort ?? aiChatEffort,
+        effort: requestedEffort,
         mode: turnMode,
         prompt,
         context: requestContext,
@@ -4550,6 +4649,7 @@ function App() {
       aiChatRunningRef.current = false;
       setAiChatStatus("");
       aiChatTurnRef.current = null;
+      workspaceCompletionRef.current = null;
       reviewRunSessionRef.current = null;
       if (!queuedItem) { setAiChatDraft(promptOverride ?? aiChatDraft); setAiChatUploads(requestContext.attachments.filter(isChatUpload)); }
       const visibleReview = reviewRef.current && reviewQueueKey(reviewRef.current) === reviewQueueKey(currentReview) ? reviewRef.current : null;
@@ -4641,7 +4741,15 @@ function App() {
     if (taskMode && selectedTask) updateTask(selectedTask.id, (task) => ({ ...taskWithChatMode(task, value.enabled ? "default" : task.chatMode), chatGoal: value, ...(value.enabled && task.verifyCompletion ? { verifyCompletion: false } : {}) }));
     else if (reviewRef.current) {
       if (value.enabled && aiChatMode === "plan") selectAiChatMode("default");
-      void persistReview({ ...reviewRef.current, chatGoal: value });
+      void persistReview({ ...reviewRef.current, chatGoal: value, ...(value.enabled && workspaceJevEnabled(reviewRef.current) ? { verifyCompletion: false } : {}) });
+    }
+  };
+
+  const changeVerifyCompletion = (enabled: boolean) => {
+    if (taskMode && selectedTask) updateTask(selectedTask.id, (task) => ({ ...task, verifyCompletion: enabled, ...(enabled && task.chatGoal?.enabled ? { chatGoal: { ...task.chatGoal, enabled: false } } : {}) }));
+    else if (!taskMode && reviewRef.current) {
+      const current = reviewRef.current;
+      void persistReview({ ...current, verifyCompletion: enabled, ...(enabled && current.chatGoal?.enabled ? { chatGoal: { ...current.chatGoal, enabled: false } } : {}) });
     }
   };
 
@@ -4910,7 +5018,7 @@ function App() {
           model: queuedItem?.model ?? configuredTask.chatModel,
           effort: queuedItem?.effort ?? configuredTask.chatEffort,
           mode,
-          prompt: "Continue the original task in this conversation. Finish any remaining work within the original scope and existing permissions. Do not bypass approvals. Report what is complete, the checks you ran, and any remaining blockers.",
+          prompt: jevContinuationPrompt,
           context: { mode: "auto", attachments: [] },
           taskId: task.id,
           taskLocation: task.location,
@@ -5385,7 +5493,7 @@ function App() {
     const task = taskMode ? tasksRef.current.find((entry) => entry.id === selectedTaskId) : null;
     const root = repositoryRef.current?.rootPath;
     const taskRun = task && taskRunsRef.current[task.id];
-    if (taskRun && taskRun.completion?.cancelCheck) return;
+    if (task ? taskRun?.completion?.cancelCheck : workspaceCompletionRef.current?.cancelCheck) return;
     const accepted = task ? taskRun?.accepted : aiChatTurnRef.current;
     if (!item || !accepted || (task ? !root || taskQueueKey(root, task.id) !== key : reviewRunQueueKeyRef.current !== key) || queueBusyRef.current.has(key)) return;
     queueBusyRef.current.add(key);
@@ -5407,6 +5515,7 @@ function App() {
           taskRunsRef.current = { ...taskRunsRef.current, [task.id]: { ...run, savedResultIds, timeline: entries.filter((entry) => entry.tool?.status === "running") } }; setTaskRuns(taskRunsRef.current);
         }
       } else {
+        workspaceCompletionRef.current = null;
         const visibleReview = visibleReviewRunSession();
         const source = visibleReview ?? reviewRunSessionRef.current;
         if (!source) throw new Error("The review conversation is unavailable.");
@@ -5537,6 +5646,7 @@ function App() {
     if (!aiChatRunning || aiChatCancelRequested.current) return;
     if (expectedRequestId && (aiChatTurnRef.current?.requestId !== expectedRequestId || reviewRunQueueKeyRef.current !== activeQueueKey)) return;
     aiChatCancelRequested.current = true;
+    if (workspaceCompletionRef.current?.cancelCheck) { workspaceCompletionRef.current.cancelCheck(); return; }
     setAiChatStatus("Stopping…");
     try {
       await invoke("ai_chat_cancel", { requestId: aiChatTurnRef.current?.requestId ?? null });
@@ -7484,8 +7594,8 @@ function App() {
             mode={taskMode ? selectedTask?.chatMode ?? "default" : aiChatMode}
             goalSettings={normalizeChatGoal(taskMode ? selectedTask?.chatGoal : review?.chatGoal)}
             onGoalSettingsChange={changeChatGoal}
-            verifyCompletion={taskMode && selectedTask?.verifyCompletion}
-            onVerifyCompletionChange={(enabled) => { if (taskMode && selectedTask) updateTask(selectedTask.id, (task) => ({ ...task, verifyCompletion: enabled, ...(enabled && task.chatGoal?.enabled ? { chatGoal: { ...task.chatGoal, enabled: false } } : {}) })); }}
+            verifyCompletion={taskMode ? selectedTask?.verifyCompletion : !!review && workspaceJevEnabled(review)}
+            onVerifyCompletionChange={changeVerifyCompletion}
             plan={taskMode ? selectedTaskRun?.plan ?? null : aiChatPlan}
             centered={zenMode || (!taskMode && agentChatExpanded)}
             zenMode={zenMode}
@@ -7577,7 +7687,7 @@ function App() {
             voiceContext={boardMode && !inlineTaskMode && !boardDrawerOpen ? "" : activeQueueKey ?? ""}
             queuedMessages={activeQueueKey ? chatQueues[activeQueueKey] ?? [] : []}
             queuePaused={activeQueueKey ? pausedQueueKeys.has(activeQueueKey) : false}
-            canSteerQueued={taskMode ? !!selectedTaskRun && !selectedTaskRun.completion?.cancelCheck : reviewRunQueueKeyRef.current === activeQueueKey}
+            canSteerQueued={taskMode ? !!selectedTaskRun && !selectedTaskRun.completion?.cancelCheck : reviewRunQueueKeyRef.current === activeQueueKey && !workspaceCompletionRef.current?.cancelCheck}
             onSteerQueued={(id) => { if (activeQueueKey) void steerQueued(activeQueueKey, id); }}
             onDeleteQueued={(id) => { if (activeQueueKey) void deleteQueued(activeQueueKey, id); }}
             onEditQueued={(id, body) => { if (activeQueueKey && !queueBusyRef.current.has(activeQueueKey)) changeQueue(activeQueueKey, (items) => items.map((item) => item.id === id ? { ...item, body: body.trim() } : item)); }}

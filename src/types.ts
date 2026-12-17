@@ -106,6 +106,7 @@ export type ReviewSession = {
   chatAgent?: import("./agents").ChatAgent | null;
   chatConfig?: import("./agents").AgentModelConfig;
   chatGoal?: ChatGoalSettings;
+  verifyCompletion?: boolean;
   comments: ReviewComment[];
 };
 export type ReviewContextUse = {

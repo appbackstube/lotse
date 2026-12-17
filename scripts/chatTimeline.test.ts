@@ -206,6 +206,8 @@ const review: ReviewSession = { repoPath: "/repo", baseOid: "old", mode: "workin
 const nextReview: ReviewSession = { ...review, baseOid: "new", chatMessages: [], agentThreadId: null };
 assert.deepEqual(carryReviewChat(review, nextReview).chatMessages, review.chatMessages);
 assert.equal(carryReviewChat(review, nextReview).agentThreadId, "thread");
+assert.equal(carryReviewChat({ ...review, verifyCompletion: false }, nextReview).verifyCompletion, false);
+assert.equal(carryReviewChat({ ...review, verifyCompletion: true }, nextReview).verifyCompletion, true);
 const otherRepository = { ...nextReview, repoPath: "/other" };
 assert.equal(carryReviewChat(review, otherRepository), otherRepository);
 const sameCommit = { ...nextReview, baseOid: "old" };

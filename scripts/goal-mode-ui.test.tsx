@@ -5,7 +5,8 @@ import { mockConvertFileSrc, mockWindows } from "@tauri-apps/api/mocks";
 import { mockIPC } from "./mockTauri";
 import { fileStore, initializeFileStore } from "../src/fileStore";
 import { taskStorageKey, normalizeTask } from "../src/tasks";
-import { completionThresholdKey, type CompletionDecision } from "../src/taskCompletion";
+import { completionThresholdKey, saveCompletionDefault, type CompletionDecision } from "../src/taskCompletion";
+import type { ReviewSession } from "../src/types";
 import App from "../src/App";
 let fixtureRoot: ReturnType<typeof createRoot> | undefined;
 
@@ -17,6 +18,7 @@ const first = normalizeTask({ id: "12345678-1234-1234-1234-123456789abc", title:
 const sends: any[] = [];
 const failures: string[] = [];
 const checks: { state: string; resolve: (decision: CompletionDecision) => void }[] = [];
+let savedReview: ReviewSession | null = null;
 
 const storage: Record<string, string> = {
   "chaoticreview.auth-onboarding-v1": "complete",
@@ -46,7 +48,8 @@ mockIPC(async (command, args: any) => {
   if (command === "current_repository" || command === "refresh_repository") return repo;
   if (command === "list_branch_refs") return { refs: ["main", "feature/monthly-report"], remoteRefs: ["origin/main"], defaultBase: "main", pullCount: 0, pushCount: 0 };
   if (command === "compare_working_copy") return comparison;
-  if (command === "load_review" || command === "github_connection") return null;
+  if (command === "load_review") return savedReview;
+  if (command === "github_connection") return null;
   if (command === "agent_models") return [{ model: "gpt-5.6-terra", displayName: "Default" }, { model: "custom-model", displayName: "Custom model" }];
   if (command === "load_task_changes") return { comparison, stagedFiles: [], unstagedFiles: [], commits: [], upstream: null, pendingSnapshotId: "snapshot", pendingFiles: false, committedChanges: false, headOid: comparison.baseOid, squashMessage: "" };
   if (command === "task_git_status") return { repository: { ...repo, currentBranch: "feature/monthly-report" }, upstream: "origin/feature/monthly-report", pullCount: 0, pushCount: 0, dirty: false };
@@ -55,7 +58,8 @@ mockIPC(async (command, args: any) => {
   if (command === "plugin:window|is_maximized") return false;
   if (command === "plugin:notification|register_listener" || command === "plugin:notification|remove_listener") return;
   if (command === "plugin:window|outer_size" || command === "plugin:window|inner_size") return { width: innerWidth, height: innerHeight };
-  if (command === "save_review" || command === "set_mcp_context" || command.startsWith("plugin:window|")) return;
+  if (command === "save_review") { savedReview = args.session; return; }
+  if (command === "set_mcp_context" || command.startsWith("plugin:window|")) return;
   if (command.startsWith("plugin:notification|")) return false;
   if (command === "list_memory" || command === "load_mcp_servers") return [];
   if (command === "scheduler_list") return [];
@@ -257,8 +261,38 @@ try {
   await report(customMinimum + 1, "Keyboard shortcuts checked.");
   await decide(6, "complete", null);
   check(sends.length === customMinimum + 2 && document.body.textContent?.includes("No confidence score was reported"), "A missing score must not confirm completion");
+
+  await click(button("Workspace"));
+  await click(button("Add to chat"));
+  check(button("Work until complete").getAttribute("aria-checked") === "false", "Workspace Jev must be off with the default off");
+  await click(button("Work until complete"));
+  check((savedReview as ReviewSession | null)?.verifyCompletion === true, "Workspace must persist its Jev override");
+  const workspaceCheck = checks.length;
+  const workspaceTurn = await sendTask("Verify keyboard navigation in the workspace");
+  await report(workspaceTurn, "Keyboard navigation still needs a check.");
+  check(button("Stop Review Agent response") && JSON.parse(checks[workspaceCheck].state).objective === "Verify keyboard navigation in the workspace", "Workspace Jev must check the original request and keep Stop available");
+  await decide(workspaceCheck, "continue");
+  check(sends.length === workspaceTurn + 2 && sends[workspaceTurn + 1].agentThreadId === (sends[workspaceTurn].agentThreadId ?? `thread-${workspaceTurn + 1}`) && sends[workspaceTurn + 1].requireExistingThread && !sends[workspaceTurn + 1].taskId, "Jev must continue the same Workspace thread without starting a task");
+  await report(workspaceTurn + 1, "Keyboard navigation is checked.");
+  await decide(workspaceCheck + 1, "complete");
+  check((savedReview as ReviewSession | null)?.chatMessages.some((entry) => entry.body.includes("Jev: Task completion confirmed")), "Workspace must save the final Jev verdict");
+
+  const workspaceStop = await sendTask("Check keyboard shortcuts in the workspace");
+  await report(workspaceStop, "Keyboard shortcuts still need a check.");
+  await click(button("Stop Review Agent response"));
+  await decide(workspaceCheck + 2, "continue");
+  check(sends.length === workspaceStop + 1 && document.body.textContent?.includes("Automatic continuation stopped"), "A late Jev verdict must not resume a stopped Workspace run");
+
+  await click(button("Add to chat"));
+  await click(button("Work until complete"));
+  saveCompletionDefault(true);
+  await fileStore.flush();
+  await click(button("Add to chat"));
+  check(button("Work until complete").getAttribute("aria-checked") === "false", "An explicit Workspace opt-out must override the enabled default");
+  await click(button("Work until complete"));
+  check(storedTask().verifyCompletion, "Workspace toggles must not change task preferences");
   check(!failures.length, `Unexpected IPC commands: ${failures.join(", ")}`);
-  document.getElementById("result")!.textContent = "PASS: Goal UI and task isolation; Jev continuation, chat scores and reasons, configurable confidence threshold, unchanged board status, and Stop (synthetic agent).";
+  document.getElementById("result")!.textContent = "PASS: Goal UI and task isolation; Jev task and Workspace continuation, persisted overrides and verdicts, configurable threshold, unchanged board status, and Stop (synthetic agent).";
 } catch (error) {
   document.getElementById("result")!.textContent = `FAIL: ${error instanceof Error ? error.stack : error}`;
 } finally {

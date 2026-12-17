@@ -2,7 +2,7 @@ import type { AiChatEvent, AiChatMode, ChatMessage, ChatTool, ReviewSession } fr
 
 export function carryReviewChat(previous: ReviewSession | null, next: ReviewSession): ReviewSession {
   if (!previous || previous.repoPath !== next.repoPath || previous.mode !== "workingCopy" || next.mode !== "workingCopy" || previous.baseOid === next.baseOid) return next;
-  return { ...next, chatMessages: previous.chatMessages, agentThreadId: previous.agentThreadId, chatAgent: previous.chatAgent, chatConfig: previous.chatConfig, chatGoal: previous.chatGoal };
+  return { ...next, chatMessages: previous.chatMessages, agentThreadId: previous.agentThreadId, chatAgent: previous.chatAgent, chatConfig: previous.chatConfig, chatGoal: previous.chatGoal, verifyCompletion: previous.verifyCompletion };
 }
 
 const assistantEntry = (body = ""): ChatMessage => ({

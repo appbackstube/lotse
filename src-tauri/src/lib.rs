@@ -1242,6 +1242,8 @@ struct ReviewSession {
     chat_config: Option<AgentModelConfig>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     chat_goal: Option<agent_runtime::ChatGoalSettings>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    verify_completion: Option<bool>,
 }
 
 fn working_copy_mode() -> ComparisonMode {
@@ -4573,6 +4575,7 @@ fn persist_mcp_comments(
         chat_agent: None,
         chat_config: None,
         chat_goal: None,
+        verify_completion: None,
     });
     for comment in comments {
         if let Some(existing) = session
@@ -9690,6 +9693,7 @@ mod tests {
             chat_agent: None,
             chat_config: None,
             chat_goal: None,
+            verify_completion: None,
         };
         let markdown = format_review(&session);
         assert!(markdown.contains("## `src/app.ts`"));

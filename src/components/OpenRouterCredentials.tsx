@@ -46,7 +46,7 @@ export function OpenRouterCredentials() {
     {error && <p role="alert" className="mt-2 text-xs text-[#FB7185]">{error}</p>}
     <div className="mt-4 rounded-xl border border-[#294536] bg-[#111A15] px-5 py-5">
       <label className="flex cursor-pointer items-center justify-between gap-5">
-        <span><span className="block font-semibold">Enable Jev by default</span><span id="jev-default-help" className="mt-1 block text-sm text-[#7C9B88]">Turns on Work until complete for new tasks. Shares task and result excerpts with OpenRouter and Jev. Existing tasks are unchanged.</span></span>
+        <span><span className="block font-semibold">Enable Jev by default</span><span id="jev-default-help" className="mt-1 block text-sm text-[#7C9B88]">Turns on Work until complete for new tasks and Workspace chats without their own setting. Shares request and result excerpts with OpenRouter and Jev.</span></span>
         <Switch aria-label="Enable Jev by default" aria-describedby="jev-default-help" checked={completionDefault} disabled={savingCompletionDefault} onCheckedChange={async (enabled) => {
           setCompletionDefault(enabled);
           setCompletionDefaultError("");
