@@ -57,9 +57,14 @@ function Setting({ title, help, children }: { title: string; help: ReactNode; ch
   </div>;
 }
 
+const approvalDraft = (settings: Settings) => ({
+  ...settings,
+  paths: settings.paths.map((rule) => ({ ...rule, rowId: crypto.randomUUID() })),
+});
+
 export function ApprovalsSettings() {
   const [snapshot, setSnapshot] = useState<Snapshot | null>(null);
-  const [draft, setDraft] = useState<Settings>(defaults);
+  const [draft, setDraft] = useState(() => approvalDraft(defaults));
   const [toolFilter, setToolFilter] = useState("");
   const [externalFilter, setExternalFilter] = useState("");
   const [catalog, setCatalog] = useState<ToolCatalog | null>(null);
@@ -71,12 +76,12 @@ export function ApprovalsSettings() {
   useEffect(() => {
     let current = true;
     void invoke<Snapshot>("load_approval_settings").then((result) => {
-      if (current) { setSnapshot(result); setDraft(result.settings); }
+      if (current) { setSnapshot(result); setDraft(approvalDraft(result.settings)); }
     }).catch((reason: unknown) => { if (current) setError(String(reason)); });
     return () => { current = false; };
   }, []);
 
-  const edit = (change: Partial<Settings>) => {
+  const edit = (change: Partial<typeof draft>) => {
     setDraft((previous) => ({ ...previous, ...change }));
     setNotice("");
     setError("");
@@ -87,9 +92,9 @@ export function ApprovalsSettings() {
     setSaving(true);
     setError("");
     try {
-      const result = await invoke<Snapshot>("save_approval_settings", { settings: draft });
+      const result = await invoke<Snapshot>("save_approval_settings", { settings });
       setSnapshot(result);
-      setDraft(result.settings);
+      setDraft(approvalDraft(result.settings));
       setNotice("Saved. All Codex threads use these settings on their next turn.");
     } catch (reason) { setError(String(reason)); }
     finally { setSaving(false); }
@@ -116,7 +121,8 @@ export function ApprovalsSettings() {
     }
   };
   const tools = snapshot?.toolNames.filter((name) => name.includes(toolFilter.trim().toLowerCase())) ?? [];
-  const dirty = snapshot !== null && JSON.stringify(snapshot.settings) !== JSON.stringify(draft);
+  const settings = { ...draft, paths: draft.paths.map(({ path, access }) => ({ path, access })) };
+  const dirty = snapshot !== null && JSON.stringify(snapshot.settings) !== JSON.stringify(settings);
 
   return <form onSubmit={(event) => void save(event)} className="mx-auto max-w-3xl space-y-5">
     <header><h2 className="text-[17px] font-semibold text-[#E8FFF0]">Approvals &amp; Access</h2><p className="mt-1 text-sm text-[#7C9B88]">One configuration for all Codex threads, including agents and pipelines. Managed policies can still restrict access.</p></header>
@@ -143,12 +149,12 @@ export function ApprovalsSettings() {
         </Setting>
         {draft.files === "custom" && <div className="ml-3 space-y-3 border-l border-[#294536] pl-4">
           <p className="text-xs leading-relaxed text-[#7C9B88]">Add absolute file or folder paths. Folders include their contents. Apart from minimal runtime reads, only listed paths are granted access. A blocked folder stays blocked even if a child path is granted access.</p>
-          {draft.paths.map((rule, index) => <div key={index} className="flex flex-wrap gap-2">
+          {draft.paths.map((rule, index) => <div key={rule.rowId} className="flex flex-wrap gap-2">
             <Input aria-label={`Path ${index + 1}`} placeholder="/absolute/path" value={rule.path} required className="min-w-36 flex-1" onChange={(event) => { const path = event.currentTarget.value; edit({ paths: draft.paths.map((item, position) => position === index ? { ...item, path } : item) }); }} />
             <div className="w-40"><Choice label={`Access for path ${index + 1}`} value={rule.access} options={pathModes} onChange={(access) => edit({ paths: draft.paths.map((item, position) => position === index ? { ...item, access } : item) })} /></div>
             <button type="button" className="quiet-button h-9" aria-label={`Remove path ${index + 1}`} onClick={() => edit({ paths: draft.paths.filter((_, position) => position !== index) })}><Trash2 size={14} /></button>
           </div>)}
-          <button type="button" className="quiet-button" disabled={draft.paths.length >= 100} onClick={() => edit({ paths: [...draft.paths, { path: "", access: "read" }] })}><Plus size={14} /> Add path</button>
+          <button type="button" className="quiet-button" disabled={draft.paths.length >= 100} onClick={() => edit({ paths: [...draft.paths, { rowId: crypto.randomUUID(), path: "", access: "read" }] })}><Plus size={14} /> Add path</button>
         </div>}
         <Setting title="Network access" help="Controls network access for sandboxed Codex commands, not the connection to your model provider or MCP servers.">
           <Choice label="Network access" value={draft.network ? "allow" : "block"} options={{ block: "Restricted", allow: "Allow network access" }} onChange={(value) => edit({ network: value === "allow" })} />
@@ -215,7 +221,7 @@ export function ApprovalsSettings() {
         </div>
       </section>
       <footer className="flex flex-wrap items-center justify-between gap-3">
-        <button type="button" className="quiet-button" onClick={() => edit(defaults)}>Restore defaults</button>
+        <button type="button" className="quiet-button" onClick={() => edit(approvalDraft(defaults))}>Restore defaults</button>
         <div className="flex flex-wrap items-center gap-2"><span className="text-xs text-[#7C9B88]">Save when no Codex turn is running.</span><button type="submit" className="accent-button" disabled={!dirty || saving}>{saving ? "Saving…" : "Save settings"}</button></div>
       </footer>
     </fieldset>}

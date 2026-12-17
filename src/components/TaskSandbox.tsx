@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createTimeout } from "../lib/timeout";
+import { withOccurrenceKeys } from "../lib/listKeys";
 import { invoke } from "@tauri-apps/api/core";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { fileStore } from "../fileStore";
@@ -71,7 +72,7 @@ export function TaskSandbox({ repositoryRoot, taskId, value, active = true }: { 
 
   return <div className="relative flex h-full min-h-0 flex-1 flex-col" aria-label="Task sandbox" aria-busy={loading}>
     {!value && <p className="p-4 text-sm text-[#7C9B88]">Ask the task agent to build a design, prototype or interactive tool here. Review it in this tab and share feedback in the task chat.</p>}
-    {errors.length > 0 && <div role="alert" className="max-h-32 shrink-0 overflow-auto border-b border-[#482631] px-3 py-2 text-xs text-[#FB7185]">{errors.map((error, index) => <p key={index} className="whitespace-pre-wrap break-words">{error}</p>)}<button type="button" onClick={() => setAttempt((value) => value + 1)} className="quiet-button mt-2">Reload preview</button></div>}
+    {errors.length > 0 && <div role="alert" className="max-h-32 shrink-0 overflow-auto border-b border-[#482631] px-3 py-2 text-xs text-[#FB7185]">{withOccurrenceKeys(errors, (error) => error).map(({ item: error, key }) => <p key={key} className="whitespace-pre-wrap break-words">{error}</p>)}<button type="button" onClick={() => setAttempt((value) => value + 1)} className="quiet-button mt-2">Reload preview</button></div>}
     {preview && preview.html === value && <iframe key={preview.token} ref={frame} src={preview.url} title="Task sandbox preview" sandbox="allow-scripts" referrerPolicy="no-referrer" allow="camera 'none'; microphone 'none'; geolocation 'none'; clipboard-read 'none'; clipboard-write 'none'; payment 'none'; display-capture 'none'" className={`task-sandbox-frame min-h-0 w-full flex-1 border-0 bg-white ${loading ? "opacity-0" : "opacity-100"}`} onLoad={() => onFrameLoad.current()} onError={() => { setLoading(false); setErrors((current) => [...current, "Could not load preview. Try loading it again."]); }} />}
     {loading && <div role="status" aria-label="Preparing preview" className="task-panel-placeholder pointer-events-none absolute inset-0"><span className="sr-only">Preparing preview</span></div>}
   </div>;

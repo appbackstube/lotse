@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { createTimeout } from "../lib/timeout";
+import { withOccurrenceKeys } from "../lib/listKeys";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { ask } from "@tauri-apps/plugin-dialog";
@@ -64,9 +65,7 @@ function SourceControl({ source, muted, pending, disabled, recording, level, onT
     <button type="button" className={cn(actionClass, "w-full justify-center disabled:opacity-55", muted && "bg-muted")} aria-label={`Mute ${label.toLowerCase()}`} aria-pressed={muted} disabled={disabled} onClick={onToggle}>
       <Icon size={14} aria-hidden="true" />{label}
     </button>
-    <div role="meter" aria-label={`${label} level`} aria-valuemin={0} aria-valuemax={100} aria-valuenow={percent} className="h-1 overflow-hidden rounded-full bg-muted">
-      <div className="h-full rounded-full bg-primary transition-[width] motion-reduce:transition-none" style={{ width: `${percent}%` }} />
-    </div>
+    <meter aria-label={`${label} level`} min={0} max={100} value={percent} className="audio-source-meter" />
     <p aria-live="polite" className="text-[11px] text-muted-foreground">{pending ? (muted ? "Unmuting…" : "Muting…") : muted ? "Muted · not recorded" : recording ? "Recording enabled" : "Enabled"}</p>
   </div>;
 }
@@ -91,11 +90,12 @@ function RecordingTimer({ startedAt }: { startedAt: number }) {
 }
 
 function TranscriptView({ transcript, empty, live = false }: { transcript: Transcript | undefined; empty: string; live?: boolean }) {
-  const segments = live ? transcript?.segments.slice().reverse() : transcript?.segments;
+  const segments = withOccurrenceKeys(transcript?.segments ?? [], (segment) => JSON.stringify([segment.startMs, segment.source, Boolean(segment.muted)]));
+  if (live) segments.reverse();
   return <>
     {transcript?.warning && <p role="alert" className="mb-1.5 text-xs text-muted-foreground">{transcript.warning}</p>}
     {segments?.length ? <ol className="max-h-60 space-y-2 overflow-y-auto break-words leading-relaxed" aria-label="Transcript segments">
-      {segments.map((segment, index) => <li key={`${segment.startMs}-${segment.source}-${index}`}>
+      {segments.map(({ item: segment, key }) => <li key={key}>
         <p className="text-xs text-muted-foreground">{segmentHeading(segment)}{segment.provisional ? " · Draft" : ""}</p>
         <p className="whitespace-pre-wrap">{segment.text}</p>
       </li>)}

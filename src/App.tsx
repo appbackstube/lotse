@@ -13,7 +13,6 @@ import {
   isValidElement,
   lazy,
   memo,
-  type MouseEvent,
   type PointerEvent as ReactPointerEvent,
   type ReactNode,
   type ComponentProps,
@@ -29,6 +28,7 @@ import { createPortal, flushSync } from "react-dom";
 import { useTaskFieldDraft } from "./useTaskFieldDraft";
 import { TaskFilter } from "./components/TaskFilter";
 import { matchesTaskFilter, parseTaskFilter, taskFilterFields } from "./taskFilter";
+import { withOccurrenceKeys } from "./lib/listKeys";
 import { readTaskDrawing } from "./taskDrawing";
 import { applyTaskSandboxUpdate, sandboxRevision } from "./taskSandbox";
 import { useVoiceMessage } from "./components/VoiceMessage";
@@ -271,9 +271,14 @@ const maxUserRulesLength = 10_000;
 const implementPlanPrompt = "Implement the plan you just proposed. Follow it step by step and verify the result.";
 type ProviderSettingsEntry = AiSettings["providers"][number] & { secret?: string };
 type ProviderSettings = { activeProvider: string; providers: ProviderSettingsEntry[]; repositoryProviders: Record<string, string> };
-type McpServerDraft = Omit<McpServerSettings, "args" | "env" | "oauthScopes"> & { argsText: string; envText: string; oauthScopesText: string };
+type ProviderSettingsDraft = Omit<ProviderSettings, "providers"> & { providers: (ProviderSettingsEntry & { rowId: string })[] };
+const providerDraft = ({ activeProvider, providers, repositoryProviders }: AiSettings): ProviderSettingsDraft => ({
+  activeProvider, providers: providers.map((provider) => ({ ...provider, rowId: `saved:${provider.id}` })), repositoryProviders,
+});
+type McpServerDraft = Omit<McpServerSettings, "args" | "env" | "oauthScopes"> & { rowId: string; argsText: string; envText: string; oauthScopesText: string };
 const mcpDraft = ({ args, env, oauthScopes, ...server }: McpServerSettings): McpServerDraft => ({
   ...server,
+  rowId: server.name ? `saved:${server.name}` : crypto.randomUUID(),
   originalName: server.name || undefined,
   argsText: args.join("\n"),
   envText: Object.entries(env).map(([key, value]) => `${key}=${value}`).join("\n"),
@@ -758,8 +763,8 @@ const comparisonMatchesReview = (comparison: Comparison | null, review: ReviewSe
 
 function AppliedDiffs({ changes }: { changes: AppliedDiff[] }) {
   if (!changes.length) return null;
-  return <div className="mt-3 space-y-2">{changes.map((change, index) => (
-    <section key={`${change.path}-${change.kind}-${index}`} className="overflow-hidden rounded-md border border-[#294536]">
+  return <div className="mt-3 space-y-2">{withOccurrenceKeys(changes, (change) => JSON.stringify([change.path, change.kind])).map(({ item: change, key }) => (
+    <section key={key} className="overflow-hidden rounded-md border border-[#294536]">
       <div className="flex items-center gap-2 bg-[#111A15] px-2.5 py-2 text-xs"><FileCode2 size={13} className="shrink-0 text-[#39FF88]" /><strong className="min-w-0 flex-1 truncate text-left font-mono text-[#E8FFF0] [direction:rtl]"><bdi dir="ltr">{change.path}</bdi></strong><span className="shrink-0 text-[#7C9B88]">{change.kind}</span></div>
       {change.patch ? <AppliedPatch path={change.path} kind={change.kind} patch={change.patch} /> : <p className="px-2.5 py-2 text-xs text-[#7C9B88]">Applied</p>}
     </section>
@@ -1214,6 +1219,8 @@ function AiChatPanel({
   return (
     <aside className={`ios-chat-panel relative flex min-h-0 flex-1 flex-col bg-[#050807] ${zenMode ? "border-0" : "border-l border-[#294536]"}`}>
       {!hideHeader && <div
+        role="group"
+        aria-label="Chat controls"
         data-tauri-drag-region
         onMouseDown={(event) => {
           const target = event.target;
@@ -1732,7 +1739,8 @@ function TaskDescriptionEditor({ value, onChange, github }: { value: string; onC
     {editing ? <>
       <Suspense fallback={<div role="status" className="text-sm text-[#7C9B88]">Loading editor…</div>}><MarkdownEditor value={draft} onChange={change} imagePreviewHandler={imagePreviewHandler} overlayContainer={overlayContainer} placeholder="What needs to be done?" contentClassName="chat-markdown task-description-content" maxLength={20_000} /></Suspense>
       <div className="flex justify-end"><button type="button" aria-label="Save description" onClick={finishEditing} className="quiet-button px-3 py-1 text-xs">Save</button></div>
-    </> : <div className="chat-markdown task-description-content" tabIndex={0} aria-label="Description; press Enter to edit" title="Double-click or press Enter to edit" onDoubleClick={(event) => { if (!(event.target as HTMLElement).closest('a, button, input')) startEditing(); }} onKeyDown={(event) => { if (event.target === event.currentTarget && (event.key === "Enter" || event.key === " ")) { event.preventDefault(); startEditing(); } }}>
+    </> : <div className="chat-markdown task-description-content" role="group" aria-label="Description" title="Double-click to edit" onDoubleClick={(event) => { if (!(event.target as HTMLElement).closest('a, button, input')) startEditing(); }}>
+      <button type="button" className="quiet-button sr-only focus:not-sr-only" onClick={startEditing}>Edit description</button>
       {draft ? <ReactMarkdown remarkPlugins={[remarkGfm]} rehypePlugins={[taskDescriptionImages]} urlTransform={taskDescriptionUrl} components={descriptionComponents}>{draft}</ReactMarkdown> : <span className="text-[#7C9B88]">What needs to be done?</span>}
     </div>}
     {imageError && <p role="alert" className="mt-2 text-xs text-[#FB7185]">Could not load a GitHub image: {imageError}</p>}
@@ -2277,7 +2285,7 @@ function App() {
   const [mcpApprovals, setMcpApprovals] = useState<(AgentApproval & { taskId: string | null })[]>([]);
   const [mcpRespondingRequestId, setMcpRespondingRequestId] = useState<number | null>(null);
   const [aiSettings, setAiSettings] = useState<AiSettings | null>(null);
-  const [providerSettingsDraft, setProviderSettingsDraft] = useState<ProviderSettings>({ activeProvider: "", providers: [], repositoryProviders: {} });
+  const [providerSettingsDraft, setProviderSettingsDraft] = useState<ProviderSettingsDraft>({ activeProvider: "", providers: [], repositoryProviders: {} });
   const [onboardingProviderDraft, setOnboardingProviderDraft] = useState<ProviderSettingsEntry>(openRouterProvider);
   const [providerSettingsSaving, setProviderSettingsSaving] = useState(false);
   const [mcpServers, setMcpServers] = useState<McpServerDraft[]>([]);
@@ -2450,7 +2458,7 @@ function App() {
   const taskDeletionBusyRef = useRef(false);
   const [taskArchiveOpen, setTaskArchiveOpen] = useState(false);
   const [taskArchiveBusy, setTaskArchiveBusy] = useState(false);
-  const [taskArchiveReport, setTaskArchiveReport] = useState<{ root: string; summary: string; skipped: string[] } | null>(null);
+  const [taskArchiveReport, setTaskArchiveReport] = useState<{ root: string; summary: string; skipped: { taskId: string; reason: string }[] } | null>(null);
   const githubInbox = useGitHubInbox({
     rootPath: repository?.rootPath, ready: !!repository && taskStorageRoot === repository.rootPath, tasks, setTasks,
     makeTask: (item) => normalizeTask({ id: crypto.randomUUID(), title: item.title, ...taskLocationFields(taskLocationDefault, repository ? loadDefaultBranchStart(repository.rootPath) : null),
@@ -2569,7 +2577,7 @@ function App() {
     try {
       const settings = await invoke<AiSettings>("load_ai_settings");
       setAiSettings(settings);
-      setProviderSettingsDraft({ activeProvider: settings.activeProvider, providers: settings.providers, repositoryProviders: settings.repositoryProviders });
+      setProviderSettingsDraft(providerDraft(settings));
       setOnboardingProviderDraft(settings.providers.find((provider) => provider.id === (settings.repositoryProviders[repository?.rootPath ?? ""] ?? settings.activeProvider)) ?? openRouterProvider);
       if (!settings.providers.length) setAuthOnboardingOpen(true);
     } catch (reason) {
@@ -5846,7 +5854,7 @@ function App() {
     try {
       const settings = await invoke<AiSettings>("load_ai_settings");
       setAiSettings(settings);
-      setProviderSettingsDraft({ activeProvider: settings.activeProvider, providers: settings.providers, repositoryProviders: settings.repositoryProviders });
+      setProviderSettingsDraft(providerDraft(settings));
     } catch (reason) {
       setAiSettingsError(message(reason));
     }
@@ -5859,7 +5867,7 @@ function App() {
     setMcpServersError("");
     setMcpServersSaved(false);
     try {
-      const servers = mcpServers.map(({ argsText, envText, oauthScopesText, ...server }) => {
+      const servers = mcpServers.map(({ rowId: _rowId, argsText, envText, oauthScopesText, ...server }) => {
         const env: Record<string, string> = {};
         for (const line of envText.split("\n").map((item) => item.replace(/\r$/, "")).filter((item) => item.trim())) {
           const equals = line.indexOf("=");
@@ -5985,9 +5993,15 @@ function App() {
     setProviderSettingsSaving(true);
     setAiSettingsError("");
     try {
-      const settings = await invoke<AiSettings>("save_ai_provider_settings", draft);
+      const settings = await invoke<AiSettings>("save_ai_provider_settings", {
+        ...draft,
+        providers: draft.providers.map((provider: ProviderSettingsEntry & { rowId?: string }) => {
+          const { rowId: _rowId, ...entry } = provider;
+          return entry;
+        }),
+      });
       setAiSettings(settings);
-      setProviderSettingsDraft({ activeProvider: settings.activeProvider, providers: settings.providers, repositoryProviders: settings.repositoryProviders });
+      setProviderSettingsDraft(providerDraft(settings));
       if (settings.providers.length) fileStore.setItem(onboardingPreference, "complete");
       setModelsRevision((value) => value + 1);
       return settings;
@@ -6157,15 +6171,15 @@ function App() {
     window.addEventListener("blur", stop);
   };
 
-  const startDragging = (event: MouseEvent<HTMLElement>) => {
-    if (
-      event.button !== 0 ||
-      (event.target as HTMLElement).closest("button, input, select, textarea")
-    ) {
-      return;
-    }
-    void getCurrentWindow().startDragging().catch((reason) => setError(message(reason)));
-  };
+  const attachNavigationDrag = useCallback((element: HTMLElement | null) => {
+    if (!element) return;
+    const startDragging = (event: MouseEvent) => {
+      if (event.button !== 0 || !(event.target instanceof Element) || event.target.closest("button, input, select, textarea")) return;
+      void getCurrentWindow().startDragging().catch((reason) => setError(message(reason)));
+    };
+    element.addEventListener("mousedown", startDragging);
+    return () => element.removeEventListener("mousedown", startDragging);
+  }, []);
 
   const emptyWorkspaceComparison = workspaceMode === "workspace" && !!repository && !!comparison && comparison.files.length === 0;
   const agentChatExpanded = !zenMode && emptyWorkspaceComparison && !terminalOpen;
@@ -6589,7 +6603,7 @@ function App() {
     type ArchiveResult = { eligible: string[]; skipped: Record<string, string>; saved: { value: string; revision: number } | null };
     const report = (summary: string, skipped: Record<string, string>) => {
       if (repositoryRef.current?.rootPath !== root) return;
-      setTaskArchiveReport({ root, summary, skipped: candidates.flatMap((task) => skipped[task.id] ? [`${task.title}: ${skipped[task.id]}`] : []) });
+      setTaskArchiveReport({ root, summary, skipped: candidates.flatMap((task) => skipped[task.id] ? [{ taskId: task.id, reason: `${task.title}: ${skipped[task.id]}` }] : []) });
     };
     const run = async (ids: string[], preview: boolean) => {
       const skipped: Record<string, string> = {};
@@ -6804,9 +6818,9 @@ function App() {
     <TooltipProvider>
     <main className="ios-app flex h-screen min-h-0 flex-col overflow-hidden bg-[#050807] text-[#E8FFF0]">
       <header
+        ref={attachNavigationDrag}
         style={zenMode && repository && !settingsOpen && !memoryMode ? { display: "none" } : undefined}
         data-tauri-drag-region
-        onMouseDown={startDragging}
         className="ios-navigation-bar relative flex shrink-0 items-center justify-end border-b border-[#294536] px-3"
       >
         <WindowRepositoryTitle repository={repository} />
@@ -7079,7 +7093,7 @@ function App() {
                   </div>}
                   <div className="order-4 space-y-3 border-t border-[#294536] py-5">
                     <div className="mb-4"><h3 className="font-semibold text-[#E8FFF0]">Model providers</h3><p className="mt-1 text-sm text-[#7C9B88]">OpenAI-compatible providers use an environment variable or a secret stored as plaintext in ~/.lotse/credentials.json.</p></div>
-                    {providerSettingsDraft.providers.map((provider, index) => <div key={`${provider.id}-${index}`} className="rounded-lg border border-[#294536] bg-[#0B110E] p-3">
+                    {providerSettingsDraft.providers.map((provider, index) => <div key={provider.rowId} className="rounded-lg border border-[#294536] bg-[#0B110E] p-3">
                       <div className="grid gap-2 sm:grid-cols-2">
                         <label className="grid gap-1 text-xs font-medium text-[#7C9B88]">Provider ID<Input value={provider.id} onChange={(event) => { const value = event.currentTarget.value; setProviderSettingsDraft((current) => ({ ...current, activeProvider: current.activeProvider === provider.id ? value : current.activeProvider, repositoryProviders: Object.fromEntries(Object.entries(current.repositoryProviders).map(([root, id]) => [root, id === provider.id ? value : id])), providers: current.providers.map((item, itemIndex) => itemIndex === index ? { ...item, id: value } : item) })); }} placeholder="Provider ID" aria-label="Provider ID" className="h-9 border-[#294536] bg-[#050807] text-[#E8FFF0]" /></label>
                         <label className="grid gap-1 text-xs font-medium text-[#7C9B88]">Display name<Input value={provider.name} onChange={(event) => { const value = event.currentTarget.value; setProviderSettingsDraft((current) => ({ ...current, providers: current.providers.map((item, itemIndex) => itemIndex === index ? { ...item, name: value } : item) })); }} placeholder="Display name" aria-label="Provider display name" className="h-9 border-[#294536] bg-[#050807] text-[#E8FFF0]" /></label>
@@ -7090,8 +7104,8 @@ function App() {
                     </div>)}
                   </div>
                   <div className="order-5 flex flex-wrap justify-end gap-2 pb-5">
-                    <button type="button" className="quiet-button" onClick={() => setProviderSettingsDraft((current) => current.providers.some((provider) => provider.id === "openrouter") ? current : ({ ...current, activeProvider: "openrouter", providers: [...current.providers, openRouterProvider] }))}>Add OpenRouter</button>
-                    <button type="button" className="quiet-button" onClick={() => setProviderSettingsDraft((current) => ({ ...current, activeProvider: current.activeProvider || `provider${current.providers.length + 1}`, providers: [...current.providers, { id: `provider${current.providers.length + 1}`, name: "", baseUrl: "", envKey: "" }] }))}><Plus size={14} /> Custom provider</button>
+                    <button type="button" className="quiet-button" onClick={() => { const rowId = crypto.randomUUID(); setProviderSettingsDraft((current) => current.providers.some((provider) => provider.id === "openrouter") ? current : ({ ...current, activeProvider: "openrouter", providers: [...current.providers, { ...openRouterProvider, rowId }] })); }}>Add OpenRouter</button>
+                    <button type="button" className="quiet-button" onClick={() => { const rowId = crypto.randomUUID(); setProviderSettingsDraft((current) => ({ ...current, activeProvider: current.activeProvider || `provider${current.providers.length + 1}`, providers: [...current.providers, { rowId, id: `provider${current.providers.length + 1}`, name: "", baseUrl: "", envKey: "" }] })); }}><Plus size={14} /> Custom provider</button>
                     <button type="button" className="accent-button" disabled={providerSettingsSaving} onClick={() => void saveProviderSettings()}>{providerSettingsSaving ? "Saving…" : "Save providers"}</button>
                   </div>
                 </div>
@@ -7154,10 +7168,10 @@ function App() {
             <section className="mt-10" aria-labelledby="mcp-settings-title">
               <div className="mb-4 flex items-center justify-between gap-3">
                 <div><h2 id="mcp-settings-title" className="text-[17px] font-semibold text-[#E8FFF0]">MCP servers</h2><p className="mt-1 text-sm text-[#7C9B88]">Available to the Codex agent in new and resumed chats. Lotse's built-in server is always available. For Figma, add its MCP URL and sign in. For Slack, enter the required app credentials and user token scopes, save, then copy the generated callback URL into your Slack app.</p></div>
-                <button type="button" className="quiet-button shrink-0" disabled={!mcpServersLoaded || mcpServersSaving || mcpLoginPending !== null} onClick={() => { setExpandedMcpServer(mcpServers.length); setMcpServers((current) => [...current, mcpDraft({ name: "", kind: "http", url: "", command: "", args: [], env: {}, bearerTokenEnvVar: "", bearerTokenStored: false, oauthClientId: "", oauthCallbackUrl: "", oauthScopes: [], oauthSecretStored: false, enabled: true })]); setMcpServersSaved(false); setMcpServersDirty(true); }}><Plus size={14} /> Add server</button>
+                <button type="button" className="quiet-button shrink-0" disabled={!mcpServersLoaded || mcpServersSaving || mcpLoginPending !== null} onClick={() => { const server = mcpDraft({ name: "", kind: "http", url: "", command: "", args: [], env: {}, bearerTokenEnvVar: "", bearerTokenStored: false, oauthClientId: "", oauthCallbackUrl: "", oauthScopes: [], oauthSecretStored: false, enabled: true }); setExpandedMcpServer(mcpServers.length); setMcpServers((current) => [...current, server]); setMcpServersSaved(false); setMcpServersDirty(true); }}><Plus size={14} /> Add server</button>
               </div>
               <fieldset disabled={!mcpServersLoaded || mcpServersSaving || mcpLoginPending !== null} className="space-y-2 min-w-0">
-                {mcpServers.map((server, index) => <div key={index} className="overflow-hidden rounded-xl border border-[#294536] bg-[#111A15]">
+                {mcpServers.map((server, index) => <div key={server.rowId} className="overflow-hidden rounded-xl border border-[#294536] bg-[#111A15]">
                   <button type="button" aria-expanded={expandedMcpServer === index} aria-controls={`mcp-server-${index}-settings`} onClick={() => setExpandedMcpServer((current) => current === index ? null : index)} className="flex w-full items-center gap-3 px-4 py-3 text-left hover:bg-[var(--ios-fill)]">
                     <ChevronDown size={16} className={`shrink-0 text-[#7C9B88] transition-transform ${expandedMcpServer === index ? "rotate-180" : ""}`} />
                     <span className="min-w-0 flex-1"><span className="block truncate text-sm font-semibold text-[#E8FFF0]">{server.name.trim() || "New server"}</span><span className="block text-xs font-normal text-[#7C9B88]">{server.kind === "stdio" ? "Local command" : "HTTP URL"}</span></span>
@@ -7419,7 +7433,7 @@ function App() {
                   const status = run?.input ? "Awaiting input" : run && !task.completed ? "Working…" : boardStatusColumns.find((item) => item.id === taskBoardStatus(task))?.label;
                   const readyToPlan = !task.completed && (task.manualStatus === null || task.manualStatus === "inbox") && !run && !task.planReady;
                   const closingParents = taskLayout.closingParents.get(task.id) ?? [];
-                  return <SortableTask key={task.id} id={task.id} index={index}>{({ ref, handleRef, isDragging }) => <Fragment><div ref={ref} onClick={(event) => { if (!(event.target as HTMLElement).closest("button, input, textarea")) openBoardTask(task); }} style={{ paddingLeft: `${12 + taskLayout.depths.get(task.id)! * 16}px` }} className={`task-row grid gap-2 py-2 pr-3 ${isDragging ? "task-row-dragging" : ""} ${selectedTaskId === task.id ? "bg-[#183522]" : "hover:bg-[#111A15]"}`}>
+                  return <SortableTask key={task.id} id={task.id} index={index}>{({ ref, handleRef, isDragging }) => <Fragment><div ref={ref} role="group" aria-label={task.title} onClick={(event) => { if (!(event.target as HTMLElement).closest("button, input, textarea")) openBoardTask(task); }} style={{ paddingLeft: `${12 + taskLayout.depths.get(task.id)! * 16}px` }} className={`task-row grid gap-2 py-2 pr-3 ${isDragging ? "task-row-dragging" : ""} ${selectedTaskId === task.id ? "bg-[#183522]" : "hover:bg-[#111A15]"}`}>
                   <button ref={handleRef} type="button" className="task-drag-handle mt-[2px] self-start" aria-label={`Drag ${task.title}`}><GripVertical size={16} /></button>
                   <button type="button" role="checkbox" aria-checked={task.completed} aria-label={`Completion: ${task.title}`} onClick={() => { const next = !task.completed ? "done" : taskStatuses.defaultStatus === "done" ? boardStatusColumns.find((status) => status.id !== "done")?.id : taskStatuses.defaultStatus; if (next) setTaskStatus(task.id, next); }} style={{ borderColor: task.color === "clear" ? undefined : color.color, borderWidth: task.color === "clear" ? 1 : 2, backgroundColor: task.completed && task.color !== "clear" ? color.color : undefined, color: task.completed && task.color !== "clear" ? "white" : undefined }} className="task-check mt-[3px] grid size-6 shrink-0 self-start place-items-center rounded-full border text-[#39FF88]">{task.completed && <Check size={13} />}</button>
                   <div className="task-row-content min-w-0">
@@ -7899,7 +7913,7 @@ function App() {
         <DialogContent className="max-h-[80vh] overflow-y-auto">
           <DialogTitle>Archive result</DialogTitle>
           <DialogDescription>{taskArchiveReport.summary}</DialogDescription>
-          {taskArchiveReport.skipped.length > 0 && <ul className="list-disc space-y-1 pl-5 text-sm">{taskArchiveReport.skipped.map((reason, index) => <li key={index}>{reason}</li>)}</ul>}
+          {taskArchiveReport.skipped.length > 0 && <ul className="list-disc space-y-1 pl-5 text-sm">{taskArchiveReport.skipped.map(({ taskId, reason }) => <li key={taskId}>{reason}</li>)}</ul>}
         </DialogContent>
       </Dialog>}
       <Dialog open={!!searchArchive} onOpenChange={(open) => { if (!open) setSearchArchive(null); }}>

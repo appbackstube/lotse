@@ -715,6 +715,13 @@ textarea:focus-visible {
 .quiet-button:hover:not(:disabled) { background: var(--ios-fill-strong); }
 .github-inbox-trigger { gap: 7px; height: 30px; padding: 0 9px; }
 .recording-toolbar-time { font-size: 12px; font-variant-numeric: tabular-nums; }
+.audio-source-meter { display: block; width: 100%; height: 4px; appearance: none; overflow: hidden; border-radius: 9999px; background: var(--muted); }
+.audio-source-meter::-webkit-meter-bar { height: 100%; border: 0; background: var(--muted); }
+.audio-source-meter::-webkit-meter-optimum-value { border-radius: 9999px; background: var(--primary); }
+.audio-source-meter::-moz-meter-bar { border-radius: 9999px; background: var(--primary); }
+@media (prefers-reduced-motion: no-preference) {
+  .audio-source-meter::-webkit-meter-optimum-value { transition: width 150ms ease; }
+}
 .github-octocat { display: inline-block; flex-shrink: 0; background: currentColor; mask: url("./assets/github-octocat.svg") center / contain no-repeat; }
 .github-inbox-trigger:focus-visible { outline: 2px solid var(--ios-tint); outline-offset: 2px; }
 .github-inbox-count { display: inline-flex; min-width: 18px; height: 18px; align-items: center; justify-content: center; border-radius: 9px; padding: 0 5px; background: var(--ios-label); color: var(--ios-tint-foreground); font-size: 11px; font-weight: 600; line-height: 18px; font-variant-numeric: tabular-nums; }
