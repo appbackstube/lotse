@@ -319,12 +319,15 @@ type TaskRun = {
 const jevContinuationPrompt = "Continue the original request in this conversation. Finish any remaining work within the original scope and existing permissions. Do not bypass approvals. Report what is complete, the checks you ran, and any remaining blockers.";
 const jevNote = (body: string): ChatMessage => ({ id: crypto.randomUUID(), role: "assistant", body, createdAt: new Date().toISOString(), selection: null, snapshotId: null, suggestions: [], contexts: [] });
 
-async function evaluateCompletion(completion: ChatCompletion, timeline: ChatMessage[], unfinishedSteps: number) {
+async function evaluateCompletion(completion: ChatCompletion, timeline: ChatMessage[], unfinishedSteps: number, source: "task" | "workspace", { threadId, requestId }: AiChatAccepted) {
   const report = timeline.filter((entry) => entry.role === "assistant" && !entry.tool && entry.body.trim()).at(-1)?.body.trim() ?? "";
   const changedFiles = new Set(timeline.flatMap((entry) => entry.appliedDiffs?.map((change) => change.path) ?? [])).size;
   const threshold = parseCompletionThreshold(fileStore.getItem(completionThresholdKey)) ?? defaultCompletionThreshold;
   const criteria = fileStore.getItem(completionCriteriaKey) ?? "";
-  const decision = report ? await invoke<CompletionDecision>("check_task_completion", { state: taskCompletionContext(completion.objective, completion.description, report, changedFiles, unfinishedSteps, criteria) }) : null;
+  const decision = report ? await invoke<CompletionDecision>("check_task_completion", {
+    state: taskCompletionContext(completion.objective, completion.description, report, changedFiles, unfinishedSteps, criteria),
+    context: { source, threadId, requestId, threshold, round: completion.rounds },
+  }) : null;
   return { report, outcome: taskCompletionOutcome(decision, threshold, completion.rounds, report, changedFiles ? undefined : completion.lastReport) };
 }
 
@@ -3117,7 +3120,7 @@ function App() {
 
     void (async () => {
       if (!taskIsOpen()) { cancel(); return; }
-      const { report, outcome } = await evaluateCompletion(completion, timeline, run.plan?.plan.filter((step) => step.status !== "completed").length ?? 0);
+      const { report, outcome } = await evaluateCompletion(completion, timeline, run.plan?.plan.filter((step) => step.status !== "completed").length ?? 0, "task", run.accepted);
       if (!isCurrent()) return;
       if (!taskIsOpen()) { cancel(); return; }
       if (outcome.kind !== "continue") { finish(outcome.kind, outcome.text); return; }
@@ -3298,7 +3301,7 @@ function App() {
     setAiChatStatus("Jev is checking completion…");
     void (async () => {
       if (!canResume()) { cancel(); return; }
-      const { report, outcome } = await evaluateCompletion(completion, timeline, completion.unfinishedSteps);
+      const { report, outcome } = await evaluateCompletion(completion, timeline, completion.unfinishedSteps, "workspace", accepted);
       if (!canResume()) { cancel(); return; }
       if (outcome.kind !== "continue") { finish(outcome.kind, outcome.text); return; }
 

@@ -129,12 +129,14 @@ When Lotse feels slow, open **Settings → Diagnostics → Save performance repo
 
 ## Local debug events
 
-**Settings → Diagnostics → Activate Debug Events** is off by default. When enabled, Lotse posts chat events to `http://localhost:3001/api/events`. Each event has an ISO 8601 `timestamp`, the thread ID as `sessionId`, and an `eventName`:
+**Settings → Diagnostics → Activate Debug Events** is off by default. When enabled, Lotse posts chat and Jev events to `http://localhost:3001/api/events`. Each event has an ISO 8601 `timestamp`, a `sessionId`, and an `eventName`. Chat events use the thread ID as `sessionId`:
 
 - `chat_message` also has a `role` (`user`, `system`, or `agent`) and the `message` text. System text includes instructions Lotse passes to its agent runtime. Lotse reports completed agent messages, not streaming fragments, and does not send chat history or attachment files.
 - `chat_thread_created` and `chat_thread_resumed` report successful Codex thread creation and resumption, respectively. If resumption fails and Lotse creates a new thread, it reports `chat_thread_created` instead.
 - `chat_turn_started` adds Lotse's `requestId` and is emitted before the initial turn-start request is sent to Codex. It does not imply that Codex accepted the request.
 - `chat_turn_finished` uses the same `requestId` and adds `durationMs` and `outcome` (`completed`, `cancelled`, or `failed`). Failures include an `errorKind` category, not an error message. Internal retries and goal continuations remain part of the same request.
+- `jev_check_started` and `jev_check_finished` share a `checkId` and include the `source` (`task`, `workspace`, or `preview`), `model`, `threshold`, and zero-based `round`. Chat checks use the chat thread's `sessionId` and the agent turn's `requestId`; previews use `checkId` as `sessionId`. If there is no agent report, no Jev check runs.
+- `jev_check_finished` adds `durationMs`, `httpStatus` if received, and `outcome`: `received` includes `choice` and `confidence` (which can be `null`); `failed` includes a fixed `errorKind`. A received verdict does not imply that Lotse resumed the agent. Jev events do not contain credentials, prompts, reports, criteria, raw responses, or error messages.
 
 Delivery is best-effort: if the local collector is unavailable, the chat continues and Lotse does not retry the event. The collector can store message contents. Use only with non-sensitive chats and do not expose an unauthenticated collector publicly.
 

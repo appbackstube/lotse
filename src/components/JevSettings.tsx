@@ -71,7 +71,10 @@ export function JevSettings({ onOpenCredentials }: { onOpenCredentials: () => vo
           setPreview(null);
           void run("preview", async () => {
             const state = taskCompletionContext(exampleObjective, "", exampleReport, 2, 1, criteria);
-            const decision = await invoke<CompletionDecision>("check_task_completion", { state });
+            const decision = await invoke<CompletionDecision>("check_task_completion", {
+              state,
+              context: { source: "preview", threshold: parsedThreshold, round: 0 },
+            });
             setPreview(taskCompletionOutcome(decision, parsedThreshold, 0, exampleReport));
           });
         }}>{busy === "preview" ? "Checking…" : "Run preview"}</button>

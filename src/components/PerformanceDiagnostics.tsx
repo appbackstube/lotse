@@ -70,7 +70,7 @@ export function PerformanceDiagnostics() {
         <div className="flex items-center justify-between gap-5">
           <div>
             <h3 id="debug-events-label" className="font-semibold text-[#E8FFF0]">Activate Debug Events</h3>
-            <p id="debug-events-description" className="mt-1 text-sm text-[#7C9B88]">Send user, system, and agent message text to the local collector at localhost:3001. Use only with non-sensitive chats.</p>
+            <p id="debug-events-description" className="mt-1 text-sm text-[#7C9B88]">Send chat messages and Jev request metadata to the local collector at localhost:3001. Jev events exclude prompts and raw responses. Use only with non-sensitive chats.</p>
           </div>
           <Switch aria-labelledby="debug-events-label" aria-describedby="debug-events-description" checked={debugEnabled} disabled={savingDebug} onCheckedChange={enabled => void saveDebugEvents(enabled)} />
         </div>

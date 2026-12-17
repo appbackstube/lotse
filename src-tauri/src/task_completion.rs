@@ -1,8 +1,14 @@
-use std::{io::Read, time::Duration};
+use std::{
+    io::Read,
+    sync::atomic::{AtomicU64, Ordering},
+    time::{Duration, Instant},
+};
 
 use serde::Serialize;
 use serde_json::{json, Value};
 use tauri::AppHandle;
+
+use crate::debug_events::{report_jev, JevContext, JevErrorKind, JevEvent, JevOutcome};
 
 const MODEL: &str = "typesafe/jev-1.16";
 
@@ -30,20 +36,21 @@ fn verdict(value: &Value) -> Result<CompletionDecision, String> {
     Ok(CompletionDecision { choice, confidence: probability.filter(|value| (0.0..=1.0).contains(value)) })
 }
 
-#[tauri::command]
-pub async fn check_task_completion(app: AppHandle, state: String) -> Result<CompletionDecision, String> {
+type CheckResult = Result<CompletionDecision, (JevErrorKind, String)>;
+
+fn request_decision(app: &AppHandle, state: String, http_status: &mut Option<u16>) -> CheckResult {
     if state.trim().is_empty() || state.len() > 32_000 {
-        return Err("Invalid task completion context.".into());
+        return Err((JevErrorKind::InvalidContext, "Invalid task completion context.".into()));
     }
-    crate::run_blocking(move || {
-        let key = crate::credentials::load(&app, crate::telegram::VOICE_CREDENTIAL_KEY)?
-            .filter(|value| !value.is_empty())
-            .ok_or("Add the shared OpenRouter API key in Settings → Providers and Credentials.")?;
-        let client = reqwest::blocking::Client::builder()
-            .timeout(Duration::from_secs(20))
-            .redirect(reqwest::redirect::Policy::none())
-            .build().map_err(|_| "Cannot initialize the OpenRouter completion check.")?;
-        let response = client.post("https://openrouter.ai/api/v1/decisions").bearer_auth(key).json(&json!({
+    let key = crate::credentials::load(app, crate::telegram::VOICE_CREDENTIAL_KEY)
+        .map_err(|error| (JevErrorKind::Credentials, error))?
+        .filter(|value| !value.is_empty())
+        .ok_or_else(|| (JevErrorKind::MissingKey, "Add the shared OpenRouter API key in Settings → Providers and Credentials.".into()))?;
+    let client = reqwest::blocking::Client::builder()
+        .timeout(Duration::from_secs(20))
+        .redirect(reqwest::redirect::Policy::none())
+        .build().map_err(|_| (JevErrorKind::ClientSetup, "Cannot initialize the OpenRouter completion check.".into()))?;
+    let response = client.post("https://openrouter.ai/api/v1/decisions").bearer_auth(key).json(&json!({
             "model": MODEL,
             "state": state,
             "questions": { "completion": {
@@ -56,15 +63,49 @@ pub async fn check_task_completion(app: AppHandle, state: String) -> Result<Comp
                     "uncertain": "The evidence is insufficient to say whether the task is complete or actionable work remains."
                 }
             }}
-        })).send().map_err(|_| "The OpenRouter completion check could not be reached.")?;
-        if !response.status().is_success() {
-            return Err(format!("OpenRouter completion check failed (HTTP {}). Check the shared key and OpenRouter credits.", response.status().as_u16()));
-        }
-        let mut bytes = Vec::new();
-        response.take(65_537).read_to_end(&mut bytes).map_err(|_| "Cannot read the OpenRouter completion verdict.")?;
-        if bytes.len() > 65_536 { return Err("OpenRouter completion verdict is too large.".into()); }
-        verdict(&serde_json::from_slice(&bytes).map_err(|_| "Invalid OpenRouter completion verdict.")?)
-    }).await
+    })).send().map_err(|error| {
+        let kind = if error.is_timeout() { JevErrorKind::Timeout } else { JevErrorKind::Transport };
+        (kind, "The OpenRouter completion check could not be reached.".into())
+    })?;
+    let status = response.status();
+    *http_status = Some(status.as_u16());
+    if !status.is_success() {
+        return Err((JevErrorKind::HttpStatus, format!("OpenRouter completion check failed (HTTP {}). Check the shared key and OpenRouter credits.", status.as_u16())));
+    }
+    let mut bytes = Vec::new();
+    response.take(65_537).read_to_end(&mut bytes).map_err(|_| (JevErrorKind::ResponseRead, "Cannot read the OpenRouter completion verdict.".into()))?;
+    if bytes.len() > 65_536 {
+        return Err((JevErrorKind::ResponseTooLarge, "OpenRouter completion verdict is too large.".into()));
+    }
+    let value = serde_json::from_slice(&bytes).map_err(|_| (JevErrorKind::InvalidJson, "Invalid OpenRouter completion verdict.".into()))?;
+    verdict(&value).map_err(|error| (JevErrorKind::InvalidVerdict, error))
+}
+
+#[tauri::command]
+pub async fn check_task_completion(app: AppHandle, state: String, context: JevContext) -> Result<CompletionDecision, String> {
+    static NEXT_CHECK: AtomicU64 = AtomicU64::new(0);
+    let check_id = format!("jev-{}-{}-{}", jiff::Timestamp::now().as_nanosecond(), std::process::id(), NEXT_CHECK.fetch_add(1, Ordering::Relaxed));
+    let started = Instant::now();
+    report_jev(&app, &check_id, MODEL, &context, JevEvent::Started);
+    let worker_app = app.clone();
+    let (result, http_status) = match tauri::async_runtime::spawn_blocking(move || {
+        let mut http_status = None;
+        let result = request_decision(&worker_app, state, &mut http_status);
+        (result, http_status)
+    }).await {
+        Ok(result) => result,
+        Err(error) => (Err((JevErrorKind::BackgroundTask, format!("Background task failed: {error}"))), None),
+    };
+    let (outcome, decision) = match result {
+        Ok(decision) => (JevOutcome::Received { choice: decision.choice, confidence: decision.confidence }, Ok(decision)),
+        Err((error_kind, message)) => (JevOutcome::Failed { error_kind }, Err(message)),
+    };
+    report_jev(&app, &check_id, MODEL, &context, JevEvent::Finished {
+        duration_ms: started.elapsed().as_millis() as u64,
+        http_status,
+        outcome,
+    });
+    decision
 }
 
 #[cfg(test)]

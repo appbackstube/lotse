@@ -1,4 +1,4 @@
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::{
     net::{Ipv4Addr, Ipv6Addr, SocketAddr},
     sync::{OnceLock, atomic::{AtomicBool, Ordering}},
@@ -68,6 +68,95 @@ pub enum TurnOutcome {
     Failed { error_kind: &'static str },
 }
 
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum JevSource {
+    Task,
+    Workspace,
+    Preview,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct JevContext {
+    pub source: JevSource,
+    pub thread_id: Option<String>,
+    request_id: Option<String>,
+    threshold: f64,
+    round: u32,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum JevErrorKind {
+    InvalidContext,
+    Credentials,
+    MissingKey,
+    ClientSetup,
+    Timeout,
+    Transport,
+    HttpStatus,
+    ResponseRead,
+    ResponseTooLarge,
+    InvalidJson,
+    InvalidVerdict,
+    BackgroundTask,
+}
+
+#[derive(Serialize)]
+#[serde(tag = "outcome", rename_all = "lowercase", rename_all_fields = "camelCase")]
+pub enum JevOutcome<'a> {
+    Received { choice: &'a str, confidence: Option<f64> },
+    Failed { error_kind: JevErrorKind },
+}
+
+#[derive(Serialize)]
+#[serde(tag = "eventName")]
+pub enum JevEvent<'a> {
+    #[serde(rename = "jev_check_started")]
+    Started,
+    #[serde(rename = "jev_check_finished", rename_all = "camelCase")]
+    Finished {
+        duration_ms: u64,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        http_status: Option<u16>,
+        #[serde(flatten)]
+        outcome: JevOutcome<'a>,
+    },
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct JevEnvelope<'a> {
+    timestamp: String,
+    session_id: &'a str,
+    check_id: &'a str,
+    source: &'a JevSource,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    request_id: Option<&'a str>,
+    model: &'static str,
+    threshold: f64,
+    round: u32,
+    #[serde(flatten)]
+    event: JevEvent<'a>,
+}
+
+impl<'a> JevEnvelope<'a> {
+    fn new(session_id: &'a str, check_id: &'a str, model: &'static str, context: &'a JevContext, event: JevEvent<'a>) -> Self {
+        Self {
+            timestamp: jiff::Timestamp::now().to_string(),
+            session_id,
+            check_id,
+            source: &context.source,
+            request_id: context.request_id.as_deref(),
+            model,
+            threshold: context.threshold,
+            round: context.round,
+            event,
+        }
+    }
+}
+
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct LifecycleEvent<'a> {
@@ -89,6 +178,15 @@ pub fn report(app: &AppHandle, thread_id: &str, role: Role, message: &str) {
 
 pub fn report_lifecycle(app: &AppHandle, thread_id: &str, event: Lifecycle<'_>) {
     send(app, thread_id, || LifecycleEvent::new(thread_id, event));
+}
+
+pub fn report_jev(app: &AppHandle, check_id: &str, model: &'static str, context: &JevContext, event: JevEvent<'_>) {
+    let session_id = jev_session_id(context, check_id);
+    send(app, session_id, || JevEnvelope::new(session_id, check_id, model, context, event));
+}
+
+fn jev_session_id<'a>(context: &'a JevContext, check_id: &'a str) -> &'a str {
+    context.thread_id.as_deref().filter(|id| !id.is_empty()).unwrap_or(check_id)
 }
 
 fn send<Event: Serialize>(app: &AppHandle, thread_id: &str, event: impl FnOnce() -> Event) {
@@ -119,6 +217,49 @@ fn send<Event: Serialize>(app: &AppHandle, thread_id: &str, event: impl FnOnce()
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn jev_events_match_the_metadata_only_collector_contract() {
+        let context: JevContext = serde_json::from_value(json!({
+            "source": "task", "threadId": "thread-123", "requestId": "turn-123",
+            "threshold": 0.8, "round": 1,
+        })).unwrap();
+        let preview: JevContext = serde_json::from_value(json!({
+            "source": "preview", "threshold": 0.8, "round": 0,
+        })).unwrap();
+        let check_id = "jev-123";
+        let model = "typesafe/jev-1.16";
+        let payload = |context, event| {
+            let session_id = jev_session_id(context, check_id);
+            let mut value = serde_json::to_value(JevEnvelope::new(session_id, check_id, model, context, event)).unwrap();
+            let timestamp = value.as_object_mut().unwrap().remove("timestamp").unwrap();
+            assert!(timestamp.as_str().unwrap().parse::<jiff::Timestamp>().is_ok());
+            value
+        };
+        let started = payload(&context, JevEvent::Started);
+        assert_eq!(started, json!({
+            "eventName": "jev_check_started", "sessionId": "thread-123", "checkId": check_id,
+            "requestId": "turn-123", "source": "task", "model": model, "threshold": 0.8, "round": 1,
+        }));
+        let finished = payload(&context, JevEvent::Finished {
+            duration_ms: 142, http_status: Some(200),
+            outcome: JevOutcome::Received { choice: "continue", confidence: Some(0.9) },
+        });
+        assert_eq!(finished, json!({
+            "eventName": "jev_check_finished", "sessionId": "thread-123", "checkId": check_id,
+            "requestId": "turn-123", "source": "task", "model": model, "threshold": 0.8, "round": 1,
+            "durationMs": 142, "httpStatus": 200, "outcome": "received", "choice": "continue", "confidence": 0.9,
+        }));
+        assert_eq!(payload(&preview, JevEvent::Finished {
+            duration_ms: 0, http_status: None,
+            outcome: JevOutcome::Failed { error_kind: JevErrorKind::MissingKey },
+        }), json!({
+            "eventName": "jev_check_finished", "sessionId": check_id, "checkId": check_id,
+            "source": "preview", "model": model, "threshold": 0.8, "round": 0,
+            "durationMs": 0, "outcome": "failed", "errorKind": "missing_key",
+        }));
+    }
 
     #[test]
     fn debug_events_require_explicit_opt_in() {
