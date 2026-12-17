@@ -17,6 +17,7 @@ mod sandbox;
 mod browser;
 mod website_credentials;
 mod telegram;
+mod task_completion;
 #[cfg(target_os = "macos")]
 mod audio_recordings;
 
@@ -6348,6 +6349,8 @@ struct AiChatInput {
     compare_ref: Option<String>,
     snapshot_id: String,
     agent_thread_id: Option<String>,
+    #[serde(default)]
+    require_existing_thread: bool,
     model: String,
     effort: String,
     collaboration_mode: AiChatMode,
@@ -6379,7 +6382,7 @@ async fn ai_chat_send(
     state: State<'_, AppState>,
     agent: State<'_, AgentRuntime>,
 ) -> Result<ChatAccepted, ChatStartError> {
-    let AiChatInput { base_oid, mode, base_ref, compare_ref, snapshot_id, agent_thread_id, model, effort, collaboration_mode, goal, prompt, user_rules, agent_prompt, chat_agent, chat_context, comments, allow_long_prompt, task_id, task_location, task_title, task_description, telegram_connection_id } = input;
+    let AiChatInput { base_oid, mode, base_ref, compare_ref, snapshot_id, agent_thread_id, require_existing_thread, model, effort, collaboration_mode, goal, prompt, user_rules, agent_prompt, chat_agent, chat_context, comments, allow_long_prompt, task_id, task_location, task_title, task_description, telegram_connection_id } = input;
     let has_images = chat_context
         .attachments
         .iter()
@@ -6457,7 +6460,7 @@ async fn ai_chat_send(
             reject_archived_task(&app, &repository, id)?;
             Some(guard)
         } else { None };
-        let start = || agent.start_chat(&app, agent_runtime::ChatStart { window_label: window_label.clone(), task_id, root: &root, repository: &repository, mcp_url, prior_thread: agent_thread_id, model, effort, mode: agent_mode, goal, goal_objective: prompt, input, user_rules, agent_prompt, agent_name: chat_agent.map(|role| role.title), feed_capability, images, events });
+        let start = || agent.start_chat(&app, agent_runtime::ChatStart { window_label: window_label.clone(), task_id, root: &root, repository: &repository, mcp_url, prior_thread: agent_thread_id, require_existing_thread, model, effort, mode: agent_mode, goal, goal_objective: prompt, input, user_rules, agent_prompt, agent_name: chat_agent.map(|role| role.title), feed_capability, images, events });
         if let Some(connection_id) = telegram_connection_id {
             telegram::with_enabled_connection(&app, &window_label, &repository, &connection_id, || Ok(start()))?
         } else {
@@ -7616,6 +7619,7 @@ pub fn run() {
             telegram::telegram_transcribe_voice,
             telegram::voice_key_configured,
             telegram::save_voice_key,
+            task_completion::check_task_completion,
             telegram::voice_models,
             telegram::speech_models,
             telegram::synthesize_speech,

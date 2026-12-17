@@ -42,6 +42,7 @@ mockIPC(async (command, args: any) => {
   }
   if (command === "list_website_credentials") { websiteCredentialReads.push(command); return []; }
   if (command === "get_feed_enabled") return feedEnabled;
+  if (command === "voice_key_configured") return true;
   if (command === "set_feed_enabled") { feedEnabled = args.enabled; await emit("feed-settings-changed", feedEnabled); return; }
   if (command === "list_feed_entries") return [...feedEntries];
   if (command === "delete_feed_entry") { feedEntries = feedEntries.filter((entry) => entry.id !== args.id); await emit("feed-changed", repo.rootPath); return true; }
@@ -182,11 +183,12 @@ try {
   const usagePeriod = active()!.querySelector<HTMLSelectElement>("select")!;
   await act(async () => { usagePeriod.value = "7"; usagePeriod.dispatchEvent(new Event("change", { bubbles: true })); }); await settle();
   check(active()?.querySelectorAll(".usage-card strong")[0].textContent === "1", "Period must filter the overview");
-  await click(nav("Model providers"));
+  await click(nav("Providers and Credentials"));
+  check(active()?.querySelector<HTMLInputElement>("#voice-key")?.placeholder === "Key configured", "Providers and Credentials must show the existing shared Voice and Jev key without revealing it");
   const provider = control("Provider display name") as HTMLInputElement;
   await change(provider, "Draft provider");
   await click(nav("General"));
-  await click(nav("Model providers"));
+  await click(nav("Providers and Credentials"));
   check(provider.value === "Draft provider", "Provider draft lost during navigation");
   check(document.activeElement === document.querySelector('.settings-page-title'), "Page navigation must focus its heading");
   const search = control("Search settings") as HTMLInputElement;

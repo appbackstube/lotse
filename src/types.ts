@@ -185,6 +185,7 @@ export type RepositoryTask = {
   unreadAgentResult: boolean;
   chatMode: AiChatMode;
   chatGoal?: ChatGoalSettings;
+  verifyCompletion?: boolean;
   chatModel: string;
   chatEffort: "low" | "medium" | "high" | "xhigh";
   location: "workspace" | "worktree";

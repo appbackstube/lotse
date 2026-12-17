@@ -198,19 +198,20 @@ try {
       await click("Record voice message"); await click("Transcribe and send if possible");
       deferInitialModelLookup = true;
       await click("Open voice settings");
+      check(rejectInitialModelLookup && !document.querySelector("#voice-key"), "Voice settings must load models but not show the key editor");
+      await holdForEvidence();
+      deferInitialModelLookup = false;
+      await act(async () => rejectInitialModelLookup!(new Error("Synthetic initial model lookup failure")));
+      await click("Providers and Credentials");
       const voiceKey = document.querySelector<HTMLInputElement>("#voice-key")!;
       const saveKey = voiceKey.parentElement!.querySelector("button")!;
       await act(async () => {
         Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(voiceKey, "synthetic-replacement-key");
         voiceKey.dispatchEvent(new Event("input", { bubbles: true }));
       });
-      check(rejectInitialModelLookup && saveKey.disabled, "The key must not be saved while the initial model lookup is pending");
-      await holdForEvidence();
-      deferInitialModelLookup = false;
-      await act(async () => rejectInitialModelLookup!(new Error("Synthetic initial model lookup failure")));
-      check(!saveKey.disabled, "A failed initial lookup must re-enable key saving");
       await act(async () => saveKey.click()); await settle();
-      check(voiceKeySaves === 1 && !voiceKey.value && document.body.textContent?.includes("transcription models refreshed"), "Saving the replacement key must refresh the models");
+      check(voiceKeySaves === 1 && !voiceKey.value && document.body.textContent?.includes("Shared OpenRouter key saved"), "The shared key must save in Providers and Credentials");
+      await click("Voice");
       await holdForEvidence();
       const model = document.querySelector<HTMLSelectElement>("#voice-model");
       const language = document.querySelector<HTMLSelectElement>("#voice-language");

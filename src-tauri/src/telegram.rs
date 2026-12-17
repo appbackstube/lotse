@@ -9,7 +9,7 @@ use tauri::Manager;
 use tauri::{AppHandle, State, WebviewWindow};
 
 const CREDENTIAL_KEY: &str = "lotse.telegram.repositories";
-const VOICE_CREDENTIAL_KEY: &str = "lotse.voice.openrouter.api-key";
+pub(crate) const VOICE_CREDENTIAL_KEY: &str = "lotse.voice.openrouter.api-key";
 const DEFAULT_TRANSCRIPTION_MODEL: &str = "google/gemini-2.5-flash";
 static CONNECTION_LOCK: Mutex<()> = Mutex::new(());
 // Shared across windows and reconnects; only sends to the same bot/chat wait.

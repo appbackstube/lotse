@@ -24,6 +24,7 @@ pub struct ChatStart<'a> {
     pub repository: &'a Path,
     pub mcp_url: String,
     pub prior_thread: Option<String>,
+    pub require_existing_thread: bool,
     pub model: String,
     pub effort: String,
     pub mode: ChatMode,
@@ -643,9 +644,9 @@ fn provider_secret(app: &AppHandle, provider: &AgentProvider) -> Result<Option<S
 pub(crate) fn openrouter_secret(app: &AppHandle) -> Result<String, String> {
     let settings = load_provider_settings(app)?;
     let provider = settings.providers.iter().find(|provider| provider.id == "openrouter" && is_openrouter(&provider.base_url))
-        .ok_or("Configure OpenRouter in Settings → Model providers first.")?;
+        .ok_or("Configure OpenRouter in Settings → Providers and Credentials first.")?;
     provider_secret(app, provider)?.filter(|key| !key.trim().is_empty())
-        .ok_or_else(|| "Add an OpenRouter API key in Settings → Model providers first.".to_owned())
+        .ok_or_else(|| "Add an OpenRouter API key in Settings → Providers and Credentials first.".to_owned())
 }
 
 
@@ -1546,7 +1547,7 @@ impl AgentRuntime {
         custom_provider_completion(app, provider, &model, &instructions, &format!("<working_copy_diff>\n{diff}\n</working_copy_diff>"), &[])
     }
     pub fn start_chat(&self, app: &AppHandle, request: ChatStart<'_>) -> Result<ChatAccepted, ChatStartError> {
-        let ChatStart { window_label, task_id, root, repository, mcp_url, prior_thread, model, effort, mode, goal, goal_objective, input, user_rules, agent_prompt, agent_name, feed_capability, images, events } = request;
+        let ChatStart { window_label, task_id, root, repository, mcp_url, prior_thread, require_existing_thread, model, effort, mode, goal, goal_objective, input, user_rules, agent_prompt, agent_name, feed_capability, images, events } = request;
         let developer_instructions = developer_instructions(&user_rules, &agent_prompt);
         let provider = self.active_provider(app, Some(repository))?;
         let input = chat_input(input, images);
@@ -1582,12 +1583,16 @@ impl AgentRuntime {
             }
         } else { prior_thread };
         let resuming = prior_thread.is_some();
+        if require_existing_thread && !resuming {
+            return Err("The original task conversation is unavailable.".to_owned().into());
+        }
         let (thread_id, sent_instructions, thread_event) = match prior_thread {
             Some(id) => {
                 let loaded_threads = self.request_for_generation(generation, "thread/loaded/list", json!({}), Duration::from_secs(20));
                 let include_instructions = !loaded_threads.as_ref().is_ok_and(|response| thread_is_loaded(response, &id));
                 match self.request_for_generation(generation, "thread/resume", thread_config(&options, Some(&id), include_instructions), Duration::from_secs(20)) {
                     Ok(value) => (value.pointer("/thread/id").and_then(Value::as_str).unwrap_or(&id).to_owned(), include_instructions, DebugLifecycle::ThreadResumed),
+                    Err(error) if require_existing_thread => return Err(error.into()),
                     Err(_) => (self.start_thread(&options, generation)?, true, DebugLifecycle::ThreadCreated),
                 }
             }

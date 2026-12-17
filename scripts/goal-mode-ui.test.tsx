@@ -5,6 +5,7 @@ import { mockConvertFileSrc, mockWindows } from "@tauri-apps/api/mocks";
 import { mockIPC } from "./mockTauri";
 import { fileStore, initializeFileStore } from "../src/fileStore";
 import { taskStorageKey, normalizeTask } from "../src/tasks";
+import type { CompletionVerdict } from "../src/taskCompletion";
 import App from "../src/App";
 let fixtureRoot: ReturnType<typeof createRoot> | undefined;
 
@@ -15,6 +16,7 @@ const savedAgent = { id: "owner", title: "Product owner", prompt: "Clarify goals
 const first = normalizeTask({ id: "12345678-1234-1234-1234-123456789abc", title: "Polish keyboard navigation", manualStatus: "inbox", chatMode: "default", location: "workspace", chatAgent: savedAgent, attachments: [] })!;
 const sends: any[] = [];
 const failures: string[] = [];
+const checks: { state: string; resolve: (verdict: CompletionVerdict) => void }[] = [];
 
 const storage: Record<string, string> = {
   "chaoticreview.auth-onboarding-v1": "complete",
@@ -31,6 +33,9 @@ mockConvertFileSrc("macos");
 mockIPC(async (command, args: any) => {
   if (command === "task_sandbox_supported") return true;
   if (command === "task_browser_supported") return false;
+  if (command === "get_feed_enabled") return false;
+  if (command === "list_audio_recordings") return [];
+  if (command === "record_performance") return;
   if (command === "conversation_settings") return { enabled: false };
   if (command === "load_ai_settings") return { activeProvider: "openrouter", providers: [{ id: "openrouter", name: "OpenRouter", baseUrl: "https://openrouter.ai/api/v1", envKey: "OPENROUTER_API_KEY" }], repositoryProviders: {}, ripgrepAvailable: true, mcpUrl: "" };
   if (command === "load_frontend_storage") return storage;
@@ -54,7 +59,8 @@ mockIPC(async (command, args: any) => {
   if (command === "list_memory" || command === "load_mcp_servers") return [];
   if (command === "scheduler_list") return [];
   if (command === "cleanup_unstarted_task_worktree") return;
-  if (command === "ai_chat_send") { sends.push(args); return { requestId: `run-${sends.length}`, threadId: `thread-${sends.length}`, turnId: `turn-${sends.length}` }; }
+  if (command === "check_task_completion") return new Promise<CompletionVerdict>((resolve) => checks.push({ state: args.state, resolve }));
+  if (command === "ai_chat_send") { sends.push(args); return { requestId: `run-${sends.length}`, threadId: args.agentThreadId ?? `thread-${sends.length}`, turnId: `turn-${sends.length}` }; }
   failures.push(command); throw new Error(`Unexpected IPC command: ${command}`);
 }, { shouldMockEvents: true });
 
@@ -64,7 +70,7 @@ const visible = (element: Element) => element.getBoundingClientRect().width > 0 
 const button = (label: string) => [...document.querySelectorAll<HTMLElement>("button")].find((item) => visible(item) && (item.textContent?.trim() === label || item.getAttribute("aria-label") === label))!;
 const click = async (element: HTMLElement) => { check(element, "Missing control"); await act(async () => { element.focus(); element.click(); }); await settle(); };
 const storedTasks = () => JSON.parse(storage[taskStorageKey(repo.rootPath)]);
-const event = async (index: number, payload: Record<string, unknown>) => { await act(async () => sends[index].events.onmessage({ type: "chat", payload: { requestId: `run-${index + 1}`, threadId: `thread-${index + 1}`, turnId: `turn-${index + 1}`, ...payload } })); await settle(); };
+const event = async (index: number, payload: Record<string, unknown>) => { await act(async () => sends[index].events.onmessage({ type: "chat", payload: { requestId: `run-${index + 1}`, threadId: sends[index].agentThreadId ?? `thread-${index + 1}`, turnId: `turn-${index + 1}`, ...payload } })); await settle(); };
 const root = (fixtureRoot = createRoot(document.getElementById("root")!));
 const typeValue = async (element: HTMLInputElement | HTMLTextAreaElement, value: string) => {
   check(element, "Missing input");
@@ -182,8 +188,50 @@ try {
   await click(button("Send Review Agent message"));
   check(sends[2].taskId === first.id && sends[2].goal.enabled && sends[2].goal.tokenBudget === 50000 && sends[2].collaborationMode === "default", "Task goal must reach the agent in Default mode with its own budget");
   await event(2, { kind: "completed" });
+  check(checks.length === 0, "Jev must be off by default");
+  await click(button("Add to chat"));
+  await click(button("Work until complete"));
+  await fileStore.flush();
+  const storedTask = () => normalizeTask(storedTasks().find((task: any) => task.id === first.id))!;
+  check(storedTask().verifyCompletion && !storedTask().chatGoal?.enabled, "Jev must persist per task and replace native Goal mode");
+  const sendTask = async (prompt: string) => {
+    await typeValue(document.querySelector('.ios-chat-textarea')!, prompt);
+    await click(button("Send Review Agent message"));
+    return sends.length - 1;
+  };
+  const report = async (index: number, finalText: string) => {
+    await event(index, { kind: "assistantMessageCompleted", finalText });
+    await event(index, { kind: "completed" });
+  };
+  const decide = async (index: number, verdict: CompletionVerdict) => {
+    check(checks[index], "Expected a pending Jev check");
+    await act(async () => checks[index].resolve(verdict));
+    await settle();
+  };
+  const initial = await sendTask("Finish keyboard navigation and tests");
+  await report(initial, "Keyboard navigation works, but I have not added the requested tests.");
+  check(button("Stop Review Agent response") && checks[0]?.state.includes("Finish keyboard navigation and tests"), "The verification must keep the run active and check the original request");
+  await decide(0, "continue");
+  check(sends.length === initial + 2 && sends[initial + 1].agentThreadId === (sends[initial].agentThreadId ?? `thread-${initial + 1}`) && sends[initial + 1].requireExistingThread, "Jev must resume the existing thread without any click");
+  await report(initial + 1, "Added and ran the requested keyboard navigation tests. They passed.");
+  await decide(1, "complete");
+  await fileStore.flush();
+  const history = storedTask().chatMessages;
+  check(history.some((entry) => entry.body.includes("Jev: Work remains")) && history.some((entry) => entry.body.includes("Jev: Task completion confirmed")), "Both Jev verdicts must be saved in chat");
+  check(storedTask().manualStatus === first.manualStatus && !storedTask().completed, "Jev must not change the board status");
+
+  const interrupted = await sendTask("Check the tab order too");
+  await report(interrupted, "The tab order has not been checked yet.");
+  await click(button("Stop Review Agent response"));
+  await decide(2, "continue");
+  check(sends.length === interrupted + 1 && document.body.textContent?.includes("Automatic continuation stopped"), "A verdict arriving after Stop must not resume the agent");
+
+  const uncertain = await sendTask("Confirm the final result");
+  await report(uncertain, "I do not have enough evidence to confirm completion.");
+  await decide(3, "uncertain");
+  check(sends.length === uncertain + 1 && document.body.textContent?.includes("Completion not verified"), "Uncertainty must stop without claiming completion");
   check(!failures.length, `Unexpected IPC commands: ${failures.join(", ")}`);
-  document.getElementById("result")!.textContent = "PASS: Goal in plus menu, text-only settings, open token-limit popover, budget editing, review/task isolation, persistence, Plan switching and Goal on/off IPC (synthetic agent).";
+  document.getElementById("result")!.textContent = "PASS: Goal UI and task isolation; Jev opt-in, same-thread continuation, saved verdicts, unchanged board status, Stop and uncertainty (synthetic agent).";
 } catch (error) {
   document.getElementById("result")!.textContent = `FAIL: ${error instanceof Error ? error.stack : error}`;
 } finally {

@@ -431,6 +431,7 @@ export function normalizeTask(value: unknown, defaults: ChatDefaults = defaultCh
     unreadAgentResult: task.unreadAgentResult === true,
     chatMode,
     ...(task.chatGoal ? { chatGoal: normalizeChatGoal(task.chatGoal) } : {}),
+    ...(task.verifyCompletion === true ? { verifyCompletion: true } : {}),
     chatModel,
     chatEffort,
     location: task.location === "worktree" ? "worktree" : "workspace",
