@@ -18,22 +18,25 @@ const pathModes = { read: "Read only", write: "Read and write", deny: "Block acc
 const approvalModes = { auto: "Codex automatic rules", prompt: "Require confirmation", writes: "Require confirmation for writes", approve: "Pre-allow" };
 const toolModes = { inherit: "Use server default", ...approvalModes, disabled: "Disable tool" };
 type ToolMode = Exclude<keyof typeof toolModes, "inherit">;
-type Settings = {
+type McpRules = { serverDefault: keyof typeof approvalModes | null; tools: Record<string, ToolMode> };
+type ExternalServer = { name: string; enabled: boolean; binding: string };
+type ExternalRules = McpRules & Pick<ExternalServer, "binding">;
+type ToolCatalog = Record<string, { binding: string; names: string[] }>;
+type Settings = McpRules & {
   prompts: keyof typeof promptModes;
   reviewer: keyof typeof reviewers;
   categories: Record<keyof typeof categories, boolean>;
   files: keyof typeof fileModes;
   network: boolean;
   paths: { path: string; access: keyof typeof pathModes }[];
-  serverDefault: keyof typeof approvalModes | null;
-  tools: Record<string, ToolMode>;
+  externalServers: Record<string, ExternalRules>;
 };
-type Snapshot = { settings: Settings; toolNames: string[]; builtInApprovals: Record<string, { approval_mode: keyof typeof approvalModes }> };
+type Snapshot = { settings: Settings; toolNames: string[]; builtInApprovals: Record<string, { approval_mode: keyof typeof approvalModes }>; externalServers: ExternalServer[] };
 
 const defaults: Settings = {
   prompts: "on_request", reviewer: "user",
   categories: { sandbox_approval: true, rules: true, skill_approval: true, request_permissions: true, mcp_elicitations: true },
-  files: "workspace", network: false, paths: [], serverDefault: null, tools: {},
+  files: "workspace", network: false, paths: [], serverDefault: null, tools: {}, externalServers: {},
 };
 
 function Choice<Key extends string>({ label, value, options, onChange }: { label: string; value: Key; options: Record<Key, string>; onChange: (value: Key) => void }) {
@@ -54,6 +57,10 @@ export function ApprovalsSettings() {
   const [snapshot, setSnapshot] = useState<Snapshot | null>(null);
   const [draft, setDraft] = useState<Settings>(defaults);
   const [toolFilter, setToolFilter] = useState("");
+  const [externalFilter, setExternalFilter] = useState("");
+  const [catalog, setCatalog] = useState<ToolCatalog | null>(null);
+  const [discovering, setDiscovering] = useState(false);
+  const [discoveryError, setDiscoveryError] = useState("");
   const [saving, setSaving] = useState(false);
   const [notice, setNotice] = useState("");
   const [error, setError] = useState("");
@@ -86,8 +93,23 @@ export function ApprovalsSettings() {
   const setTool = (name: string, rule: keyof typeof toolModes) => {
     const tools = { ...draft.tools };
     if (rule === "inherit") delete tools[name];
-    else tools[name] = rule;
-    edit({ tools });
+    edit({ tools: rule === "inherit" ? tools : { ...tools, [name]: rule } });
+  };
+  const discoverTools = async () => {
+    setDiscovering(true);
+    setDiscoveryError("");
+    try { setCatalog(await invoke<ToolCatalog>("discover_approval_tools")); }
+    catch (reason) { setDiscoveryError(String(reason)); }
+    finally { setDiscovering(false); }
+  };
+  const editExternal = (server: ExternalServer, rules: McpRules) => {
+    const externalServers = { ...draft.externalServers };
+    if (rules.serverDefault === null && Object.keys(rules.tools).length === 0) {
+      delete externalServers[server.name];
+      edit({ externalServers });
+    } else {
+      edit({ externalServers: { ...externalServers, [server.name]: { ...rules, binding: server.binding } } });
+    }
   };
   const tools = snapshot?.toolNames.filter((name) => name.includes(toolFilter.trim().toLowerCase())) ?? [];
   const dirty = snapshot !== null && JSON.stringify(snapshot.settings) !== JSON.stringify(draft);
@@ -130,7 +152,7 @@ export function ApprovalsSettings() {
       </section>
 
       <section className="space-y-4 rounded-xl border border-[#294536] bg-[#111A15] p-5">
-        <Setting title="Lotse MCP server" help="Choose which tools may run without confirmation. External MCP servers keep their existing policies.">
+        <Setting title="Lotse MCP server" help="Choose which built-in tools may run without confirmation.">
           <Choice label="Lotse MCP server default" value={draft.serverDefault ?? "lotse"} options={{ lotse: "Keep Lotse defaults", ...approvalModes }} onChange={(value) => edit({ serverDefault: value === "lotse" ? null : value })} />
         </Setting>
         <details className="ml-3 space-y-3 border-l border-[#294536] pl-4" open={Object.keys(draft.tools).length > 0 || undefined}>
@@ -149,6 +171,44 @@ export function ApprovalsSettings() {
             })}
           </div>
         </details>
+      </section>
+      <section className="space-y-4 rounded-xl border border-[#294536] bg-[#111A15] p-5">
+        <Setting title="External MCP servers" help="Set a default for each configured server and override it for individual tools. Pre-allow skips Codex confirmation, not the server’s own permissions or safeguards.">
+          {snapshot.externalServers.some((server) => server.enabled) && <button type="button" className="quiet-button" disabled={discovering} onClick={() => void discoverTools()}>{discovering ? "Loading tools…" : catalog ? "Refresh tools" : "Load tools"}</button>}
+        </Setting>
+        {discoveryError && <p role="alert" className="text-xs text-[#FB7185]">Could not load MCP tools: {discoveryError}</p>}
+        {snapshot.externalServers.length === 0 && <p className="text-xs text-[#7C9B88]">No external servers configured. Add one in MCP servers.</p>}
+        <div className="divide-y divide-[var(--ios-separator)]">
+          {snapshot.externalServers.map((server) => {
+            const rules: McpRules = Object.prototype.hasOwnProperty.call(draft.externalServers, server.name) ? draft.externalServers[server.name] : { serverDefault: null, tools: {} };
+            const discovered = catalog && Object.prototype.hasOwnProperty.call(catalog, server.name) && catalog[server.name].binding === server.binding ? catalog[server.name] : null;
+            const exceptions = Object.keys(rules.tools);
+            const names = [...new Set([...(discovered?.names ?? []), ...exceptions])].sort();
+            const filtered = names.filter((name) => name.toLowerCase().includes(externalFilter.trim().toLowerCase()));
+            return <div key={server.binding + server.name} className="space-y-3 py-3">
+              <Setting title={server.name} help={server.enabled ? "Unlisted tools use this server’s default." : "This server is disabled. Saved rules apply when it is enabled again."}>
+                <Choice label={`${server.name} server default`} value={rules.serverDefault ?? "configured"} options={{ configured: "Keep existing default", ...approvalModes }} onChange={(value) => editExternal(server, { ...rules, serverDefault: value === "configured" ? null : value })} />
+              </Setting>
+              <details className="ml-3 space-y-3 border-l border-[#294536] pl-4">
+                <summary className="cursor-pointer text-sm font-semibold text-[#E8FFF0]">{server.name} tool rules · {exceptions.length} exceptions</summary>
+                {!discovered && server.enabled && <p className="text-xs text-[#7C9B88]">{catalog ? "Tool list unavailable. Check the server connection or sign-in, then refresh." : "Load tools to see what this server offers."}</p>}
+                {names.length > 0 && <Input aria-label={`Search ${server.name} tools`} placeholder="Search tools…" value={externalFilter} onChange={(event) => setExternalFilter(event.currentTarget.value)} />}
+                {names.length > 0 && filtered.length === 0 && <p className="text-xs text-[#7C9B88]">No matching tools.</p>}
+                {discovered && names.length === 0 && <p className="text-xs text-[#7C9B88]">No tools reported by this server.</p>}
+                <div className="max-h-80 divide-y divide-[var(--ios-separator)] overflow-y-auto">
+                  {filtered.map((name) => <div key={name} className="grid gap-2 py-2 pr-2 sm:grid-cols-2 sm:items-center">
+                    <code className="break-all text-xs text-[#E8FFF0]">{name}</code>
+                    <Choice label={`Approval rule for ${server.name}: ${name}`} value={Object.prototype.hasOwnProperty.call(rules.tools, name) ? rules.tools[name] : "inherit"} options={toolModes} onChange={(mode) => {
+                      const tools = { ...rules.tools };
+                      if (mode === "inherit") delete tools[name];
+                      editExternal(server, { ...rules, tools: mode === "inherit" ? tools : { ...tools, [name]: mode } });
+                    }} />
+                  </div>)}
+                </div>
+              </details>
+            </div>;
+          })}
+        </div>
       </section>
       <footer className="flex flex-wrap items-center justify-between gap-3">
         <button type="button" className="quiet-button" onClick={() => edit(defaults)}>Restore defaults</button>

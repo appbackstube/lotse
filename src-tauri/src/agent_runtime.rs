@@ -3,7 +3,7 @@ use serde_json::{json, Value};
 use base64::Engine;
 use sha2::{Digest, Sha256};
 use std::{
-    collections::HashMap,
+    collections::{BTreeMap, HashMap},
     fs::{self, OpenOptions},
     io::{BufRead, BufReader, Read, Write},
     os::unix::fs::OpenOptionsExt,
@@ -14,7 +14,7 @@ use std::{
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 use tauri::{ipc::Channel, AppHandle, Emitter, Manager};
-use crate::approvals::{ApprovalSettings, TurnAccess};
+use crate::approvals::{valid_mcp_tool_name, ApprovalSettings, ExternalMcpRules, TurnAccess};
 use crate::debug_events::{report as report_debug_message, report_lifecycle, Lifecycle as DebugLifecycle, Role as DebugRole, TurnOutcome};
 
 pub struct ChatStart<'a> {
@@ -257,6 +257,27 @@ fn mcp_server_config(server: &McpServerSettings) -> Value {
     } else {
         json!({"command": server.command, "args": server.args, "env": server.env, "enabled": server.enabled})
     }
+}
+
+fn mcp_approval_binding(server: &McpServerSettings) -> String {
+    let identity = if server.kind == "http" {
+        json!([server.kind, server.url])
+    } else {
+        json!([server.kind, server.command, server.args, server.env.iter().collect::<BTreeMap<_, _>>()])
+    };
+    format!("{:x}", Sha256::digest(identity.to_string()))
+}
+
+fn external_mcp_rules<'a>(approvals: &'a ApprovalSettings, server: &McpServerSettings) -> Option<&'a ExternalMcpRules> {
+    approvals.external_servers.get(&server.name).filter(|rules| rules.binding == mcp_approval_binding(server))
+}
+
+fn mcp_approval_config(approvals: &ApprovalSettings, server: &McpServerSettings) -> Value {
+    let mut config = json!({});
+    if let Some(rules) = external_mcp_rules(approvals, server) {
+        rules.apply(&mut config);
+    }
+    config
 }
 
 fn mcp_bearer_secret_env(name: &str) -> String {
@@ -788,6 +809,16 @@ fn write_runtime_config_for_servers(home: &Path, settings: &AgentProviderSetting
     }
     for server in servers {
         config.push_str(&format!("\n[mcp_servers.{}]\nenabled = {}\n", server.name, server.enabled));
+        let access = mcp_approval_config(&approvals, server);
+        for key in ["default_tools_approval_mode", "disabled_tools"] {
+            if let Some(value) = access.get(key) {
+                config.push_str(&format!("{key} = {value}\n"));
+            }
+        }
+        if let Some(tools) = access.get("tools").and_then(Value::as_object) {
+            let entries = tools.iter().map(|(name, rule)| format!("{} = {{ approval_mode = {} }}", toml_string(name), rule["approval_mode"])).collect::<Vec<_>>();
+            config.push_str(&format!("tools = {{ {} }}\n", entries.join(", ")));
+        }
         if server.kind == "http" {
             config.push_str(&format!("url = {}\n", toml_string(&server.url)));
             if let Some(key) = mcp_bearer_env(server) {
@@ -1238,9 +1269,13 @@ impl AgentRuntime {
         Ok(resolve_mcp_secrets(read_mcp_servers(&agent_home(app)?)?, |key| load_provider_secret(app, key)).0)
     }
     pub(crate) fn approval_settings(&self, app: &AppHandle) -> Result<Value, String> {
-        let settings = ApprovalSettings::load(&agent_home(app)?)?;
+        let home = agent_home(app)?;
+        let mut settings = ApprovalSettings::load(&home)?;
+        let servers = read_mcp_servers(&home)?;
+        settings.external_servers.retain(|name, rules| servers.iter().any(|server| &server.name == name && rules.binding == mcp_approval_binding(server)));
+        let servers: Vec<_> = servers.iter().map(|server| json!({"name": server.name, "enabled": server.enabled, "binding": mcp_approval_binding(server)})).collect();
         let defaults = lotse_mcp_config("");
-        Ok(json!({"settings": settings, "toolNames": crate::approval_tool_names(), "builtInApprovals": defaults["tools"]}))
+        Ok(json!({"settings": settings, "toolNames": crate::approval_tool_names(), "builtInApprovals": defaults["tools"], "externalServers": servers}))
     }
     pub(crate) fn save_approval_settings(&self, app: &AppHandle, mut settings: ApprovalSettings) -> Result<Value, String> {
         settings.validate()?;
@@ -1256,6 +1291,10 @@ impl AgentRuntime {
             return Err("Complete or cancel MCP sign-in before saving access settings.".into());
         }
         let home = agent_home(app)?;
+        let servers = read_mcp_servers(&home)?;
+        if settings.external_servers.iter().any(|(name, rules)| !servers.iter().any(|server| &server.name == name && rules.binding == mcp_approval_binding(server))) {
+            return Err("MCP server settings changed. Reopen Approvals & Access before saving.".into());
+        }
         fs::create_dir_all(&home).map_err(|error| format!("Cannot create app agent data: {error}"))?;
         self.shutdown()?;
         write_private_file(&ApprovalSettings::path(&home), &serde_json::to_vec_pretty(&settings).map_err(|error| error.to_string())?)?;
@@ -1315,6 +1354,33 @@ impl AgentRuntime {
             self.request("config/mcpServer/reload", json!({}), Duration::from_secs(30))?;
         }
         self.mcp_servers(app)
+    }
+    pub(crate) fn discover_approval_tools(&self, app: &AppHandle) -> Result<Value, String> {
+        let _configuration = self.2.lock().map_err(|_| "Cannot load MCP tools")?;
+        let servers = read_mcp_servers(&agent_home(app)?)?;
+        self.ensure_started_locked(app)?;
+        let mut catalog = serde_json::Map::new();
+        let mut cursor = Value::Null;
+        let mut seen = std::collections::HashSet::new();
+        loop {
+            let response = self.request("mcpServerStatus/list", json!({"detail":"toolsAndAuthOnly","limit":100,"cursor":cursor}), Duration::from_secs(30))?;
+            let data = response.get("data").and_then(Value::as_array).ok_or("Invalid MCP status response")?;
+            for item in data {
+                let Some(server) = servers.iter().find(|server| server.enabled && item["name"].as_str() == Some(server.name.as_str())) else { continue };
+                if item["toolsError"].is_null() {
+                    if let Some(tools) = item["tools"].as_object() {
+                        let names: Vec<_> = tools.keys().filter(|name| valid_mcp_tool_name(name)).collect();
+                        catalog.insert(server.name.clone(), json!({"binding":mcp_approval_binding(server), "names":names}));
+                    }
+                }
+            }
+            let Some(next) = response["nextCursor"].as_str() else { break };
+            if !seen.insert(next.to_owned()) {
+                return Err("MCP discovery returned a repeated cursor.".into());
+            }
+            cursor = json!(next);
+        }
+        Ok(Value::Object(catalog))
     }
     pub fn mcp_auth_statuses(&self, app: &AppHandle) -> Result<HashMap<String, String>, String> {
         self.ensure_started(app)?;
@@ -3475,7 +3541,11 @@ fn thread_config(options: &ThreadOptions<'_>, thread_id: Option<&str>, include_i
     let mut mcp_servers = serde_json::Map::new();
     mcp_servers.insert("chaoticreview".into(), mcp);
     for server in user_mcp_servers {
-        mcp_servers.insert(server.name.clone(), mcp_server_config(server));
+        let mut config = mcp_server_config(server);
+        if let Some(rules) = external_mcp_rules(approvals, server) {
+            rules.apply(&mut config);
+        }
+        mcp_servers.insert(server.name.clone(), config);
     }
     let mut v = json!({"model":model,"cwd":root,"approvalPolicy":access.policy,"approvalsReviewer":access.reviewer,"permissions":access.profile,"serviceName":"chaoticreview","config":{"check_for_update_on_startup":false,"model_provider":provider,"model_reasoning_effort":effort,"features":{"multi_agent":false,"default_mode_request_user_input":true},"mcp_servers":mcp_servers}});
     if include_instructions {
@@ -3988,6 +4058,32 @@ mod tests {
         assert!(!runtime_config.contains("secret-must-not-persist"));
         assert!(valid_oauth_callback_url("http://localhost:43123/callback"));
         assert!(!valid_oauth_callback_url("https://example.com/callback"));
+        fs::remove_dir_all(home).unwrap();
+    }
+    #[test]
+    fn external_approvals_apply_to_http_and_stdio_tools_independently() {
+        let home = std::env::temp_dir().join(format!("lotse-mcp-approvals-{}", nonce()));
+        fs::create_dir_all(&home).unwrap();
+        let remote: McpServerSettings = serde_json::from_value(json!({"name":"remote-docs","kind":"http","url":"https://example.com/mcp","enabled":true})).unwrap();
+        let local: McpServerSettings = serde_json::from_value(json!({"name":"local-tools","kind":"stdio","command":"local-tool-server","enabled":true})).unwrap();
+        let approvals: ApprovalSettings = serde_json::from_value(json!({"externalServers": {
+            "remote-docs": {"binding":mcp_approval_binding(&remote), "serverDefault":"prompt", "tools":{"search":"disabled", "get.item":"approve"}},
+            "local-tools": {"binding":mcp_approval_binding(&local), "tools":{"search":"writes"}}
+        }})).unwrap();
+        write_private_file(&ApprovalSettings::path(&home), &serde_json::to_vec(&approvals).unwrap()).unwrap();
+        assert_eq!(ApprovalSettings::load(&home).unwrap(), approvals);
+        let providers = AgentProviderSettings { active_provider: String::new(), providers: Vec::new(), repository_providers: HashMap::new() };
+        let servers = [remote.clone(), local];
+        write_runtime_config_for_servers(&home, &providers, &servers).unwrap();
+        let runtime_config = fs::read_to_string(home.join("config.toml")).unwrap();
+        assert!(runtime_config.contains("[mcp_servers.remote-docs]\nenabled = true\ndefault_tools_approval_mode = \"prompt\"\ndisabled_tools = [\"search\"]\ntools = { \"get.item\" = { approval_mode = \"approve\" } }"));
+        assert!(runtime_config.contains("[mcp_servers.local-tools]\nenabled = true\ntools = { \"search\" = { approval_mode = \"writes\" } }"));
+        let access = approvals.turn(false);
+        let thread = thread_config(&ThreadOptions { root: Path::new("/repo"), provider: "openai", model: "model", effort: "medium", mcp_url: "", developer_instructions: "", approvals: &approvals, access: &access, user_mcp_servers: &servers }, None, true);
+        assert_eq!(thread["config"]["mcp_servers"]["remote-docs"]["disabled_tools"], json!(["search"]));
+        assert_eq!(thread["config"]["mcp_servers"]["local-tools"]["tools"]["search"]["approval_mode"], "writes");
+        let replacement = McpServerSettings { url: "https://other.example.com/mcp".into(), ..remote };
+        assert_eq!(mcp_approval_config(&approvals, &replacement), json!({}));
         fs::remove_dir_all(home).unwrap();
     }
     #[test]

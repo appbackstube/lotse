@@ -170,7 +170,9 @@ Run `npm test`, `cargo test --manifest-path src-tauri/Cargo.toml --lib`, and `np
 
 **Settings → Approvals & Access** applies to all Codex chats, roles, and pipeline steps. Save when no turn is running; Lotse reloads the App Server so resumed chats use the changed MCP policy rather than a previously loaded one. Legacy approval choices are ignored. Defaults ask when needed, route requests to you, allow workspace writes in Default mode, restrict command network access, and retain Lotse’s built-in tool defaults.
 
-Approval prompts do not grant sandbox access. **Don’t request approval** means an action requiring approval cannot ask for it; it does not mean full access. A tool-level **Require confirmation** replaces any Lotse pre-allow for that tool. **Disable tool** removes it from the available tools. External MCP server policies are unchanged, and managed Codex requirements still apply.
+Approval prompts do not grant sandbox access. **Don’t request approval** means an action requiring approval cannot ask for it; it does not mean full access. A tool-level **Require confirmation** overrides the server default for that tool. **Disable tool** removes it from the available tools. **Pre-allow** skips Codex tool confirmation, not MCP server authorization or safeguards. Managed Codex requirements still apply.
+
+Each configured external MCP server keeps its existing default until you choose another. **Load tools** discovers available tools from enabled servers; sign in under **MCP servers** if needed, then refresh. Saved exceptions remain editable even when a server is offline or a tool is disabled. Rules are scoped to the server and its connection target, so switching to another endpoint does not carry over the previous approvals.
 
 **Custom profile** accepts multiple absolute file or folder paths with read, write, or block rules. Directory rules include descendants; a blocked path stays blocked even under a broader grant. Plan mode makes custom write rules read-only and preserves blocks. Network access is separate from file access and affects sandboxed commands, not provider or MCP connections.
 

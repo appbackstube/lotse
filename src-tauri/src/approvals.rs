@@ -18,6 +18,19 @@ pub(crate) struct ApprovalSettings {
     pub paths: Vec<PathRule>,
     pub server_default: Option<McpApproval>,
     pub tools: BTreeMap<String, ToolRule>,
+    pub external_servers: BTreeMap<String, ExternalMcpRules>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(default, rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct ExternalMcpRules {
+    pub binding: String,
+    pub server_default: Option<McpApproval>,
+    pub tools: BTreeMap<String, ToolRule>,
+}
+
+pub(crate) fn valid_mcp_tool_name(name: &str) -> bool {
+    !name.is_empty() && !name.chars().any(char::is_control)
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
@@ -131,6 +144,9 @@ impl ApprovalSettings {
     }
 
     pub fn validate(&mut self) -> Result<(), String> {
+        if self.external_servers.values().any(|rules| !rules.tools.keys().all(|name| valid_mcp_tool_name(name))) {
+            return Err("Choose valid MCP tool names.".into());
+        }
         if self.paths.len() > 100 {
             return Err("Use at most 100 path rules.".into());
         }
@@ -227,21 +243,37 @@ impl ApprovalSettings {
     }
 
     pub fn apply_mcp(&self, server: &mut Value) {
-        if let Some(default) = self.server_default {
-            server["default_tools_approval_mode"] = json!(default);
-            server["tools"] = json!({});
-        }
-        for (name, rule) in &self.tools {
-            if *rule == ToolRule::Disabled {
-                if let Some(disabled) = server["disabled_tools"].as_array_mut() {
-                    disabled.push(json!(name));
-                }
-                if let Some(tools) = server["tools"].as_object_mut() {
-                    tools.remove(name);
-                }
-            } else {
-                server["tools"][name]["approval_mode"] = json!(rule);
+        apply_mcp_rules(server, self.server_default, &self.tools);
+    }
+}
+
+impl ExternalMcpRules {
+    pub fn apply(&self, server: &mut Value) {
+        apply_mcp_rules(server, self.server_default, &self.tools);
+    }
+}
+
+fn apply_mcp_rules(server: &mut Value, server_default: Option<McpApproval>, rules: &BTreeMap<String, ToolRule>) {
+    if let Some(default) = server_default {
+        server["default_tools_approval_mode"] = json!(default);
+        server["tools"] = json!({});
+    }
+    for (name, rule) in rules {
+        if *rule == ToolRule::Disabled {
+            if server.get("disabled_tools").is_none() {
+                server["disabled_tools"] = json!([]);
             }
+            if let Some(disabled) = server["disabled_tools"].as_array_mut() {
+                let name = json!(name);
+                if !disabled.contains(&name) {
+                    disabled.push(name);
+                }
+            }
+            if let Some(tools) = server["tools"].as_object_mut() {
+                tools.remove(name);
+            }
+        } else {
+            server["tools"][name]["approval_mode"] = json!(rule);
         }
     }
 }

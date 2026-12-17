@@ -5946,6 +5946,12 @@ async fn save_approval_settings(settings: approvals::ApprovalSettings, app: AppH
     run_blocking(move || app.state::<AgentRuntime>().save_approval_settings(&app, settings)).await
 }
 
+#[tauri::command]
+async fn discover_approval_tools(app: AppHandle, window: WebviewWindow) -> Result<serde_json::Value, String> {
+    check_approval_settings_window(&window)?;
+    run_blocking(move || app.state::<AgentRuntime>().discover_approval_tools(&app)).await
+}
+
 fn check_approval_settings_window(window: &WebviewWindow) -> Result<(), String> {
     let url = window.url().map_err(|_| "Settings window is unavailable.")?;
     if !website_credentials::settings_origin(window.label(), &url, cfg!(debug_assertions)) {
@@ -7679,6 +7685,7 @@ pub fn run() {
             load_ai_settings,
             load_mcp_servers,
             load_approval_settings,
+            discover_approval_tools,
             save_approval_settings,
             save_mcp_servers,
             mcp_auth_statuses,
