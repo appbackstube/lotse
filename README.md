@@ -134,6 +134,8 @@ cargo test --manifest-path src-tauri/Cargo.toml --lib
 npm run build
 ```
 
+Run `npm run doctor` for an advisory React Doctor scan. It reports findings without blocking builds or releases, with remote scoring, telemetry, and dependency checks disabled. To focus on new findings compared with `main`, run `npm run doctor -- --scope changed --base main`.
+
 Lotse uses Tauri 2, React, TypeScript, and a Rust backend, with a bundled agent runtime. See the [testing reference](docs/REFERENCE.md#warning-checks) for browser, native WebKit, production, and OAuth integration checks.
 
 ## Documentation

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type Dispatch, type ReactNode, type RefObject, type SetStateAction } from "react";
+import { lazy, Suspense, useCallback, useEffect, useRef, useState, type Dispatch, type ReactNode, type RefObject, type SetStateAction } from "react";
 import { DragDropProvider, useDraggable, useDroppable, type DragEndEvent } from "@dnd-kit/react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
@@ -6,7 +6,8 @@ import { ask } from "@tauri-apps/plugin-dialog";
 import { ChevronDown, ChevronRight, Copy, Ellipsis, FilePlus2, FileText, Folder, FolderPlus, Pencil, RefreshCw, Trash2 } from "lucide-react";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { revealSearchSource } from "../spotlight";
-import { MarkdownEditor } from "@/components/MarkdownEditor";
+
+const MarkdownEditor = lazy(() => import("./MarkdownEditor").then((module) => ({ default: module.MarkdownEditor })));
 
 type Entry = { path: string; name: string; folder: boolean };
 type MemoryFile = { path: string; content: string; draft: string; revision: string };
@@ -282,7 +283,7 @@ export function MemoryWorkspace({ repositoryRoot, flushRef, openRef, visible, wo
       {workspaceErrorBanner}
       {error && <div role="alert" className="flex items-center justify-between gap-3 border-b border-[#482631] bg-[#25151b] px-5 py-2 text-sm text-[#FB7185]"><span>{error}</span>{file && !conflict && file.draft !== file.content && <button type="button" onClick={() => { setError(""); void saveRef.current(); }} className="quiet-button shrink-0">Retry</button>}</div>}
       {conflict && <div role="alert" className="flex items-center gap-3 border-b border-[#705d28] bg-[#292518] px-5 py-2 text-sm text-[#E8D888]"><span className="flex-1">An agent changed or moved this file. Your draft is preserved.</span><button type="button" className="quiet-button" onClick={() => { if (file) void navigator.clipboard.writeText(file.draft).catch((reason) => setError(errorText(reason))); }}>Copy draft</button><button type="button" className="quiet-button" onClick={() => { if (file) void ask("Discard your unsaved draft and load the agent's version?", { title: "Reload memory", kind: "warning", okLabel: "Reload", cancelLabel: "Keep draft" }).then((confirmed) => { if (confirmed) void loadFile(file.path); }); }}>Reload</button></div>}
-      {file ? <div className="min-h-0 flex-1 overflow-y-auto px-6 py-5"><div className="mx-auto max-w-[850px]" key={file.path}><MarkdownEditor value={file.draft} onChange={(draft) => { if (fileRef.current?.path === file.path) { setCurrent({ ...fileRef.current, draft }); setError(""); } }} placeholder="Write a memory…" contentClassName="chat-markdown memory-description-content" maxBytes={1_000_000} /></div></div> : <div className="grid flex-1 place-items-center text-sm text-[#7C9B88]">Select or create a Markdown file.</div>}
+      {file ? <div className="min-h-0 flex-1 overflow-y-auto px-6 py-5"><div className="mx-auto max-w-[850px]" key={file.path}><Suspense fallback={<div role="status" className="text-sm text-[#7C9B88]">Loading editor…</div>}><MarkdownEditor value={file.draft} onChange={(draft) => { if (fileRef.current?.path === file.path) { setCurrent({ ...fileRef.current, draft }); setError(""); } }} placeholder="Write a memory…" contentClassName="chat-markdown memory-description-content" maxBytes={1_000_000} /></Suspense></div></div> : <div className="grid flex-1 place-items-center text-sm text-[#7C9B88]">Select or create a Markdown file.</div>}
     </section>
   </>;
 }

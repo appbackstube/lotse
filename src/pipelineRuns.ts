@@ -43,7 +43,8 @@ export function updatePipelineMessage(key: string, runId: string, messageId: str
 export function observePipelineRun(run: PipelineRun, state: { activeMessageId?: string; starting: boolean; paused: boolean; queueIds: string[]; input?: unknown; approval?: unknown }) {
   const active = run.messages.find((m) => m.messageId === state.activeMessageId);
   const pending = run.messages.find((m) => m.status !== "completed");
-  const queued = run.messages.some((m) => state.queueIds.includes(m.messageId));
+  const queuedIds = new Set(state.queueIds);
+  const queued = run.messages.some((m) => queuedIds.has(m.messageId));
   const status: PipelineRunStatus = active ? state.approval ? "needsApproval" : state.input ? "needsInput" : "running"
     : !pending ? "completed" : state.starting ? "pending"
     : run.stopRequested ? run.messages.some((m) => m.status === "running") ? "paused" : "cancelled"

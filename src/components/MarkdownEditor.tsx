@@ -1,5 +1,6 @@
 import { Component, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { MDXEditor, codeBlockPlugin, codeMirrorPlugin, headingsPlugin, imagePlugin, linkPlugin, listsPlugin, markdownShortcutPlugin, quotePlugin, tablePlugin, thematicBreakPlugin, type MDXEditorMethods } from "@mdxeditor/editor";
+import "@mdxeditor/editor/style.css";
 import { Textarea } from "./ui/textarea";
 
 const markdownPastePattern = /(?:^|\n)\s{0,3}(?:#{1,6}\s|[-*+]\s|\d+[.)]\s|>\s|`{3}|~{3}|(?:---|\*\*\*|___)\s*(?:\n|$)|\|[^\n]*\|)|(?:\*\*|__|~~)[^\n]+?(?:\*\*|__|~~)|\[[^\]]+\]\([^)]+\)|`[^`\n]+`|(?:^|[\s(])(?:\*[^*\s\n][^*\n]*\*|_[^_\s\n][^_\n]*_)/;

@@ -59,12 +59,6 @@ import { Feedback } from "@dnd-kit/dom";
 import { pointerIntersection } from "@dnd-kit/collision";
 import { Combobox } from "@base-ui/react/combobox";
 import { Tabs } from "@base-ui/react/tabs";
-import { MergeView } from "@codemirror/merge";
-import { HighlightStyle, syntaxHighlighting } from "@codemirror/language";
-import { openSearchPanel, search, searchKeymap } from "@codemirror/search";
-import { Compartment, EditorState, RangeSetBuilder, type Extension } from "@codemirror/state";
-import { Decoration, EditorView, GutterMarker, gutter, gutterLineClass, keymap, lineNumbers } from "@codemirror/view";
-import { tags } from "@lezer/highlight";
 import { FitAddon } from "@xterm/addon-fit";
 import { Terminal as XtermTerminal } from "@xterm/xterm";
 import ReactMarkdown, { type Components } from "react-markdown";
@@ -75,7 +69,7 @@ import { Input } from "@/components/ui/input";
 import { Switch } from "@/components/ui/switch";
 import { Textarea } from "@/components/ui/textarea";
 import { TooltipProvider } from "@/components/ui/tooltip";
-import { MarkdownEditor } from "@/components/MarkdownEditor";
+import type { DiffNavigation } from "./components/CodeMirrorEditors";
 import { NewTaskButton } from "@/components/NewTaskButton";
 import { ChatGoalSettings } from "./components/ChatGoalSettings";
 import { defaultChatGoal, normalizeChatGoal } from "./chatGoal";
@@ -142,7 +136,6 @@ import {
   X,
 } from "lucide-react";
 import "@xterm/xterm/css/xterm.css";
-import "@mdxeditor/editor/style.css";
 import "./App.css";
 import { fileStore } from "./fileStore";
 import { loadArchivedTasks } from "./tasks";
@@ -161,12 +154,10 @@ import { loadTaskStatuses, reconcileTaskStatuses, resolveTaskStatus, saveTaskSta
 import { TaskStatusSettings } from "./components/TaskStatusSettings";
 import { finishSchedule, type PromptSchedule } from "./promptSchedules";
 import { chatQueueStorageKey, loadChatQueues, moveQueuedMessage, pauseRestoredChatQueues, saveChatQueues, type ChatQueues, type QueuedChatMessage } from "./chatQueue";
-import { isLargeCodeDocument } from "./codeMirror";
-import { findCodeLanguage } from "./codeLanguage";
 import { chatEfforts, chatConfigurationError, chatModelLabel, modelEfforts, normalizeChatDefaults, normalizeChatModelFavorites, validChatModel, type ChatModel, type ChatDefaults, type ChatEffort } from "./chatDefaults";
 import { loadTaskCommentSortDefault, saveTaskCommentSortDefault, sortTaskComments, taskCommentSortStorageKey, type TaskCommentSort } from "./tasks";
 import { applyChatEvent, AssistantSteerBoundary, carryReviewChat, finalizePlanOutput, mergeChatEntries, persistedChatEntries, type ChatTimelineEvent } from "./chatTimeline";
-import { diffChangeBlocks, isVeryLargeChangedFile, isVeryLargeDiff, parseAppliedDiff, unchangedLineCount, type DiffChangeBlock } from "./diff";
+import { diffChangeBlocks, isVeryLargeChangedFile, isVeryLargeDiff, parseAppliedDiff } from "./diff";
 import { defaultTaskColumnRatios, resizeTaskColumn, taskColumnPixels, type TaskColumnRatios, type TaskDivider } from "./taskColumns";
 import { parseFileReference, type FileReference } from "./fileReference";
 import { newPlaybook, normalizePlaybooks, playbookContent, preparePlaybookPrompt, renderPlaybookPrompt, type Playbook } from "./playbooks";
@@ -213,6 +204,12 @@ const TaskArchive = lazy(() => import("./components/TaskArchive"));
 const AgentsSettings = lazy(() => import("./components/AgentsSettings").then((module) => ({ default: module.AgentsSettings })));
 const UsageSettings = lazy(() => import("./components/UsageSettings").then((module) => ({ default: module.UsageSettings })));
 const PlaybooksSettings = lazy(() => import("./components/PlaybooksSettings").then((module) => ({ default: module.PlaybooksSettings })));
+const CodeMirrorReviewWorkspace = lazy(() => import("./components/CodeMirrorEditors").then((module) => ({ default: module.CodeMirrorReviewWorkspace })));
+const CodeMirrorFileEditor = lazy(() => import("./components/CodeMirrorEditors").then((module) => ({ default: module.CodeMirrorFileEditor })));
+const ChatCodeBlock = lazy(() => import("./components/CodeMirrorEditors").then((module) => ({ default: module.ChatCodeBlock })));
+const CodeMirrorFilePreview = lazy(() => import("./components/CodeMirrorEditors").then((module) => ({ default: module.CodeMirrorFilePreview })));
+const CodeMirrorTaskDiff = lazy(() => import("./components/CodeMirrorEditors").then((module) => ({ default: module.CodeMirrorTaskDiff })));
+const MarkdownEditor = lazy(() => import("./components/MarkdownEditor").then((module) => ({ default: module.MarkdownEditor })));
 const message = (reason: unknown) =>
   reason instanceof Error ? reason.message : String(reason);
 
@@ -376,7 +373,6 @@ type FileTree = { folders: Map<string, FileTree>; files: ChangedFile[] };
 type BranchTree = { folders: Map<string, BranchTree>; branches: string[] };
 type FileViewMode = "split" | "unified" | "edit";
 type DiffViewMode = Exclude<FileViewMode, "edit">;
-type DiffNavigation = { diff: FileDiff; index: number };
 type FileEditDraft = { path: string; original: string; content: string };
 type WorkspaceCache = { comparison: Comparison; review: ReviewSession | null; selectedFile: ChangedFile | null; viewMode: FileViewMode; expandedFolders: Set<string> };
 
@@ -618,136 +614,6 @@ function BranchTreeView({
   </>;
 }
 
-type ReviewCodeLine = { cell: DiffCell; side: CommentSide; kind: "context" | "added" | "removed" | "gap" };
-
-function reviewGap(diff: FileDiff, index: number): ReviewCodeLine[] {
-  const count = index > 0 ? unchangedLineCount(diff.hunks[index - 1], diff.hunks[index]) : 0;
-  return count ? [{ cell: { lineNumber: 0, text: `${count} unmodified lines` }, side: "compare", kind: "gap" }] : [];
-}
-
-function reviewUnifiedLines(diff: FileDiff): ReviewCodeLine[] {
-  return diff.hunks.flatMap((hunk, index) => [...reviewGap(diff, index), ...hunk.rows.flatMap((row): ReviewCodeLine[] => row.kind === "changed" ? [{ cell: row.old!, side: "base", kind: "removed" }, { cell: row.new!, side: "compare", kind: "added" }] : row.kind === "removed" ? [{ cell: row.old!, side: "base", kind: "removed" }] : [{ cell: row.new!, side: "compare", kind: row.kind }])]);
-}
-
-class ChangeMarker extends GutterMarker {
-  constructor(private readonly kind: ReviewCodeLine["kind"]) { super(); }
-  toDOM() { const marker = document.createElement("span"); marker.className = `cm-review-change-marker ${this.kind}`; return marker; }
-}
-
-class ReviewGutterMarker extends GutterMarker {
-  elementClass: string;
-  constructor(kind: ReviewCodeLine["kind"]) { super(); this.elementClass = `cm-review-gutter-${kind}`; }
-}
-
-function CodeMirrorReviewWorkspace({ mode, diff, changeBlocks, navigation, selection, onSelectLine }: {
-  mode: "split" | "unified"; diff: FileDiff; changeBlocks: DiffChangeBlock[]; navigation: DiffNavigation | null; selection: CodeSelection | null; onSelectLine: (side: CommentSide, cell: DiffCell, extend: boolean) => void;
-}) {
-  const host = useRef<HTMLDivElement>(null);
-  const viewRef = useRef<EditorView | MergeView | null>(null);
-  const selectionCompartment = useRef(new Compartment());
-  const onSelectLineRef = useRef(onSelectLine); onSelectLineRef.current = onSelectLine;
-  const baseLines = useMemo<ReviewCodeLine[]>(() => diff.hunks.flatMap((hunk, index) => [...reviewGap(diff, index), ...hunk.rows.flatMap((row) => row.old ? [{ cell: row.old, side: "base" as const, kind: row.kind === "changed" || row.kind === "removed" ? "removed" as const : "context" as const }] : [])]), [diff]);
-  const compareLines = useMemo<ReviewCodeLine[]>(() => diff.hunks.flatMap((hunk, index) => [...reviewGap(diff, index), ...hunk.rows.flatMap((row) => row.new ? [{ cell: row.new, side: "compare" as const, kind: row.kind === "changed" || row.kind === "added" ? "added" as const : "context" as const }] : [])]), [diff]);
-  const unifiedLines = useMemo(() => reviewUnifiedLines(diff), [diff]);
-  const documents = useMemo(() => ({ base: baseLines.map((line) => line.cell.text).join("\n"), compare: compareLines.map((line) => line.cell.text).join("\n"), unified: unifiedLines.map((line) => line.cell.text).join("\n") }), [baseLines, compareLines, unifiedLines]);
-  const largeFile = isLargeCodeDocument(mode === "unified" ? documents.unified : documents.base) || (mode === "split" && isLargeCodeDocument(documents.compare));
-  const language = useCodeMirrorLanguage(diff.path, false, !largeFile);
-  useEffect(() => {
-    if (!host.current) return;
-    const extensions = (lines: ReviewCodeLine[]) => {
-      const changeLines = [];
-      let lineStart = 0;
-      for (const line of lines) {
-        if (line.kind !== "context") changeLines.push(Decoration.line({ class: `cm-review-${line.kind}-line` }).range(lineStart));
-        lineStart += line.cell.text.length + 1;
-      }
-      const changeHighlights = changeLines.length ? [EditorView.decorations.of(Decoration.set(changeLines))] : [];
-      const gutterColors = new RangeSetBuilder<GutterMarker>();
-      let gutterStart = 0;
-      for (const line of lines) {
-        if (line.kind !== "context") gutterColors.add(gutterStart, gutterStart, new ReviewGutterMarker(line.kind));
-        gutterStart += line.cell.text.length + 1;
-      }
-      const changeGutter = gutter({ class: "cm-review-change-gutter", markers(view) { const markers = new RangeSetBuilder<GutterMarker>(); lines.forEach((line, index) => { if (line.kind === "added" || line.kind === "removed") markers.add(view.state.doc.line(index + 1).from, view.state.doc.line(index + 1).from, new ChangeMarker(line.kind)); }); return markers.finish(); } });
-      return [EditorState.readOnly.of(true), EditorView.editable.of(false), changeGutter, lineNumbers({ formatNumber: (number) => String(lines[number - 1]?.cell.lineNumber || "") }), gutterLineClass.of(gutterColors.finish()), selectionCompartment.current.of(EditorView.decorations.of(Decoration.none)), appliedDiffTheme, ...language, ...codeSearch, ...(largeFile ? [] : [EditorView.lineWrapping]), ...changeHighlights, EditorView.domEventHandlers({ mousedown(event, editor) { const position = editor.posAtCoords({ x: event.clientX, y: event.clientY }); const reviewLine = position === null ? null : lines[editor.state.doc.lineAt(position).number - 1]; if (reviewLine && reviewLine.kind !== "gap") onSelectLineRef.current(reviewLine.side, reviewLine.cell, event.shiftKey); return false; } })];
-    };
-    const view = mode === "unified"
-      ? new EditorView({ doc: documents.unified, extensions: extensions(unifiedLines), parent: host.current })
-      : new MergeView({ a: { doc: documents.base, extensions: extensions(baseLines) }, b: { doc: documents.compare, extensions: extensions(compareLines) }, parent: host.current, orientation: "a-b", gutter: false, diffConfig: largeFile ? { scanLimit: 200, timeout: 50 } : undefined });
-    viewRef.current = view;
-    const openSearch = (event: KeyboardEvent) => {
-      if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "f") {
-        event.preventDefault();
-        const editor = view instanceof MergeView ? (view.a.hasFocus ? view.a : view.b) : view;
-        editor.focus();
-        openSearchPanel(editor);
-      }
-    };
-    window.addEventListener("keydown", openSearch);
-    return () => { window.removeEventListener("keydown", openSearch); viewRef.current = null; view.destroy(); };
-  }, [baseLines, compareLines, documents, language, largeFile, mode, unifiedLines]);
-  useEffect(() => {
-    const view = viewRef.current;
-    if (!view) return;
-    const update = (editor: EditorView, lines: ReviewCodeLine[]) => {
-      const marks = [];
-      let from = 0;
-      for (const line of lines) {
-        if (selection?.filePath === diff.path && selection.side === line.side && selection.lines.some((item) => item.lineNumber === line.cell.lineNumber && item.text === line.cell.text)) marks.push(Decoration.line({ class: "cm-review-selected-line" }).range(from));
-        from += line.cell.text.length + 1;
-      }
-      editor.dispatch({ effects: selectionCompartment.current.reconfigure(EditorView.decorations.of(Decoration.set(marks))) });
-    };
-    if (view instanceof MergeView) { update(view.a, baseLines); update(view.b, compareLines); }
-    else update(view, unifiedLines);
-  }, [baseLines, compareLines, diff.path, mode, selection, unifiedLines]);
-  useEffect(() => {
-    if (navigation?.diff !== diff) return;
-    const block = changeBlocks[navigation.index];
-    const view = viewRef.current;
-    if (!block || !view) return;
-    const lines = mode === "unified" ? unifiedLines : block.side === "base" ? baseLines : compareLines;
-    const lineIndex = lines.findIndex((line) => line.side === block.side && line.cell.lineNumber === block.lineNumber);
-    if (lineIndex < 0) return;
-    const editor = view instanceof MergeView ? block.side === "base" ? view.a : view.b : view;
-    editor.dispatch({ effects: EditorView.scrollIntoView(editor.state.doc.line(lineIndex + 1).from, { y: "center" }) });
-  }, [baseLines, changeBlocks, compareLines, diff, mode, navigation, unifiedLines]);
-  return <div className="flex h-full min-h-0 flex-col bg-[#111A15]">{largeFile && <div role="status" className="shrink-0 border-b border-[#294536] bg-[#111A15] px-[18px] py-1.5 text-xs text-[#7C9B88]">Performance mode · wrapping is off for this large file.</div>}<div ref={host} className={`codemirror-review codemirror-diff codemirror-review-${mode} min-h-0 flex-1`} /></div>;
-}
-
-function CodeMirrorFileEditor({ path, content, onChange, onSave }: { path: string; content: string; onChange: (content: string) => void; onSave: () => void }) {
-  const host = useRef<HTMLDivElement>(null);
-  const documentRef = useRef(content);
-  const onChangeRef = useRef(onChange); onChangeRef.current = onChange;
-  const onSaveRef = useRef(onSave); onSaveRef.current = onSave;
-  const language = useCodeMirrorLanguage(path);
-  useEffect(() => {
-    if (!host.current) return;
-    const view = new EditorView({
-      doc: documentRef.current,
-      extensions: [lineNumbers(), appliedDiffTheme, ...codeSearch, keymap.of([{ key: "Mod-s", preventDefault: true, run: () => { onSaveRef.current(); return true; } }]), ...language, EditorView.lineWrapping, EditorView.updateListener.of((update) => { if (update.docChanged) { documentRef.current = update.state.doc.toString(); onChangeRef.current(documentRef.current); } })],
-      parent: host.current,
-    });
-    view.focus();
-    return () => view.destroy();
-  }, [content, language, path]);
-  return <div ref={host} className="codemirror-review codemirror-diff codemirror-file-editor h-full min-h-0 bg-[#111A15]" />;
-}
-
-function ChatCodeBlock({ code, language }: { code: string; language?: string }) {
-  const host = useRef<HTMLDivElement>(null);
-  const languageExtensions = useCodeMirrorLanguage(language ?? "", true);
-  useEffect(() => {
-    if (!host.current) return;
-    const view = new EditorView({
-      doc: code,
-      parent: host.current,
-      extensions: [EditorState.readOnly.of(true), EditorView.editable.of(false), lineNumbers(), appliedDiffTheme, ...languageExtensions],
-    });
-    return () => view.destroy();
-  }, [code, languageExtensions]);
-  return <div ref={host} className="chat-code-block codemirror-diff" aria-label={language ? `${language} code` : "Code"} />;
-}
 
 function ExternalLink({ href, children }: { href?: string; children?: ReactNode }) {
   return <a href={href} onClick={(event) => { event.preventDefault(); event.stopPropagation(); if (href) void openUrl(href); }}>{children}</a>;
@@ -818,7 +684,14 @@ const ChatMarkdown = memo(function ChatMarkdown({ text, onFileReference, onOpenT
   return useMemo(() => <ReactMarkdown remarkPlugins={[remarkGfm]} components={{
     table: ChatTable,
     pre: ({ children }) => <>{children}</>,
-    code: ({ className, children }) => { const language = /^language-(.+)$/.exec(className ?? "")?.[1]; const value = String(children); const code = value.replace(/\n$/, ""); return language?.toLowerCase() === "mermaid" ? <ChatMermaid code={code} fallback={<ChatCodeBlock code={code} language="mermaid" />} /> : language || value.endsWith("\n") ? <ChatCodeBlock code={code} language={language} /> : <code className={className}>{children}</code>; },
+    code: ({ className, children }) => {
+      const language = /^language-(.+)$/.exec(className ?? "")?.[1];
+      const value = String(children);
+      if (!language && !value.endsWith("\n")) return <code className={className}>{children}</code>;
+      const code = value.replace(/\n$/, "");
+      const block = <Suspense fallback={<pre className="chat-code-block overflow-x-auto"><code>{code}</code></pre>}><ChatCodeBlock code={code} language={language} /></Suspense>;
+      return language?.toLowerCase() === "mermaid" ? <ChatMermaid code={code} fallback={block} /> : block;
+    },
     a: ({ href, children }) => { const taskId = /^#task=([a-zA-Z0-9-]+)$/.exec(href ?? "")?.[1]; if (taskId) return <a href={href} onClick={(event) => { event.preventDefault(); onOpenTaskRef.current(taskId); }}>{children}</a>; const label = String(children ?? ""); const reference = parseFileReference(href ?? "") ?? parseFileReference(label); return reference ? <button type="button" className="chat-file-reference" onClick={() => onFileReferenceRef.current(reference)}>{children}</button> : <ExternalLink href={href}>{children}</ExternalLink>; },
   }}>{text}</ReactMarkdown>, [text]);
 });
@@ -854,58 +727,6 @@ function AppliedDiffs({ changes }: { changes: AppliedDiff[] }) {
   ))}</div>;
 }
 
-const appliedDiffTheme = EditorView.theme({
-  "&": { backgroundColor: "var(--ios-elevated-background)", color: "var(--ios-label)", fontSize: "13px" },
-  ".cm-gutters": { backgroundColor: "var(--ios-background)", color: "var(--ios-tertiary-label)", border: "0" },
-  ".cm-content": { fontFamily: "var(--font-mono)", lineHeight: "22px", padding: "8px 0" },
-  ".cm-cursor, .cm-dropCursor": { borderLeftColor: "var(--ios-label)" },
-  ".cm-line": { minHeight: "22px", padding: "0 10px" },
-}, { dark: true });
-
-const codeHighlightStyle = HighlightStyle.define([
-  { tag: [tags.keyword, tags.modifier, tags.controlKeyword, tags.definitionKeyword], class: "cm-code-keyword" },
-  { tag: [tags.typeName, tags.className, tags.function(tags.variableName), tags.function(tags.propertyName)], class: "cm-code-type" },
-  { tag: [tags.string, tags.character, tags.attributeValue, tags.regexp], class: "cm-code-string" },
-  { tag: [tags.number, tags.bool, tags.null, tags.atom], class: "cm-code-number" },
-  { tag: [tags.tagName, tags.attributeName], class: "cm-code-name" },
-  { tag: tags.operator, class: "cm-code-type" },
-  { tag: tags.comment, class: "cm-code-comment" },
-]);
-
-const codeHighlighting = syntaxHighlighting(codeHighlightStyle);
-const noCodeMirrorExtensions: Extension[] = [];
-const codeSearch = [search({ top: true }), keymap.of(searchKeymap)];
-
-function useCodeMirrorLanguage(value: string, byName = false, enabled = true) {
-  const [extensions, setExtensions] = useState<Extension[]>([codeHighlighting]);
-  useEffect(() => {
-    if (!enabled) return;
-    let current = true;
-    setExtensions([codeHighlighting]);
-    const language = findCodeLanguage(value, byName);
-    if (language) void language.load().then((support) => { if (current) setExtensions([support, codeHighlighting]); }).catch(() => {});
-    return () => { current = false; };
-  }, [byName, enabled, value]);
-  return enabled ? extensions : noCodeMirrorExtensions;
-}
-
-function CodeMirrorFilePreview({ path, content, line }: { path: string; content: string; line: number }) {
-  const host = useRef<HTMLDivElement>(null);
-  const language = useCodeMirrorLanguage(path);
-  useEffect(() => {
-    if (!host.current) return;
-    const doc = EditorState.create({ doc: content }).doc;
-    const target = doc.line(Math.min(line, doc.lines));
-    const view = new EditorView({
-      doc: content,
-      parent: host.current,
-      extensions: [EditorState.readOnly.of(true), EditorView.editable.of(false), lineNumbers(), appliedDiffTheme, ...codeSearch, ...language, EditorView.decorations.of(Decoration.set([Decoration.line({ class: "cm-reference-line" }).range(target.from)]))],
-    });
-    view.dispatch({ selection: { anchor: target.from }, effects: EditorView.scrollIntoView(target.from, { y: "center" }) });
-    return () => view.destroy();
-  }, [content, language, line]);
-  return <div ref={host} className="reference-code codemirror-diff h-full min-h-0" />;
-}
 
 function FileReferenceDialog({ reference, compareRef, onClose }: { reference: FileReference | null; compareRef: string | null; onClose: () => void }) {
   const [preview, setPreview] = useState<{ path: string; content: string } | null>(null);
@@ -920,13 +741,13 @@ function FileReferenceDialog({ reference, compareRef, onClose }: { reference: Fi
   return <Dialog open={!!reference} onOpenChange={(open) => { if (!open) onClose(); }}><DialogContent className="h-[85vh] w-[65vw] max-w-none sm:max-w-none grid-rows-[52px_minmax(0,1fr)] gap-0 overflow-hidden p-0">
     <header className="flex min-w-0 items-center gap-2 border-b border-[#294536] px-4 pr-12"><FileCode2 size={15} className="shrink-0 text-[#A3FF12]" /><DialogTitle className="truncate font-mono text-sm">{preview?.path ?? reference?.path}</DialogTitle>{reference && <span className="shrink-0 text-xs text-[#7C9B88]">Line {reference.line}</span>}</header>
     <DialogDescription className="sr-only">Repository file preview at the referenced line.</DialogDescription>
-    <div className="min-h-0 overflow-hidden bg-[#111A15]">{preview && reference ? <CodeMirrorFilePreview path={preview.path} content={preview.content} line={reference.line} /> : error ? <div className="grid h-full place-items-center p-8 text-center text-sm text-[#FB7185]">{error}</div> : <div className="grid h-full place-items-center"><LoaderCircle size={20} className="animate-spin text-[#7C9B88]" /></div>}</div>
+    <div className="min-h-0 overflow-hidden bg-[#111A15]">{preview && reference ? <Suspense fallback={<div role="status" className="grid h-full place-items-center text-sm text-[#7C9B88]">Loading file…</div>}><CodeMirrorFilePreview path={preview.path} content={preview.content} line={reference.line} /></Suspense> : error ? <div className="grid h-full place-items-center p-8 text-center text-sm text-[#FB7185]">{error}</div> : <div className="grid h-full place-items-center"><LoaderCircle size={20} className="animate-spin text-[#7C9B88]" /></div>}</div>
   </DialogContent></Dialog>;
 }
 
 const AppliedPatch = memo(function AppliedPatch({ path, kind, patch }: { path: string; kind: string; patch: string }) {
   const diff = useMemo(() => ({ path, oldPath: null, hunks: parseAppliedDiff(patch, kind) }), [path, kind, patch]);
-  return diff.hunks.length ? <CodeMirrorTaskDiff diff={diff} applied /> : <pre className="overflow-x-auto whitespace-pre p-2 font-mono text-xs">{patch}</pre>;
+  return diff.hunks.length ? <Suspense fallback={<div role="status" className="p-3 text-[#7C9B88]">Loading diff…</div>}><CodeMirrorTaskDiff diff={diff} applied /></Suspense> : <pre className="overflow-x-auto whitespace-pre p-2 font-mono text-xs">{patch}</pre>;
 });
 
 
@@ -1031,6 +852,8 @@ function ChatToolActivity({ tool }: { tool: NonNullable<ChatMessage["tool"]> }) 
   </div>;
 }
 
+const emptyAssetIds: string[] = [];
+
 function AiChatPanel({
   messages,
   draft,
@@ -1057,7 +880,7 @@ function AiChatPanel({
   error,
   images,
   taskAssets = [],
-  selectedAssetIds = [],
+  selectedAssetIds = emptyAssetIds,
   onToggleTaskAsset,
   onDraftChange,
   onModelChange,
@@ -1344,6 +1167,7 @@ function AiChatPanel({
   const manualMessages = queuedMessages.filter((item) => !item.pipeline);
   const emptyCenteredChat = centered && !messages.length && !running && !queuedMessages.length && !variablePrompt && !agentInput && !agentApproval;
   const availableFavoriteModels = favoriteModels.filter((id) => models.some((entry) => entry.model === id));
+  const selectedAssetIdSet = useMemo(() => new Set(selectedAssetIds), [selectedAssetIds]);
 
   return (
     <aside className={`ios-chat-panel relative flex min-h-0 flex-1 flex-col bg-[#050807] ${zenMode ? "border-0" : "border-l border-[#294536]"}`}>
@@ -1485,7 +1309,7 @@ function AiChatPanel({
           {voice.bar}
           <div hidden={voice.busy}>
           <ChatUploads images={images} removable onRemove={onRemoveImage} />
-          <ChatAssetNames attachments={taskAssets.filter((asset) => selectedAssetIds.includes(asset.id)).map((asset) => ({ kind: "taskAsset", id: asset.id, name: asset.name, image: asset.image }))} />
+          <ChatAssetNames attachments={taskAssets.filter((asset) => selectedAssetIdSet.has(asset.id)).map((asset) => ({ kind: "taskAsset", id: asset.id, name: asset.name, image: asset.image }))} />
           <Textarea
             ref={draftField}
             value={composerDraft}
@@ -1533,7 +1357,7 @@ function AiChatPanel({
                       {!playbooks.length && <p className="px-3 py-5 text-center text-xs text-[#7C9B88]">No saved playbooks</p>}
                     </div>
                   </> : <div className="max-h-64 overflow-y-auto">
-                    {taskAssets.map((asset) => <button key={asset.id} type="button" role="checkbox" aria-checked={selectedAssetIds.includes(asset.id)} onClick={() => onToggleTaskAsset?.(asset.id)} className="model-picker-item flex w-full items-center gap-2 rounded px-2 py-1.5 text-left text-sm"><span className="grid size-4 shrink-0 place-items-center">{selectedAssetIds.includes(asset.id) && <Check size={14} />}</span><span className="truncate">{asset.name}</span></button>)}
+                    {taskAssets.map((asset) => <button key={asset.id} type="button" role="checkbox" aria-checked={selectedAssetIdSet.has(asset.id)} onClick={() => onToggleTaskAsset?.(asset.id)} className="model-picker-item flex w-full items-center gap-2 rounded px-2 py-1.5 text-left text-sm"><span className="grid size-4 shrink-0 place-items-center">{selectedAssetIdSet.has(asset.id) && <Check size={14} />}</span><span className="truncate">{asset.name}</span></button>)}
                   </div>}
                 </>}
               </PopoverContent>
@@ -1862,7 +1686,7 @@ function TaskDescriptionEditor({ value, onChange, github }: { value: string; onC
     if (editing && !event.currentTarget.contains(event.relatedTarget)) finishEditing();
   }}>
     {editing ? <>
-      <MarkdownEditor value={draft} onChange={change} imagePreviewHandler={imagePreviewHandler} overlayContainer={overlayContainer} placeholder="What needs to be done?" contentClassName="chat-markdown task-description-content" maxLength={20_000} />
+      <Suspense fallback={<div role="status" className="text-sm text-[#7C9B88]">Loading editor…</div>}><MarkdownEditor value={draft} onChange={change} imagePreviewHandler={imagePreviewHandler} overlayContainer={overlayContainer} placeholder="What needs to be done?" contentClassName="chat-markdown task-description-content" maxLength={20_000} /></Suspense>
       <div className="flex justify-end"><button type="button" aria-label="Save description" onClick={finishEditing} className="quiet-button px-3 py-1 text-xs">Save</button></div>
     </> : <div className="chat-markdown task-description-content" tabIndex={0} aria-label="Description; press Enter to edit" title="Double-click or press Enter to edit" onDoubleClick={(event) => { if (!(event.target as HTMLElement).closest('a, button, input')) startEditing(); }} onKeyDown={(event) => { if (event.target === event.currentTarget && (event.key === "Enter" || event.key === " ")) { event.preventDefault(); startEditing(); } }}>
       {draft ? <ReactMarkdown remarkPlugins={[remarkGfm]} rehypePlugins={[taskDescriptionImages]} urlTransform={taskDescriptionUrl} components={descriptionComponents}>{draft}</ReactMarkdown> : <span className="text-[#7C9B88]">What needs to be done?</span>}
@@ -2061,36 +1885,6 @@ function TaskDetailsPanel({ task, commentDrafts, commentSortDefault, active, bra
   </section>;
 }
 
-function CodeMirrorTaskDiff({ diff, applied = false }: { diff: FileDiff; applied?: boolean }) {
-  const host = useRef<HTMLDivElement>(null);
-  const lines = useMemo(() => reviewUnifiedLines(diff), [diff]);
-  const language = useCodeMirrorLanguage(diff.path);
-  useEffect(() => {
-    if (!host.current) return;
-    const decorations = [];
-    const colors = new RangeSetBuilder<GutterMarker>();
-    let from = 0;
-    for (const line of lines) {
-      if (line.kind !== "context") {
-        decorations.push(Decoration.line({ class: `cm-review-${line.kind}-line` }).range(from));
-        colors.add(from, from, new ReviewGutterMarker(line.kind));
-      }
-      from += line.cell.text.length + 1;
-    }
-    const view = new EditorView({
-      doc: lines.map((line) => line.cell.text).join("\n"),
-      parent: host.current,
-      extensions: [EditorState.readOnly.of(true), EditorView.editable.of(false), lineNumbers({ formatNumber: (number) => String(lines[number - 1]?.cell.lineNumber || "") }), gutterLineClass.of(colors.finish()), appliedDiffTheme, ...language, ...(applied ? [] : [EditorView.lineWrapping]), EditorView.decorations.of(Decoration.set(decorations))],
-    });
-    if (applied) {
-      view.scrollDOM.tabIndex = 0;
-      view.scrollDOM.setAttribute("role", "region");
-      view.scrollDOM.setAttribute("aria-label", "Applied diff");
-    }
-    return () => view.destroy();
-  }, [applied, language, lines]);
-  return <div ref={host} className={`codemirror-diff ${applied ? "applied-diff" : "codemirror-task-diff"}`} />;
-}
 
 const taskChangesCache = new Map<string, TaskChanges>();
 type TaskChangeKind = "staged" | "unstaged" | "commit";
@@ -2270,7 +2064,7 @@ function TaskChangesPanel({ task, repository, model, revision, active, taskRunni
     const cached = diffs[key];
     const result = cached?.snapshot === diffSnapshot(file) ? cached : undefined;
     return <div key={key} className="task-changes-file"><button type="button" aria-expanded={expandedFiles.has(key)} onClick={() => toggleFile(file, key)} className="task-changes-file-toggle"><ChevronRight size={14} className={`shrink-0 transition-transform ${expandedFiles.has(key) ? "rotate-90" : ""}`} /><FileCode2 size={14} className="shrink-0 text-[#7C9B88]" /><span className="min-w-0 flex-1 truncate font-medium" title={file.oldPath ? `${file.oldPath} → ${file.path}` : file.path}>{file.path}</span><span className="task-changes-status">{kind === "staged" ? "Staged" : kind === "unstaged" ? "Unstaged" : { added: "Added", modified: "Modified", deleted: "Deleted", renamed: "Renamed" }[file.status]}</span><span className="shrink-0 font-mono">{file.binary ? <span className="text-[#7C9B88]">Binary</span> : <><span className="ios-tree-additions">+{file.additions ?? 0}</span> <span className="ios-tree-deletions">−{file.deletions ?? 0}</span></>}</span></button>
-      {expandedFiles.has(key) && <div className="diff-content border-t border-[#294536] bg-[#0B110E]"><p className="task-changes-diff-basis">{kind === "staged" ? "HEAD → Index" : kind === "unstaged" ? "Index → Working tree" : commitBase}</p>{file.binary ? <p className="p-3 text-[#7C9B88]">Binary change</p> : !result ? <p className="p-3 text-[#7C9B88]">Loading diff…</p> : "error" in result ? <p role="alert" className="p-3 text-[#FB7185]">{result.error}</p> : <CodeMirrorTaskDiff diff={result.diff} />}</div>}
+      {expandedFiles.has(key) && <div className="diff-content border-t border-[#294536] bg-[#0B110E]"><p className="task-changes-diff-basis">{kind === "staged" ? "HEAD → Index" : kind === "unstaged" ? "Index → Working tree" : commitBase}</p>{file.binary ? <p className="p-3 text-[#7C9B88]">Binary change</p> : !result ? <p className="p-3 text-[#7C9B88]">Loading diff…</p> : "error" in result ? <p role="alert" className="p-3 text-[#FB7185]">{result.error}</p> : <Suspense fallback={<div role="status" className="p-3 text-[#7C9B88]">Loading diff…</div>}><CodeMirrorTaskDiff diff={result.diff} /></Suspense>}</div>}
     </div>;
   };
   return <aside className="task-changes-panel flex h-full min-h-0 min-w-0 flex-col overflow-hidden border-l border-[#294536] bg-[#0B110E]" aria-label="Task changes">
@@ -2465,6 +2259,7 @@ function App() {
   const [defaultAgentId, setDefaultAgentId] = useState(() => fileStore.getItem(defaultAgentStorageKey) ?? "");
   const defaultAgent = agents.find((agent) => agent.id === defaultAgentId) ?? null;
   const [favoriteModels, setFavoriteModels] = useState(storedChatModelFavorites);
+  const favoriteModelIds = useMemo(() => new Set(favoriteModels), [favoriteModels]);
   const [commitMessageModel, setCommitMessageModel] = useState(storedCommitMessageModel);
   const [autoClearChatAfterCommit, setAutoClearChatAfterCommit] = useState(() => fileStore.getItem(autoClearChatAfterCommitStorageKey) === "true");
   const [autoOpenEditedFile, setAutoOpenEditedFile] = useState(
@@ -3677,11 +3472,15 @@ function App() {
   }, [comparison, filter]);
   const fileTree = useMemo(() => buildFileTree(visibleFiles), [visibleFiles]);
   const approvedFiles = useMemo(
-    () => new Set(comparison?.files
-      .filter((file) => review?.approvedFiles.includes(file.path)
-        && (review.approvedFileSnapshots?.[file.path] === file.snapshotId
-          || review.approvedSnapshotId === comparison.snapshotId))
-      .map((file) => file.path) ?? []),
+    () => {
+      if (!comparison || !review?.approvedFiles.length) return new Set<string>();
+      const approvedPaths = new Set(review.approvedFiles);
+      return new Set(comparison.files
+        .filter((file) => approvedPaths.has(file.path)
+          && (review.approvedFileSnapshots?.[file.path] === file.snapshotId
+            || review.approvedSnapshotId === comparison.snapshotId))
+        .map((file) => file.path));
+    },
     [comparison, review],
   );
   const fileEditDirty = !!fileEditDraft && fileEditDraft.content !== fileEditDraft.original;
@@ -3926,8 +3725,9 @@ function App() {
       }
       const resetApprovals = nextReview.approvedSnapshotId === result.snapshotId;
       if (nextReview.approvedSnapshotId === result.snapshotId) {
+        const approvedPaths = new Set(nextReview.approvedFiles);
         nextReview.approvedFileSnapshots = Object.fromEntries(result.files
-          .filter((file) => nextReview.approvedFiles.includes(file.path))
+          .filter((file) => approvedPaths.has(file.path))
           .map((file) => [file.path, file.snapshotId]));
         nextReview.approvedSnapshotId = null;
       }
@@ -4092,9 +3892,10 @@ function App() {
   const workspaceOperationBusy = !!taskGitAction || commitRunning || commitGenerating || runStatus === "running" || runStatus === "stopping" || branchSwitching || branchesFetching || branchPulling || branchPushing;
   const branchActionBusy = workspaceOperationBusy || aiChatRunning || Object.values(taskRuns).some((run) => run.mode === "default");
   const branchFilterTerm = branchFilter.trim().toLowerCase();
+  const localBranchNames = useMemo(() => new Set(branchRefs?.refs), [branchRefs?.refs]);
   const localBranches = (branchRefs?.refs ?? []).filter((branch) => branch.toLowerCase().includes(branchFilterTerm));
   const remoteBranches = (branchRefs?.remoteRefs ?? []).filter((branch) =>
-    !branchRefs?.refs.includes(branch.slice("origin/".length)) && branch.toLowerCase().includes(branchFilterTerm),
+    !localBranchNames.has(branch.slice("origin/".length)) && branch.toLowerCase().includes(branchFilterTerm),
   );
   const localBranchTree = buildBranchTree(localBranches);
   const remoteBranchTree = buildBranchTree(remoteBranches, "origin/");
@@ -5858,20 +5659,20 @@ function App() {
         action: () => { void (async () => {
           setWorktreeCleanupBusy(true);
           let removed = 0;
-          const removedIds: string[] = [];
+          const removedIds = new Set<string>();
           try {
             for (const id of ids) {
               if (repositoryRef.current?.rootPath !== rootPath) throw new Error("The open repository changed. Run cleanup again.");
               if (currentTaskIds().has(id)) continue;
               await invoke("delete_task_worktree", { taskId: id });
               removed++;
-              removedIds.push(id);
+              removedIds.add(id);
             }
             setWorktreeCleanupStatus({ message: `Removed ${removed} orphaned worktree${removed === 1 ? "" : "s"}.`, error: false });
           } catch (reason) {
             setWorktreeCleanupStatus({ message: `Removed ${removed} worktree${removed === 1 ? "" : "s"}. Cleanup stopped: ${message(reason)}`, error: true });
           } finally {
-            setTaskTerminals((current) => current.filter((terminal) => !terminal.taskId || !removedIds.includes(terminal.taskId)));
+            setTaskTerminals((current) => current.filter((terminal) => !terminal.taskId || !removedIds.has(terminal.taskId)));
             setWorktreeCleanupBusy(false);
           }
         })(); },
@@ -6114,7 +5915,10 @@ function App() {
   const isTaskFilterActive = !!taskFilter.trim();
   const filteredTasks = useMemo(() => parsedTaskFilter.error ? [] : tasks.filter((task) => matchesTaskFilter(task, parsedTaskFilter.conditions, boardStatusColumns)), [tasks, parsedTaskFilter, boardStatusColumns]);
   const filteredTaskIds = useMemo(() => isTaskFilterActive ? new Set(filteredTasks.map((task) => task.id)) : undefined, [filteredTasks, isTaskFilterActive]);
-  const filteredBoardGroups = useMemo(() => boardGroups.map((group) => ({ ...group, tasks: group.tasks.filter((task) => filteredTasks.includes(task)) })), [boardGroups, filteredTasks]);
+  const filteredBoardGroups = useMemo(() => {
+    const includedTasks = new Set(filteredTasks);
+    return boardGroups.map((group) => ({ ...group, tasks: group.tasks.filter((task) => includedTasks.has(task)) }));
+  }, [boardGroups, filteredTasks]);
   const renderStatusOptions = (status: TaskBoardStatus, label: string) => {
     const ids = statusDeletionIds.get(status)!;
     const columnTasks = boardGroups.find((group) => group.status === status)?.tasks ?? [];
@@ -7049,7 +6853,7 @@ function App() {
                   <div className="mt-5">
                     <h3 className="font-semibold text-[#E8FFF0]">Favorite models</h3>
                     <p className="mt-1 text-sm text-[#7C9B88]">Quickly select these models from the chat composer.</p>
-                    <div className="mt-4 max-w-sm"><ModelPicker value="" models={chatModels.filter((entry) => !favoriteModels.includes(entry.model))} onChange={(id) => setFavoriteModels((current) => current.includes(id) ? current : [...current, id])} className="h-9 w-full rounded-md border border-[#294536] bg-[#050807] px-3 text-[#E8FFF0] outline-none focus:border-[var(--ios-label)]" ariaLabel="Add favorite model" /></div>
+                    <div className="mt-4 max-w-sm"><ModelPicker value="" models={chatModels.filter((entry) => !favoriteModelIds.has(entry.model))} onChange={(id) => setFavoriteModels((current) => current.includes(id) ? current : [...current, id])} className="h-9 w-full rounded-md border border-[#294536] bg-[#050807] px-3 text-[#E8FFF0] outline-none focus:border-[var(--ios-label)]" ariaLabel="Add favorite model" /></div>
                     {favoriteModels.length > 0 && <div className="mt-3 max-w-sm divide-y divide-[var(--ios-separator)] rounded-md border border-[#294536]">
                       {favoriteModels.map((id) => <div key={id} className="flex min-h-10 items-center gap-2 px-3 text-sm font-normal text-[#E8FFF0]"><span className="min-w-0 flex-1 truncate" title={id}>{chatModelLabel(id, chatModels)}</span><button type="button" onClick={() => setFavoriteModels((current) => current.filter((value) => value !== id))} aria-label={`Remove ${chatModelLabel(id, chatModels)} from favorites`} className="grid size-7 shrink-0 place-items-center rounded text-[#7C9B88] hover:bg-[var(--ios-fill)] hover:text-[#E8FFF0]"><X size={14} /></button></div>)}
                     </div>}
@@ -7429,18 +7233,20 @@ function App() {
                     </div>
                   </div>
                 ) : fileViewMode === "edit" ? (
-                  fileEditLoading || fileEditDraft?.path !== selectedFile.path ? <div className="grid h-full place-items-center text-sm text-[#7C9B88]">Loading file…</div> : <CodeMirrorFileEditor key={`${fileEditDraft.path}:${fileEditRevision}`} path={fileEditDraft.path} content={fileEditDraft.original} onChange={(content) => setFileEditDraft((current) => current ? { ...current, content } : null)} onSave={() => void saveCurrentFileEdit()} />
+                  fileEditLoading || fileEditDraft?.path !== selectedFile.path ? <div className="grid h-full place-items-center text-sm text-[#7C9B88]">Loading file…</div> : <Suspense fallback={<div role="status" className="grid h-full place-items-center text-sm text-[#7C9B88]">Loading file…</div>}><CodeMirrorFileEditor key={`${fileEditDraft.path}:${fileEditRevision}`} path={fileEditDraft.path} content={fileEditDraft.original} onChange={(content) => setFileEditDraft((current) => current ? { ...current, content } : null)} onSave={() => void saveCurrentFileEdit()} /></Suspense>
                 ) : largeDiff ? (
                   <div role="status" className="grid h-full place-items-center p-8 text-center text-sm text-[#7C9B88]">Large diff hidden.</div>
                 ) : diff ? (
-                  <CodeMirrorReviewWorkspace
-                    mode={fileViewMode}
-                    diff={diff}
-                    changeBlocks={changeBlocks}
-                    navigation={activeChangeNavigation}
-                    selection={selection}
-                    onSelectLine={selectLine}
-                  />
+                  <Suspense fallback={<div role="status" className="grid h-full place-items-center text-sm text-[#7C9B88]">Loading diff…</div>}>
+                    <CodeMirrorReviewWorkspace
+                      mode={fileViewMode}
+                      diff={diff}
+                      changeBlocks={changeBlocks}
+                      navigation={activeChangeNavigation}
+                      selection={selection}
+                      onSelectLine={selectLine}
+                    />
+                  </Suspense>
                 ) : (
                   <div className="grid h-full place-items-center text-sm text-[#7C9B88]">No text diff</div>
                 )}
