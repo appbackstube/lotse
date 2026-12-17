@@ -1,6 +1,17 @@
+import { fileStore } from "./fileStore";
+
 export const maxTaskContinuations = 3;
 export const completionThresholdKey = "chaoticreview.jev-confidence-threshold";
 export const defaultCompletionThreshold = 80;
+const completionDefaultKey = "chaoticreview.jev-enabled-by-default";
+
+export function loadCompletionDefault(): boolean {
+  return fileStore.getItem(completionDefaultKey) === "true";
+}
+
+export function saveCompletionDefault(enabled: boolean): void {
+  fileStore.setItem(completionDefaultKey, String(enabled));
+}
 
 const choiceLabels = { complete: "Complete", continue: "Work remains", blocked: "Blocked", uncertain: "Unclear" };
 export type CompletionDecision = { choice: keyof typeof choiceLabels; confidence: number | null };

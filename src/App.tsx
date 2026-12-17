@@ -34,7 +34,7 @@ import { applyTaskSandboxUpdate } from "./taskSandbox";
 import { useVoiceMessage } from "./components/VoiceMessage";
 import { insertComposerTranscript } from "./composerTranscript";
 import { VoiceSettings, voiceAutoSendKey } from "./components/VoiceSettings";
-import { completionThresholdKey, defaultCompletionThreshold, parseCompletionThreshold, taskCompletionContext, taskCompletionOutcome, type CompletionDecision } from "./taskCompletion";
+import { completionThresholdKey, defaultCompletionThreshold, loadCompletionDefault, parseCompletionThreshold, taskCompletionContext, taskCompletionOutcome, type CompletionDecision } from "./taskCompletion";
 import { MeetingNotesSettings } from "./components/MeetingNotesSettings";
 import { playSpeech, readCompletedResponse, stopAutomaticSpeech, stopChatSpeech, stopSpeech, useSpeechPlayback } from "./speech";
 import { WebsiteCredentialsSettings } from "./components/WebsiteCredentialsSettings";
@@ -2397,7 +2397,7 @@ function App() {
   const githubInbox = useGitHubInbox({
     rootPath: repository?.rootPath, ready: !!repository && taskStorageRoot === repository.rootPath, tasks, setTasks,
     makeTask: (item) => normalizeTask({ id: crypto.randomUUID(), title: item.title, ...taskLocationFields(taskLocationDefault, repository ? loadDefaultBranchStart(repository.rootPath) : null),
-      chatMode: "default", chatAgent: defaultAgent, ...agentChatConfig(defaultAgent) }, chatDefaults)!,
+      chatMode: "default", chatAgent: defaultAgent, ...agentChatConfig(defaultAgent), verifyCompletion: loadCompletionDefault() }, chatDefaults)!,
   });
   const [selectedTaskId, setSelectedTaskId] = useState<string | null>(null);
 
@@ -4654,7 +4654,7 @@ function App() {
     const chatMode = "default";
     const now = Date.now();
     const task: RepositoryTask = { id: crypto.randomUUID(), createdAt: now, updatedAt: now, title, description: draft?.description ?? "", customFields: {}, startDate: null, deadline: null, parentId, color: "clear", ...taskStatusFields(resolveTaskStatus(taskStatuses, boardStatus)), attachments: [], assets: [], comments: [], chatMessages: [], agentThreadId: null, chatAgent: defaultAgent, planReady: false, unreadAgentResult: false, chatMode, chatModel: chatDefaults[chatMode].model, chatEffort: chatDefaults[chatMode].effort, ...agentChatConfig(defaultAgent), ...taskLocationFields(taskLocationDefault, repositoryRoot ? loadDefaultBranchStart(repositoryRoot) : null), worktree: null, started: false };
-    return task;
+    return loadCompletionDefault() ? { ...task, verifyCompletion: true } : task;
   };
 
   const createTask = (parentId: string | null, boardStatus: TaskBoardStatus, draft?: Pick<RepositoryTask, "title" | "description">) => {

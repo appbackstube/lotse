@@ -97,6 +97,7 @@ struct FrontendStorage {
 fn is_zero(number: &u64) -> bool { *number == 0 }
 
 const TASK_STORAGE_PREFIX: &str = "chaoticreview.repository-tasks:";
+const JEV_DEFAULT_KEY: &str = "chaoticreview.jev-enabled-by-default";
 const MAX_TASK_NUMBER: u64 = 9_007_199_254_740_991;
 
 fn repository_tasks_file(storage_path: &Path, root: &str) -> Result<PathBuf, String> {
@@ -260,11 +261,14 @@ fn merge_task_changes(mut saved: Vec<Value>, base: &[Value], incoming: &[Value])
     saved
 }
 
-fn append_legacy_repository_task(path: &Path, root: &str, task: Value) -> Result<(SavedRepositoryTasks, Value), String> {
+fn append_legacy_repository_task(path: &Path, root: &str, mut task: Value) -> Result<(SavedRepositoryTasks, Value), String> {
     let raw = read_repository_tasks(path, root)?;
     let mut tasks = parse_task_list(raw.as_deref().unwrap_or("[]"))?;
     if task["parentId"].as_str().is_some_and(|parent| !tasks.iter().any(|entry| stored_task_id(entry) == Some(parent))) {
         return Err("Parent task not found. Read tasks again.".into());
+    }
+    if read_frontend_storage(path)?.values.get(JEV_DEFAULT_KEY).is_some_and(|value| value == "true") {
+        task["verifyCompletion"] = Value::Bool(true);
     }
     tasks.push(task);
     let saved = write_repository_tasks(path, root, &serde_json::json!(tasks).to_string())?;
@@ -7954,6 +7958,9 @@ mod tests {
     fn legacy_task_creation_keeps_defaults_when_numbered() {
         let directory = std::env::temp_dir().join(format!("lotse-task-defaults-{}", agent_id().unwrap()));
         let path = directory.join("storage.json");
+        let mut storage = FrontendStorage::default();
+        storage.values.insert(JEV_DEFAULT_KEY.into(), "true".into());
+        write_frontend_storage(&path, &storage).unwrap();
         let defaults = serde_json::json!({
             "chatAgent": { "id":"role", "title":"Reviewer", "prompt":"Review", "modelConfig":{"model":"openai/gpt-6.2-sol","effort":"medium"} },
             "location":"worktree", "worktreeStart":{"kind":"remote","branch":"origin/main"}
@@ -7969,6 +7976,7 @@ mod tests {
         }
         assert_eq!(saved["chatModel"], defaults["chatAgent"]["modelConfig"]["model"]);
         assert_eq!(saved["chatEffort"], "medium");
+        assert_eq!(saved["verifyCompletion"], true);
         fs::remove_dir_all(directory).unwrap();
     }
 

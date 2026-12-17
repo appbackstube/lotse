@@ -185,11 +185,15 @@ try {
   check(active()?.querySelectorAll(".usage-card strong")[0].textContent === "1", "Period must filter the overview");
   await click(nav("Providers and Credentials"));
   check(active()?.querySelector<HTMLInputElement>("#voice-key")?.placeholder === "Key configured", "Providers and Credentials must show the existing shared Voice and Jev key without revealing it");
+  check(control("Enable Jev by default")?.getAttribute("aria-checked") === "false", "Jev must be off by default without a saved preference");
+  await click(control("Enable Jev by default"));
+  check(storage["chaoticreview.jev-enabled-by-default"] === "true", "Enabling the Jev default must persist it");
   const provider = control("Provider display name") as HTMLInputElement;
   await change(provider, "Draft provider");
   await click(nav("General"));
   await click(nav("Providers and Credentials"));
   check(provider.value === "Draft provider", "Provider draft lost during navigation");
+  check(control("Enable Jev by default")?.getAttribute("aria-checked") === "true", "The saved Jev default must survive reopening the page");
   check(document.activeElement === document.querySelector('.settings-page-title'), "Page navigation must focus its heading");
   const search = control("Search settings") as HTMLInputElement;
   await change(search, "  KEYCHAIN  ");
@@ -315,6 +319,8 @@ try {
   const createdTask = JSON.parse(storage[taskStorageKey(repo.rootPath)]).find((task: any) => task.title === "Custom workflow task");
   check(createdTask?.manualStatus === qa.id, "New tasks must keep their custom status");
   check(createdTask?.worktreeStart?.kind === "remote" && createdTask.worktreeStart.branch === "origin/main", "New tasks must inherit the configured branch start");
+  check(createdTask?.verifyCompletion === true, "New tasks must inherit the enabled Jev default");
+  check(!JSON.parse(storage[taskStorageKey(repo.rootPath)]).find((task: any) => task.id === "existing").verifyCompletion, "Changing the Jev default must leave existing tasks alone");
   await click(control("Settings")); await click(nav("Tasks"));
   check(statusNames()[4] === "Quality assurance", "Reopening settings must preserve custom status order");
   await click(control("Delete Quality assurance"));
@@ -396,6 +402,9 @@ try {
   };
   await chooseAgent(agent.title);
   check(storage[defaultAgentStorageKey] === agent.id, "Default agent selection must persist");
+  await click(nav("Providers and Credentials"));
+  await click(control("Enable Jev by default"));
+  check(storage["chaoticreview.jev-enabled-by-default"] === "false", "Disabling the Jev default must persist it");
   await click(control("Close settings"));
   check(control("Agent role")?.textContent === "None", "Changing defaults must preserve the current review role");
   await click([...document.querySelectorAll<HTMLElement>('button')].find((item) => item.textContent?.trim() === "Tasks"));
@@ -411,7 +420,9 @@ try {
   check(tasks.find((task: any) => task.id === "existing").chatAgent === null, "Existing tasks must keep their role");
   for (const title of ["With default agent", "From MCP"]) {
     check(tasks.find((task: any) => task.title === title)?.chatAgent?.prompt === agent.prompt, "New tasks must inherit the default agent prompt");
+    check(!tasks.find((task: any) => task.title === title)?.verifyCompletion, "New tasks must inherit the disabled Jev default");
   }
+  check(tasks.find((task: any) => task.id === createdTask.id)?.verifyCompletion === true, "Disabling the default must leave previously enabled tasks alone");
   await act(async () => root.render(null));
   await act(async () => root.render(<App />)); await settle();
   check(control("Agent role")?.textContent === agent.title, "New reviews must inherit the saved default after remounting");

@@ -8,6 +8,13 @@ const { loadArchivedTasks } = await import("../src/tasks.ts");
 Object.assign(fileStore, { keys: () => [...values.keys()], setJSON: (key: string, value: unknown) => values.set(key, JSON.stringify(value)) });
 Object.assign(fileStore, globalThis.localStorage);
 
+const { loadCompletionDefault, saveCompletionDefault } = await import("../src/taskCompletion.ts");
+assert.equal(loadCompletionDefault(), false);
+saveCompletionDefault(true);
+assert.equal(loadCompletionDefault(), true);
+saveCompletionDefault(false);
+assert.equal(loadCompletionDefault(), false);
+
 assert.equal(loadTaskCommentSortDefault(), "oldest");
 saveTaskCommentSortDefault("newest");
 assert.equal(loadTaskCommentSortDefault(), "newest");

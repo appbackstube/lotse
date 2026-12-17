@@ -1,8 +1,9 @@
 import { useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { fileStore } from "../fileStore";
-import { completionThresholdKey, defaultCompletionThreshold, parseCompletionThreshold } from "../taskCompletion";
+import { completionThresholdKey, defaultCompletionThreshold, loadCompletionDefault, parseCompletionThreshold, saveCompletionDefault } from "../taskCompletion";
 import { Input } from "./ui/input";
+import { Switch } from "./ui/switch";
 
 export function OpenRouterCredentials() {
   const [key, setKey] = useState("");
@@ -10,6 +11,9 @@ export function OpenRouterCredentials() {
   const [busy, setBusy] = useState(true);
   const [notice, setNotice] = useState("");
   const [error, setError] = useState("");
+  const [completionDefault, setCompletionDefault] = useState(loadCompletionDefault);
+  const [completionDefaultError, setCompletionDefaultError] = useState("");
+  const [savingCompletionDefault, setSavingCompletionDefault] = useState(false);
   const [threshold, setThreshold] = useState(() => String(parseCompletionThreshold(fileStore.getItem(completionThresholdKey)) ?? defaultCompletionThreshold));
   const [thresholdStatus, setThresholdStatus] = useState<{ text: string; error: boolean } | null>(null);
   const [savingThreshold, setSavingThreshold] = useState(false);
@@ -40,6 +44,22 @@ export function OpenRouterCredentials() {
     </div>
     {notice && <p role="status" className="mt-2 text-xs">{notice}</p>}
     {error && <p role="alert" className="mt-2 text-xs text-[#FB7185]">{error}</p>}
+    <div className="mt-4 rounded-xl border border-[#294536] bg-[#111A15] px-5 py-5">
+      <label className="flex cursor-pointer items-center justify-between gap-5">
+        <span><span className="block font-semibold">Enable Jev by default</span><span id="jev-default-help" className="mt-1 block text-sm text-[#7C9B88]">Turns on Work until complete for new tasks. Shares task and result excerpts with OpenRouter and Jev. Existing tasks are unchanged.</span></span>
+        <Switch aria-label="Enable Jev by default" aria-describedby="jev-default-help" checked={completionDefault} disabled={savingCompletionDefault} onCheckedChange={async (enabled) => {
+          setCompletionDefault(enabled);
+          setCompletionDefaultError("");
+          setSavingCompletionDefault(true);
+          try {
+            saveCompletionDefault(enabled);
+            await fileStore.flush();
+          } catch (reason) { setCompletionDefaultError(`Could not save the Jev default: ${String(reason)}`); }
+          finally { setSavingCompletionDefault(false); }
+        }} />
+      </label>
+      {completionDefaultError && <p role="alert" className="mt-2 text-xs text-[#FB7185]">{completionDefaultError}</p>}
+    </div>
     <form className="mt-4 rounded-xl border border-[#294536] bg-[#111A15] px-5 py-5" onSubmit={async (event) => {
       event.preventDefault();
       if (parsedThreshold === null || savingThreshold) return;
