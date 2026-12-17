@@ -7,7 +7,9 @@ import { useTaskFieldDraft } from "../useTaskFieldDraft";
 import { TaskNumber } from "./TaskNumber";
 
 type Schedule = Pick<RepositoryTask, "startDate" | "deadline">;
-const dateLabel = (date: string) => new Intl.DateTimeFormat(undefined, { day: "numeric", month: "short", year: "numeric", timeZone: "UTC" }).format(new Date(`${date}T00:00:00Z`));
+const fullDate = new Intl.DateTimeFormat(undefined, { day: "numeric", month: "short", year: "numeric", timeZone: "UTC" });
+const shortDate = new Intl.DateTimeFormat(undefined, { day: "numeric", month: "short", timeZone: "UTC" });
+const dateLabel = (date: string) => fullDate.format(new Date(`${date}T00:00:00Z`));
 
 export function TaskScheduleFields({ task, onChange }: { task: RepositoryTask; onChange: (schedule: Schedule) => void }) {
   const value = useMemo(() => ({ startDate: task.startDate, deadline: task.deadline }), [task.startDate, task.deadline]);
@@ -36,7 +38,6 @@ export function TaskGantt({ tasks, groups, onOpenTask, renderAgentStatus, render
   const todayDay = taskDateDay(today);
   const tickWidth = timeline.step / timeline.days * 100;
   const todayPosition = (todayDay - timeline.start + 0.5) / timeline.days * 100;
-  const shortDate = new Intl.DateTimeFormat(undefined, { day: "numeric", month: "short", timeZone: "UTC" });
   return <div className="task-gantt-scroll min-h-0 flex-1 overflow-auto px-4 pb-4" aria-label="Task Gantt chart">
     {!tasks.length && <p className="py-4 text-sm text-[#7C9B88]">Create tasks in List or Kanban, then set their start date and deadline to plan them here.</p>}
     <div className="task-gantt-table" style={{ minWidth: 260 + Math.max(640, timeline.ticks.length * 48), "--gantt-tick-width": `${tickWidth}%` } as CSSProperties}>

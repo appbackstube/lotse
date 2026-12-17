@@ -14,7 +14,8 @@ assert.equal(normalizeAgent({ ...agent, prompt: "x".repeat(20_000) })?.prompt.le
 assert.equal(newAgent().prompt, "");
 assert.notEqual(newAgent().id, newAgent().id);
 const agentWithMessage = { ...agent, switchMessage: "Review the changes.\nReport findings." };
-assert.deepEqual(normalizeAgent(JSON.parse(JSON.stringify(agentWithMessage))), agentWithMessage);
+const storedAgent = JSON.stringify(agentWithMessage);
+assert.deepEqual(normalizeAgent(JSON.parse(storedAgent)), agentWithMessage);
 assert.deepEqual(normalizeAgent({ ...agent, switchMessage: " \n " }), agent);
 assert.equal(normalizeAgent({ ...agent, switchMessage: "x".repeat(20_001) }), null);
 assert.equal(normalizeAgent({ ...agent, switchMessage: 123 }), null);
@@ -23,7 +24,8 @@ const task = normalizeTask({ id: "task", title: "Plan", chatAgent: agent, chatMe
 assert.deepEqual(task.chatAgent, agent);
 assert.equal(normalizeTask({ id: "legacy", title: "Legacy" })?.chatAgent, null);
 assert.equal(normalizeTask({ ...task, chatAgent: { ...agent, prompt: 123 } })?.chatAgent, null);
-assert.deepEqual(normalizeTask(JSON.parse(JSON.stringify(task)))?.chatAgent, agent);
+const storedTask = JSON.stringify(task);
+assert.deepEqual(normalizeTask(JSON.parse(storedTask))?.chatAgent, agent);
 const switched = switchChatAgent(task, agent);
 assert.equal(switched.agentThreadId, null);
 assert.deepEqual(switched.chatMessages, []);
@@ -35,11 +37,13 @@ assert.equal(switchChatAgent(switched, null).chatAgent, null);
 const configuredRole = { ...agent, modelConfig: { model: "provider/model-a", effort: "high" as const } };
 for (const mode of ["user", "auto_review", "yolo"] as const) {
   const role = { ...configuredRole, approvalMode: mode };
-  assert.deepEqual(normalizeAgent(JSON.parse(JSON.stringify(role))), configuredRole);
+  const storedRole = JSON.stringify(role);
+  assert.deepEqual(normalizeAgent(JSON.parse(storedRole)), configuredRole);
 }
 assert.deepEqual(normalizeAgent({ ...agent, approvalMode: "invalid" }), agent);
 assert.deepEqual(normalizeAgent({ ...agent, approvalMode: null }), agent);
-assert.deepEqual(normalizeAgent(JSON.parse(JSON.stringify(configuredRole))), configuredRole);
+const storedConfiguredRole = JSON.stringify(configuredRole);
+assert.deepEqual(normalizeAgent(JSON.parse(storedConfiguredRole)), configuredRole);
 assert.deepEqual(normalizeAgent({ ...configuredRole, modelConfig: null }), agent);
 assert.equal(normalizeAgent({ ...configuredRole, modelConfig: { model: "bad model", effort: "high" } }), null);
 assert.equal(normalizeAgent({ ...configuredRole, modelConfig: { model: "model-a", effort: "unsupported" } }), null);

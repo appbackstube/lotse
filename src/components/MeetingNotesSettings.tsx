@@ -2,20 +2,8 @@ import { useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import type { ChatModel } from "../chatDefaults";
 import { fileStore } from "../fileStore";
+import { meetingLanguage, meetingLanguageName, meetingLanguagePreference as languageKey } from "../meetingLanguage";
 import { ModelPicker } from "./ModelPicker";
-
-const languageKey = "chaoticreview.audio-recording-language";
-const languageNames = new Intl.DisplayNames(undefined, { type: "language" });
-
-export function meetingLanguageName(locale: string) {
-  return languageNames.of(locale) ?? locale;
-}
-
-export function meetingLanguage(languages: string[]) {
-  return [fileStore.getItem(languageKey), navigator.language].find(locale => locale && languages.includes(locale))
-    ?? languages.find(locale => locale.split("-")[0] === navigator.language.split("-")[0])
-    ?? languages.find(locale => locale === "en-US") ?? languages[0] ?? "";
-}
 
 export function MeetingNotesSettings({ provider, providerName, models }: { provider: string; providerName?: string; models: ChatModel[] }) {
   const modelKey = `chaoticreview.recording-summary-model.${provider}`;

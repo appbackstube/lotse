@@ -266,7 +266,7 @@ function saveBoardTab(rootPath: string, taskId: string, tab: BoardTab) {
     fileStore.setItem(boardTabStorageKey, JSON.stringify({ ...tabs, [rootPath]: { ...tabs?.[rootPath], [taskId]: tab } }));
   } catch { /* A storage failure must not prevent switching tabs. */ }
 }
-const authOnboardingStorageKey = "chaoticreview.auth-onboarding-v1";
+const onboardingPreference = "chaoticreview.auth-onboarding-v1";
 const maxUserRulesLength = 10_000;
 const implementPlanPrompt = "Implement the plan you just proposed. Follow it step by step and verify the result.";
 type ProviderSettingsEntry = AiSettings["providers"][number] & { secret?: string };
@@ -330,7 +330,7 @@ function taskAttention(task: RepositoryTask, run?: TaskRun): string | null {
 
 function storedOnboardingComplete() {
   try {
-    return fileStore.getItem(authOnboardingStorageKey) !== null;
+    return fileStore.getItem(onboardingPreference) !== null;
   } catch {
     return false;
   }
@@ -793,7 +793,6 @@ const AppliedPatch = memo(function AppliedPatch({ path, kind, patch }: { path: s
 function TaskQuestion({ input, onSubmit, onCancel }: { input: AgentUserInput; onSubmit?: (answers: Record<string, string>) => void; onCancel?: () => void }) {
   const [answers, setAnswers] = useState<Record<string, string>>({});
   const [step, setStep] = useState(0);
-  useEffect(() => { setAnswers({}); setStep(0); }, [input.requestId]);
   const question = input.questions[step];
   const ready = !!(answers[question.id] ?? "").trim();
   const last = step === input.questions.length - 1;
@@ -1311,7 +1310,7 @@ function AiChatPanel({
       </div>
       {(agentInput || agentApproval || variablePrompt) && <div className="min-h-16 max-h-[45%] shrink overflow-y-auto px-3 pb-2">
         <div className="mx-auto w-full max-w-[960px] space-y-2 rounded-xl shadow-[0_12px_36px_rgba(0,0,0,0.18)]">
-          {agentInput && <TaskQuestion input={agentInput} onSubmit={onAnswerInput} onCancel={onCancelInput} />}
+          {agentInput && <TaskQuestion key={agentInput.requestId} input={agentInput} onSubmit={onAnswerInput} onCancel={onCancelInput} />}
           {agentApproval && <TaskApproval approval={agentApproval} responding={approvalResponding} onRespond={onRespondApproval} />}
           {variablePrompt && <PlaybookQuestion key={variablePrompt.id} playbook={variablePrompt} onSubmit={onSubmitPlaybookValues} onCancel={onCancelPlaybook} />}
         </div>
@@ -1381,7 +1380,7 @@ function AiChatPanel({
               <PopoverContent side="top" align="start" className="w-72 overflow-hidden border border-[#294536] bg-[#111A15] p-1.5 shadow-2xl shadow-black/60">
                 <PopoverTitle className="sr-only">Add to chat</PopoverTitle>
                 {addMenuPage === "main" ? <>
-                  <button type="button" disabled={!comparison || sendPending || (taskMode && !taskSelected)} onClick={() => { setAddMenuOpen(false); void open({ multiple: true }).then((paths) => { if (Array.isArray(paths)) onAddFiles(paths); else if (paths) onAddFiles([paths]); }); }} className="flex w-full items-center gap-2.5 rounded-md px-2.5 py-2 text-left text-sm hover:bg-[#183522] disabled:opacity-40"><FileText size={15} className="text-[#7C9B88]" /><span className="flex-1">File</span></button>
+                  <button type="button" disabled={!comparison || sendPending || (taskMode && !taskSelected)} onClick={() => { setAddMenuOpen(false); void open({ multiple: true }).then((paths) => { if (Array.isArray(paths)) onAddFiles(paths); else if (paths) onAddFiles([paths]); }).catch(console.error); }} className="flex w-full items-center gap-2.5 rounded-md px-2.5 py-2 text-left text-sm hover:bg-[#183522] disabled:opacity-40"><FileText size={15} className="text-[#7C9B88]" /><span className="flex-1">File</span></button>
                   <button type="button" onClick={() => setAddMenuPage("playbooks")} className="flex w-full items-center gap-2.5 rounded-md px-2.5 py-2 text-left text-sm hover:bg-[#183522]"><Blocks size={15} className="text-[#7C9B88]" /><span className="flex-1">Playbook</span><ChevronRight size={14} className="text-[#7C9B88]" /></button>
                   {taskMode && <button type="button" onClick={() => setAddMenuPage("pipelines")} className="flex w-full items-center gap-2.5 rounded-md px-2.5 py-2 text-left text-sm hover:bg-[#183522]"><Route size={15} className="text-[#7C9B88]" /><span className="flex-1">Pipeline</span><ChevronRight size={14} className="text-[#7C9B88]" /></button>}
                   {taskMode && <button type="button" disabled={!taskSelected || !taskAssets.length} onClick={() => setAddMenuPage("assets")} className="flex w-full items-center gap-2.5 rounded-md px-2.5 py-2 text-left text-sm hover:bg-[#183522] disabled:opacity-40"><Folder size={15} className="text-[#7C9B88]" /><span className="flex-1">Assets</span>{selectedAssetIds.length > 0 && <span className="text-xs text-[#7C9B88]">{selectedAssetIds.length}</span>}<ChevronRight size={14} className="text-[#7C9B88]" /></button>}
@@ -1498,7 +1497,6 @@ function TerminalPanel({ rootPath, taskId, visible, onClose }: { rootPath: strin
   const readyRef = useRef(false);
   const visibleRef = useRef(visible);
   const startRef = useRef<() => void>(() => {});
-  const inputQueueRef = useRef(Promise.resolve());
 
   useEffect(() => { visibleRef.current = visible; }, [visible]);
 
@@ -1531,10 +1529,11 @@ function TerminalPanel({ rootPath, taskId, visible, onClose }: { rootPath: strin
     terminalRef.current = terminal;
     fitRef.current = fit;
 
+    let inputQueue = Promise.resolve();
     const sendInput = (data: Uint8Array) => {
       const sessionId = sessionRef.current;
       if (!sessionId || !activeRef.current) return;
-      inputQueueRef.current = inputQueueRef.current
+      inputQueue = inputQueue
         .then(() => invoke("write_terminal", { sessionId, data: [...data] }))
         .then(() => undefined)
         .catch(() => undefined);
@@ -1909,13 +1908,13 @@ function TaskDetailsPanel({ task, commentDrafts, commentSortDefault, active, bra
     </div>}
     <Dialog open={!!expandedAsset} onOpenChange={(open) => { if (!open) setPreviewAsset(null); }}>
       <DialogContent className="grid h-[85vh] w-[min(900px,90vw)] !max-w-none grid-rows-[48px_minmax(0,1fr)] gap-0 overflow-hidden border border-[#294536] bg-[#0B110E] p-0">
-        <header className="flex min-w-0 items-center border-b border-[#294536] px-4 pr-12"><DialogTitle className="truncate text-sm">{expandedAsset?.name}</DialogTitle></header>
+        <header className="flex min-w-0 items-center gap-2 border-b border-[#294536] px-4 pr-12"><DialogTitle className="truncate text-sm">{expandedAsset?.name}</DialogTitle>{expandedAsset && previewAsset?.preview?.kind === "pdf" && <button type="button" className="quiet-button ml-auto shrink-0" disabled={downloadingAssetId !== null} onClick={() => void downloadAsset(expandedAsset)}>Download PDF</button>}</header>
         <DialogDescription className="sr-only">Task asset preview</DialogDescription>
         <div className="flex min-h-0 min-w-0 items-center justify-center overflow-hidden p-4">
           {previewAsset?.error ? <p role="alert" className="text-[#FB7185]">{previewAsset.error}</p>
             : !previewAsset?.preview ? <LoaderCircle size={20} className="animate-spin text-[#7C9B88]" />
               : previewAsset.preview.kind === "image" ? <img src={convertFileSrc(previewAsset.preview.path)} alt={expandedAsset?.name ?? ""} className="max-h-full max-w-full object-contain" />
-                : previewAsset.preview.kind === "pdf" ? <iframe src={convertFileSrc(previewAsset.preview.path)} title={expandedAsset?.name ?? "PDF preview"} className="h-full w-full rounded bg-white" />
+                : previewAsset.preview.kind === "pdf" ? <div className="flex h-full w-full flex-col gap-2"><iframe sandbox="" src={convertFileSrc(previewAsset.preview.path)} title={expandedAsset?.name ?? "PDF preview"} className="min-h-0 w-full flex-1 rounded bg-white" />{assetDownloadError && <p role="alert" className="text-xs text-[#FB7185]">Could not download file: {assetDownloadError}</p>}</div>
                   : previewAsset.preview.kind === "video" ? <video src={convertFileSrc(previewAsset.preview.path)} controls playsInline preload="metadata" className="h-full w-full min-h-0 min-w-0 rounded bg-black object-contain" aria-label={expandedAsset?.name ?? "Video preview"} />
                   : previewAsset.preview.kind === "text" ? <div className="h-full w-full overflow-auto">
                     {/\.(md|markdown)$/i.test(expandedAsset?.name ?? "")
@@ -2324,7 +2323,7 @@ function App() {
   const startingPipelineRef = useRef(new Map<string, string>());
   const [pausedQueueKeys, setPausedQueueKeys] = useState<Set<string>>(() => pauseRestoredChatQueues(new Set(), chatQueues, null, {}));
   const pausedQueueKeysRef = useRef(pausedQueueKeys);
-  const initiallyPausedQueueKeysRef = useRef(new Set(pausedQueueKeys));
+  const [initiallyPausedQueueKeys] = useState(() => new Set(pausedQueueKeys));
   const queueDispatchRef = useRef<(key: string) => void>(() => {});
   const queueBusyRef = useRef(new Set<string>());
   const aiChatRunningRef = useRef(false);
@@ -2898,7 +2897,7 @@ function App() {
       if (event.key === "chaoticreview.open-new-task-in-drawer") setOpenNewTaskInDrawer(loadOpenNewTaskInDrawer());
       if (event.key === "chaoticreview.close-kanban-modal-on-outside-click") setCloseKanbanModalOnOutsideClick(loadCloseKanbanModalOnOutsideClick());
       if (event.key === customFieldsStorageKey) setCustomFields(loadTaskCustomFields());
-      if (event.key === authOnboardingStorageKey && event.newValue !== null) setAuthOnboardingOpen(false);
+      if (event.key === onboardingPreference && event.newValue !== null) setAuthOnboardingOpen(false);
       if (repositoryRoot && event.key === taskStorageKey(repositoryRoot)) {
         tasksRef.current = loadTasks(repositoryRoot, chatDefaults);
         replaceTasks(tasksRef.current);
@@ -4818,7 +4817,8 @@ function App() {
       const fresh = current && taskSearchDocuments([current]).find((entry) => entry.id === doc.id);
       if (!current || !fresh || fresh.title !== doc.title || fresh.body !== doc.body || fresh.searchContext !== doc.searchContext) throw new Error("This result has changed or was deleted. Search again.");
       setSettingsOpen(false); setZenMode(false); setTerminalOpen(false); setWorkspaceMode("tasks");
-      setCollapsedTaskIds((collapsed) => { const next = new Set(collapsed); let parent = current.parentId; const seen = new Set<string>(); while (parent && !seen.has(parent)) { seen.add(parent); next.delete(parent); parent = tasksRef.current.find((task) => task.id === parent)?.parentId ?? null; } return next; });
+      const parents = new Map(tasksRef.current.map((task) => [task.id, task.parentId]));
+      setCollapsedTaskIds((collapsed) => { const next = new Set(collapsed); let parent = current.parentId; const seen = new Set<string>(); while (parent && !seen.has(parent)) { seen.add(parent); next.delete(parent); parent = parents.get(parent) ?? null; } return next; });
       openBoardTask(current, "detail");
     } else if (target.type === "memory") {
       if (!memoryOpenRef.current || !await memoryOpenRef.current(target.path, query, signal, doc.body)) return false;
@@ -5321,7 +5321,7 @@ function App() {
     for (const entry of journal.entries) {
       if (!(entry.phase === "transcribing" && entry.item.telegram?.connectionId === connectionId) && entry.phase !== "prepared" && entry.phase !== "queued" && entry.phase !== "done" && ![...telegramRunsRef.current.values()].some((run) => run.root === root && run.connectionId === connectionId && run.updateId === entry.updateId)) {
         setQueuePaused(entry.workspaceKey, true);
-        initiallyPausedQueueKeysRef.current.delete(entry.workspaceKey);
+        initiallyPausedQueueKeys.delete(entry.workspaceKey);
         if (!entry.warningShown) {
           await updateTelegramJournal(telegramJournalKey(root, telegramRef.current.status.journalId), (value) => markTelegramWarningShown(value, entry.updateId));
           setError("A previous Telegram operation has an uncertain result. Check the Workspace and Telegram chats before retrying.");
@@ -5331,11 +5331,11 @@ function App() {
     for (const entry of journal.entries) {
       if (entry.phase === "prepared" || entry.phase === "queued") await receiveTelegram(root, connectionId, { updateId: entry.updateId, message: {} });
     }
-    for (const key of initiallyPausedQueueKeysRef.current) {
+    for (const key of initiallyPausedQueueKeys) {
       const queue = chatQueuesRef.current[key];
       if (!queue?.length || !queue.every((item) => item.telegram?.repositoryRoot === root && item.telegram.connectionId === connectionId
         && journal.entries.some((entry) => entry.updateId === item.telegram?.updateId && entry.workspaceKey === key && (entry.phase === "prepared" || entry.phase === "queued")))) continue;
-      initiallyPausedQueueKeysRef.current.delete(key);
+      initiallyPausedQueueKeys.delete(key);
       setQueuePaused(key, false);
       queueDispatchRef.current(key);
     }
@@ -5959,7 +5959,7 @@ function App() {
       const settings = await invoke<AiSettings>("save_ai_provider_settings", draft);
       setAiSettings(settings);
       setProviderSettingsDraft({ activeProvider: settings.activeProvider, providers: settings.providers, repositoryProviders: settings.repositoryProviders });
-      if (settings.providers.length) fileStore.setItem(authOnboardingStorageKey, "complete");
+      if (settings.providers.length) fileStore.setItem(onboardingPreference, "complete");
       setModelsRevision((value) => value + 1);
       return settings;
     } catch (reason) {
@@ -6023,7 +6023,7 @@ function App() {
   const completeAuthOnboarding = () => {
     if (!providerAvailable) return;
     try {
-      fileStore.setItem(authOnboardingStorageKey, "complete");
+      fileStore.setItem(onboardingPreference, "complete");
       setAuthOnboardingOpen(false);
     } catch (reason) {
       setAiSettingsError(message(reason));
@@ -7392,7 +7392,7 @@ function App() {
                   const closingParents = taskLayout.closingParents.get(task.id) ?? [];
                   return <SortableTask key={task.id} id={task.id} index={index}>{({ ref, handleRef, isDragging }) => <Fragment><div ref={ref} onClick={(event) => { if (!(event.target as HTMLElement).closest("button, input, textarea")) openBoardTask(task); }} style={{ paddingLeft: `${12 + taskLayout.depths.get(task.id)! * 16}px` }} className={`task-row grid gap-2 py-2 pr-3 ${isDragging ? "task-row-dragging" : ""} ${selectedTaskId === task.id ? "bg-[#183522]" : "hover:bg-[#111A15]"}`}>
                   <button ref={handleRef} type="button" className="task-drag-handle mt-[2px] self-start" aria-label={`Drag ${task.title}`}><GripVertical size={16} /></button>
-                  <button type="button" role="checkbox" aria-checked={task.completed} onClick={() => setTaskStatus(task.id, task.completed ? taskStatuses.defaultStatus === "done" ? boardStatusColumns.find((status) => status.id !== "done")!.id : taskStatuses.defaultStatus : "done")} style={{ borderColor: task.color === "clear" ? undefined : color.color, borderWidth: task.color === "clear" ? 1 : 2, backgroundColor: task.completed && task.color !== "clear" ? color.color : undefined, color: task.completed && task.color !== "clear" ? "white" : undefined }} className="task-check mt-[3px] grid size-6 shrink-0 self-start place-items-center rounded-full border text-[#39FF88]">{task.completed && <Check size={13} />}</button>
+                  <button type="button" role="checkbox" aria-checked={task.completed} aria-label={`Completion: ${task.title}`} onClick={() => { const next = !task.completed ? "done" : taskStatuses.defaultStatus === "done" ? boardStatusColumns.find((status) => status.id !== "done")?.id : taskStatuses.defaultStatus; if (next) setTaskStatus(task.id, next); }} style={{ borderColor: task.color === "clear" ? undefined : color.color, borderWidth: task.color === "clear" ? 1 : 2, backgroundColor: task.completed && task.color !== "clear" ? color.color : undefined, color: task.completed && task.color !== "clear" ? "white" : undefined }} className="task-check mt-[3px] grid size-6 shrink-0 self-start place-items-center rounded-full border text-[#39FF88]">{task.completed && <Check size={13} />}</button>
                   <div className="task-row-content min-w-0">
                     <div className="task-row-heading flex min-w-0 items-start gap-1">
                       {hasChildren && <button type="button" aria-expanded={!collapsed} aria-label={`${collapsed ? "Expand" : "Collapse"} ${task.title}`} onClick={(event) => { event.stopPropagation(); setCollapsedTaskIds((current) => { const next = new Set(current); if (next.has(task.id)) next.delete(task.id); else next.add(task.id); return next; }); }} className="mt-[3px] grid size-6 shrink-0 place-items-center text-[#7C9B88] hover:text-[#E8FFF0]">{collapsed ? <ChevronRight size={15} /> : <ChevronDown size={15} />}</button>}

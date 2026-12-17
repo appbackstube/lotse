@@ -51,6 +51,7 @@ export function MemoryWorkspace({ repositoryRoot, flushRef, openRef, visible, wo
   const loadRequest = useRef(0);
   const [searchReveal, setSearchReveal] = useState<{ path: string; query: string; request: number } | null>(null);
   const editorPanel = useRef<HTMLElement>(null);
+  const focusNameInput = useCallback((input: HTMLInputElement | null) => { input?.focus(); }, []);
   useEffect(() => {
     if (!searchReveal || !visible || file?.path !== searchReveal.path) return;
     return revealSearchSource(() => editorPanel.current?.querySelector<HTMLElement>(".memory-description-content, textarea") ?? null, searchReveal.query);
@@ -120,6 +121,7 @@ export function MemoryWorkspace({ repositoryRoot, flushRef, openRef, visible, wo
     void listen<{ repositoryRoot: string; path: string; destinationPath?: string }>("mcp-memory-updated", async ({ payload }) => {
       if (disposed || payload.repositoryRoot !== repositoryRoot) return;
       await refreshTree();
+      if (disposed) return;
       const current = fileRef.current;
       if (payload.destinationPath) {
         const destination = payload.destinationPath;
@@ -138,8 +140,8 @@ export function MemoryWorkspace({ repositoryRoot, flushRef, openRef, visible, wo
       if (current.draft !== current.content || savePromise.current) { setConflict(true); return; }
       try {
         const loaded = await invoke<Omit<MemoryFile, "draft">>("read_memory", { path: current.path });
-        if (fileRef.current?.path === current.path && fileRef.current.draft === fileRef.current.content) setCurrent({ ...loaded, draft: loaded.content });
-      } catch (reason) { setError(errorText(reason)); }
+        if (!disposed && fileRef.current?.path === current.path && fileRef.current.draft === fileRef.current.content) setCurrent({ ...loaded, draft: loaded.content });
+      } catch (reason) { if (!disposed) setError(errorText(reason)); }
     }).then((stop) => { if (disposed) stop(); else unlisten = stop; }).catch((reason) => { if (!disposed) setError(errorText(reason)); });
     return () => { disposed = true; unlisten?.(); };
   }, [repositoryRoot, loadFile]);
@@ -251,15 +253,15 @@ export function MemoryWorkspace({ repositoryRoot, flushRef, openRef, visible, wo
     else if (target.startsWith("memory-folder:")) void moveEntry(path, target.slice("memory-folder:".length));
   };
   const createParent = selectedFolder || (file ? parentOf(file.path) : "");
-  const nameInput = (label: string) => <input autoFocus aria-label={label} value={nameDraft} onChange={(event) => setNameDraft(event.currentTarget.value)} onBlur={() => { setCreating(null); setRenaming(null); }} onKeyDown={(event) => {
+  const nameInput = (label: string) => <input ref={focusNameInput} aria-label={label} value={nameDraft} onChange={(event) => setNameDraft(event.currentTarget.value)} onBlur={() => { setCreating(null); setRenaming(null); }} onKeyDown={(event) => {
     if (event.key === "Enter") { event.preventDefault(); void submitName(); }
     if (event.key === "Escape") { setCreating(null); setRenaming(null); }
   }} className="min-w-0 flex-1 rounded border border-[#52745d] bg-[#111A15] px-1 py-0.5 text-sm text-[#E8FFF0] outline-none" />;
   const renderChildren = (parent: string, depth: number): React.ReactNode => <>
     {entries.filter((entry) => parentOf(entry.path) === parent).sort((a, b) => Number(b.folder) - Number(a.folder) || a.name.localeCompare(b.name)).map((entry) => <MemoryTreeItem key={entry.path} entry={entry} editing={renaming === entry.path} draggingPath={draggingPath} expanded={expanded.has(entry.path)} setExpanded={setExpanded}>{({ ref, isDragging, isDropTarget }) => <div>
-      <div ref={ref} role="button" tabIndex={renaming === entry.path ? -1 : 0} onClick={(event) => { if ((event.target as Element).closest("button, input")) return; if (entry.folder) void toggleFolder(entry.path); else void selectFile(entry.path); }} onKeyDown={(event) => { if (event.key === "Enter" && event.target === event.currentTarget) { event.preventDefault(); if (entry.folder) void toggleFolder(entry.path); else void selectFile(entry.path); } }} className={`memory-tree-row group flex min-h-8 items-center gap-1 rounded-md pr-1 ${isDragging ? "opacity-40" : ""} ${isDropTarget ? "bg-[#294536] ring-1 ring-inset ring-[#52745d]" : file?.path === entry.path || selectedFolder === entry.path ? "bg-[#183522]" : "hover:bg-[#111A15]"}`} style={{ paddingLeft: 8 + depth * 16 }}>
+      <div ref={ref} className={`memory-tree-row group flex min-h-8 items-center gap-1 rounded-md pr-1 ${isDragging ? "opacity-40" : ""} ${isDropTarget ? "bg-[#294536] ring-1 ring-inset ring-[#52745d]" : file?.path === entry.path || selectedFolder === entry.path ? "bg-[#183522]" : "hover:bg-[#111A15]"}`} style={{ paddingLeft: 8 + depth * 16 }}>
         {entry.folder ? <button type="button" onClick={() => void toggleFolder(entry.path)} aria-label={`${expanded.has(entry.path) ? "Collapse" : "Expand"} ${entry.name}`} className="grid size-5 shrink-0 place-items-center text-[#7C9B88]">{expanded.has(entry.path) ? <ChevronDown size={14} /> : <ChevronRight size={14} />}</button> : <span className="w-5 shrink-0" />}
-        {renaming === entry.path ? nameInput("Rename memory entry") : <span className="flex min-w-0 flex-1 items-center gap-2 py-1 text-left text-sm text-[#E8FFF0]">{entry.folder ? <Folder size={15} className="shrink-0 text-[#7C9B88]" /> : <FileText size={15} className="shrink-0 text-[#7C9B88]" />}<span className="truncate">{entry.name}</span></span>}
+        {renaming === entry.path ? nameInput("Rename memory entry") : <button type="button" onClick={() => { if (entry.folder) void toggleFolder(entry.path); else void selectFile(entry.path); }} className="flex min-w-0 flex-1 items-center gap-2 py-1 text-left text-sm text-[#E8FFF0]">{entry.folder ? <Folder size={15} className="shrink-0 text-[#7C9B88]" /> : <FileText size={15} className="shrink-0 text-[#7C9B88]" />}<span className="truncate">{entry.name}</span></button>}
         <DropdownMenu><DropdownMenuTrigger aria-label={`Actions for ${entry.name}`} className="grid size-6 shrink-0 place-items-center rounded text-[#7C9B88] opacity-0 hover:bg-[#294536] group-hover:opacity-100 focus:opacity-100"><Ellipsis size={14} /></DropdownMenuTrigger><DropdownMenuContent align="end" className="border border-[#294536] bg-[#111A15] text-[#E8FFF0]">
           {entry.folder && <><DropdownMenuItem onClick={() => startCreate(entry.path, false)}><FilePlus2 size={14} /> New file</DropdownMenuItem><DropdownMenuItem onClick={() => startCreate(entry.path, true)}><FolderPlus size={14} /> New folder</DropdownMenuItem></>}
           <DropdownMenuItem onClick={() => { setCreating(null); setRenaming(entry.path); setNameDraft(entry.name); }}><Pencil size={14} /> Rename</DropdownMenuItem>
@@ -282,7 +284,7 @@ export function MemoryWorkspace({ repositoryRoot, flushRef, openRef, visible, wo
       <header className="flex h-12 shrink-0 items-center justify-between border-b border-[#294536] px-5"><span className="truncate text-sm font-semibold text-[#E8FFF0]">{file?.path ?? "Memory"}</span>{file && <div className="ml-3 flex shrink-0 items-center gap-3"><span className="text-xs text-[#7C9B88]">{conflict ? "Conflict" : error ? "Save failed" : file.draft !== file.content ? "Unsaved" : "Saved"}</span><button type="button" className="quiet-button flex items-center gap-1.5 text-xs" aria-label="Copy memory Markdown" title="Copy Markdown" onClick={() => { void navigator.clipboard.writeText(fileRef.current?.draft ?? "").catch((reason) => setError(errorText(reason))); }}><Copy size={14} /> Copy</button></div>}</header>
       {workspaceErrorBanner}
       {error && <div role="alert" className="flex items-center justify-between gap-3 border-b border-[#482631] bg-[#25151b] px-5 py-2 text-sm text-[#FB7185]"><span>{error}</span>{file && !conflict && file.draft !== file.content && <button type="button" onClick={() => { setError(""); void saveRef.current(); }} className="quiet-button shrink-0">Retry</button>}</div>}
-      {conflict && <div role="alert" className="flex items-center gap-3 border-b border-[#705d28] bg-[#292518] px-5 py-2 text-sm text-[#E8D888]"><span className="flex-1">An agent changed or moved this file. Your draft is preserved.</span><button type="button" className="quiet-button" onClick={() => { if (file) void navigator.clipboard.writeText(file.draft).catch((reason) => setError(errorText(reason))); }}>Copy draft</button><button type="button" className="quiet-button" onClick={() => { if (file) void ask("Discard your unsaved draft and load the agent's version?", { title: "Reload memory", kind: "warning", okLabel: "Reload", cancelLabel: "Keep draft" }).then((confirmed) => { if (confirmed) void loadFile(file.path); }); }}>Reload</button></div>}
+      {conflict && <div role="alert" className="flex items-center gap-3 border-b border-[#705d28] bg-[#292518] px-5 py-2 text-sm text-[#E8D888]"><span className="flex-1">An agent changed or moved this file. Your draft is preserved.</span><button type="button" className="quiet-button" onClick={() => { if (file) void navigator.clipboard.writeText(file.draft).catch((reason) => setError(errorText(reason))); }}>Copy draft</button><button type="button" className="quiet-button" onClick={() => { if (file) void ask("Discard your unsaved draft and load the agent's version?", { title: "Reload memory", kind: "warning", okLabel: "Reload", cancelLabel: "Keep draft" }).then((confirmed) => { if (confirmed && fileRef.current?.path === file.path) return loadFile(file.path); }).catch((reason) => setError(errorText(reason))); }}>Reload</button></div>}
       {file ? <div className="min-h-0 flex-1 overflow-y-auto px-6 py-5"><div className="mx-auto max-w-[850px]" key={file.path}><Suspense fallback={<div role="status" className="text-sm text-[#7C9B88]">Loading editor…</div>}><MarkdownEditor value={file.draft} onChange={(draft) => { if (fileRef.current?.path === file.path) { setCurrent({ ...fileRef.current, draft }); setError(""); } }} placeholder="Write a memory…" contentClassName="chat-markdown memory-description-content" maxBytes={1_000_000} /></Suspense></div></div> : <div className="grid flex-1 place-items-center text-sm text-[#7C9B88]">Select or create a Markdown file.</div>}
     </section>
   </>;

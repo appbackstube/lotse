@@ -1900,7 +1900,7 @@ button.task-asset-thumbnail:hover, button.task-asset-thumbnail:focus-visible { b
 .pipeline-step-tools button { width: 26px; height: 27px; }
 .pipeline-step-body { padding: 18px; }
 .pipeline-role { display: flex; align-items: center; gap: 15px; margin-bottom: 22px; }
-.pipeline-role > label { flex-shrink: 0; color: var(--ios-secondary-label); font-size: 11px; }
+.pipeline-role > span { flex-shrink: 0; color: var(--ios-secondary-label); font-size: 11px; }
 .pipeline-role > button { max-width: 340px; min-width: 0; flex: 1; height: 35px; background: var(--ios-background); font-size: 12px; }
 .pipeline-role > button > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .pipeline-messages-label { color: var(--ios-secondary-label); font-size: 11px; }

@@ -50,7 +50,8 @@ const afterSteer = applyChatEvent([...twoMessages, steer], { requestId: "r", thr
 assert.deepEqual(persistedChatEntries(afterSteer).map(({ role, body }) => [role, body]), [
   ["assistant", "final"], ["assistant", "second"], ["user", "Follow-up"], ["assistant", "Later response"],
 ]);
-assert.deepEqual(persistedChatEntries(JSON.parse(JSON.stringify(afterSteer))).map(({ body }) => body), ["final", "second", "Follow-up", "Later response"]);
+const storedAfterSteer = JSON.stringify(afterSteer);
+assert.deepEqual(persistedChatEntries(JSON.parse(storedAfterSteer)).map(({ body }) => body), ["final", "second", "Follow-up", "Later response"]);
 
 const attachmentOnlySteer: ChatMessage = { ...steer, id: "attachment-steer", body: "", attachments: [{ kind: "taskAsset", id: "asset", name: "image.png", image: true }] };
 
@@ -63,7 +64,8 @@ toolTimeline = applyChatEvent(toolTimeline, toolEvent("toolFinished", "first", "
 toolTimeline = applyChatEvent(toolTimeline, { ...eventIds, kind: "assistantDelta", delta: "After" });
 toolTimeline = applyChatEvent(toolTimeline, toolEvent("toolFinished", "second", "completed"));
 assert.deepEqual(toolTimeline.map((item) => item.tool ? [item.tool.id, item.tool.status] : item.body), ["Before", ["first", "failed"], ["second", "completed"], "After"]);
-assert.deepEqual(persistedChatEntries(JSON.parse(JSON.stringify(toolTimeline))).map((item) => item.tool ? [item.tool.id, item.tool.status] : item.body), ["Before", ["first", "failed"], ["second", "completed"], "After"]);
+const storedToolTimeline = JSON.stringify(toolTimeline);
+assert.deepEqual(persistedChatEntries(JSON.parse(storedToolTimeline)).map((item) => item.tool ? [item.tool.id, item.tool.status] : item.body), ["Before", ["first", "failed"], ["second", "completed"], "After"]);
 const pendingTool = applyChatEvent([], toolEvent("toolStarted", "steered", "running"));
 const finishedTool = applyChatEvent(pendingTool, toolEvent("toolFinished", "steered", "completed"));
 assert.deepEqual(mergeChatEntries([...pendingTool, entry("steer")], finishedTool).map((item) => item.tool?.status ?? item.body), ["completed", "steer"]);
@@ -91,7 +93,8 @@ receive(start);
 assert.equal(boundary.getSteeredResponse("default"), "First part and second part and last part");
 receive(complete("First part of a new message"));
 assert.equal(boundary.getSteeredResponse("default"), "First part of a new message");
-const savedHistory: ChatMessage[] = JSON.parse(JSON.stringify([...afterSecondSteer, ...persistedChatEntries(liveTimeline)]));
+const storedHistory = JSON.stringify([...afterSecondSteer, ...persistedChatEntries(liveTimeline)]);
+const savedHistory: ChatMessage[] = JSON.parse(storedHistory);
 assert.deepEqual(savedHistory.map(({ role, body }) => [role, body]), [
   ["assistant", "First part"], ["user", "Follow-up"], ["assistant", " and second part"],
   ["user", ""], ["assistant", "and last part"], ["assistant", "First part of a new message"],

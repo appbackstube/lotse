@@ -127,14 +127,15 @@ function formatWeeklyRun(timestamp: number, timeZone: string) {
 function ScheduleEditor({ schedule, scheduler, onClose }: { schedule: PromptSchedule; scheduler: PromptSchedulerController; onClose: () => void }) {
   const [title, setTitle] = useState(schedule.title);
   const [prompt, setPrompt] = useState(schedule.prompt);
-  const [nextRun, setNextRun] = useState(localScheduleTime(schedule.nextRunAt));
-  const [interval, setInterval] = useState(schedule.intervalMinutes?.toString() ?? "");
+  const [nextRun, setNextRun] = useState(() => localScheduleTime(schedule.nextRunAt));
+  const [interval, setInterval] = useState(() => schedule.intervalMinutes?.toString() ?? "");
   const [repeat, setRepeat] = useState<RepeatMode>(schedule.weekly ? "weekly" : schedule.intervalMinutes === null ? "once" : "interval");
   const [days, setDays] = useState(schedule.weekly?.days ?? [1, 2, 3, 4, 5]);
-  const [times, setTimes] = useState(schedule.weekly?.times.join(", ") ?? "09:00");
+  const [times, setTimes] = useState(() => schedule.weekly?.times.join(", ") ?? "09:00");
   const [timeZone, setTimeZone] = useState(() => schedule.weekly?.timeZone ?? (Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC"));
   const weekly = useMemo(() => weeklyDraft(days, times, timeZone), [days, times, timeZone]);
   const [error, setError] = useState("");
+  const selectedDays = new Set(days);
   const current = scheduler.schedules.find((entry) => entry.id === schedule.id);
   const running = current?.latestRun?.status === "running";
 
@@ -176,7 +177,7 @@ function ScheduleEditor({ schedule, scheduler, onClose }: { schedule: PromptSche
             <legend>Days</legend>
             <div className="flex flex-wrap gap-1">{weekdays.map((day, index) => {
               const number = index + 1;
-              const pressed = days.includes(number);
+              const pressed = selectedDays.has(number);
               return <Button key={day} type="button" size="sm" variant={pressed ? "default" : "outline"} aria-pressed={pressed} onClick={() => setDays(pressed ? days.filter((value) => value !== number) : [...days, number])}>{day}</Button>;
             })}</div>
           </fieldset>

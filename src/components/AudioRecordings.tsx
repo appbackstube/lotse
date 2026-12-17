@@ -6,7 +6,7 @@ import { ask } from "@tauri-apps/plugin-dialog";
 import { ChevronLeft, ChevronRight, Download, Mic, MicOff, Music2, Volume2, VolumeX } from "lucide-react";
 import ReactMarkdown from "react-markdown";
 import { cn } from "@/lib/utils";
-import { meetingLanguage, meetingLanguageName } from "./MeetingNotesSettings";
+import { meetingLanguage, meetingLanguageName } from "../meetingLanguage";
 import { Popover, PopoverContent, PopoverDescription, PopoverTitle, PopoverTrigger } from "./ui/popover";
 
 type AudioRecording = {

@@ -46,7 +46,8 @@ assert.deepEqual(movePlaybook([], "missing", -1), []);
 assert.equal(movePlaybook([playbook], playbook.id, 1)[0], playbook);
 assert.deepEqual(playbooks.map(({ id }) => id), ["legacy", "typed", "third"]);
 const reordered = movePlaybook(playbooks, "third", -1);
-assert.deepEqual(normalizePlaybooks(JSON.parse(JSON.stringify(reordered))), reordered);
+const storedPlaybooks = JSON.stringify(reordered);
+assert.deepEqual(normalizePlaybooks(JSON.parse(storedPlaybooks)), reordered);
 
 assert.equal(renderPlaybookPrompt(typed, { AREA: "authentication", DETAILS: "line 1\nline 2" }), "Review authentication and line 1\nline 2.");
 

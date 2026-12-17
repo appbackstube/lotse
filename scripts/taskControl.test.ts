@@ -64,7 +64,8 @@ assert.equal(taskObservation(withResult,{queueIds:[],running:true}).status,"runn
 assert.equal(taskObservation(withResult,{queueIds:[],approvalId:0,running:true}).status,"needsApproval");
 assert.equal(taskObservation(withResult,{queueIds:[],inputId:0}).status,"needsInput");
 for (const status of ["running", "completed", "failed", "cancelled"] as const) {
-  const reopened = normalizeTask(JSON.parse(JSON.stringify({ ...withResult, chatMessages: withResult.chatMessages.map((entry) => entry.id === "prompt" ? { ...entry, runStatus: status, runError: status === "failed" ? "Tool failed" : undefined } : entry) })))!;
+  const storedTask = JSON.stringify({ ...withResult, chatMessages: withResult.chatMessages.map((entry) => entry.id === "prompt" ? { ...entry, runStatus: status, runError: status === "failed" ? "Tool failed" : undefined } : entry) });
+  const reopened = normalizeTask(JSON.parse(storedTask))!;
   assert.equal(taskObservation(reopened, { queueIds: [] }).status, status === "running" ? "interrupted" : status);
   if (status === "failed") assert.equal(taskObservation(reopened, { queueIds: [] }).result, "Tool failed");
 }

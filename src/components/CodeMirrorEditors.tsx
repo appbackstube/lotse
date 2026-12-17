@@ -38,7 +38,7 @@ export function CodeMirrorReviewWorkspace({ mode, diff, changeBlocks, navigation
 }) {
   const host = useRef<HTMLDivElement>(null);
   const viewRef = useRef<EditorView | MergeView | null>(null);
-  const selectionCompartment = useRef(new Compartment());
+  const [selectionCompartment] = useState(() => new Compartment());
   const onSelectLineRef = useRef(onSelectLine);
   useLayoutEffect(() => { onSelectLineRef.current = onSelectLine; }, [onSelectLine]);
   const baseLines = useMemo<ReviewCodeLine[]>(() => diff.hunks.flatMap((hunk, index) => [...reviewGap(diff, index), ...hunk.rows.flatMap((row) => row.old ? [{ cell: row.old, side: "base" as const, kind: row.kind === "changed" || row.kind === "removed" ? "removed" as const : "context" as const }] : [])]), [diff]);
@@ -64,7 +64,7 @@ export function CodeMirrorReviewWorkspace({ mode, diff, changeBlocks, navigation
         gutterStart += line.cell.text.length + 1;
       }
       const changeGutter = gutter({ class: "cm-review-change-gutter", markers(view) { const markers = new RangeSetBuilder<GutterMarker>(); lines.forEach((line, index) => { if (line.kind === "added" || line.kind === "removed") markers.add(view.state.doc.line(index + 1).from, view.state.doc.line(index + 1).from, new ChangeMarker(line.kind)); }); return markers.finish(); } });
-      return [EditorState.readOnly.of(true), EditorView.editable.of(false), changeGutter, lineNumbers({ formatNumber: (number) => String(lines[number - 1]?.cell.lineNumber || "") }), gutterLineClass.of(gutterColors.finish()), selectionCompartment.current.of(EditorView.decorations.of(Decoration.none)), appliedDiffTheme, ...language, ...codeSearch, ...(largeFile ? [] : [EditorView.lineWrapping]), ...changeHighlights, EditorView.domEventHandlers({ mousedown(event, editor) { const position = editor.posAtCoords({ x: event.clientX, y: event.clientY }); const reviewLine = position === null ? null : lines[editor.state.doc.lineAt(position).number - 1]; if (reviewLine && reviewLine.kind !== "gap") onSelectLineRef.current(reviewLine.side, reviewLine.cell, event.shiftKey); return false; } })];
+      return [EditorState.readOnly.of(true), EditorView.editable.of(false), changeGutter, lineNumbers({ formatNumber: (number) => String(lines[number - 1]?.cell.lineNumber || "") }), gutterLineClass.of(gutterColors.finish()), selectionCompartment.of(EditorView.decorations.of(Decoration.none)), appliedDiffTheme, ...language, ...codeSearch, ...(largeFile ? [] : [EditorView.lineWrapping]), ...changeHighlights, EditorView.domEventHandlers({ mousedown(event, editor) { const position = editor.posAtCoords({ x: event.clientX, y: event.clientY }); const reviewLine = position === null ? null : lines[editor.state.doc.lineAt(position).number - 1]; if (reviewLine && reviewLine.kind !== "gap") onSelectLineRef.current(reviewLine.side, reviewLine.cell, event.shiftKey); return false; } })];
     };
     const view = mode === "unified"
       ? new EditorView({ doc: documents.unified, extensions: extensions(unifiedLines), parent: host.current })
@@ -80,7 +80,7 @@ export function CodeMirrorReviewWorkspace({ mode, diff, changeBlocks, navigation
     };
     window.addEventListener("keydown", openSearch);
     return () => { window.removeEventListener("keydown", openSearch); viewRef.current = null; view.destroy(); };
-  }, [baseLines, compareLines, documents, language, largeFile, mode, unifiedLines]);
+  }, [baseLines, compareLines, documents, language, largeFile, mode, selectionCompartment, unifiedLines]);
   useEffect(() => {
     const view = viewRef.current;
     if (!view) return;
@@ -91,11 +91,11 @@ export function CodeMirrorReviewWorkspace({ mode, diff, changeBlocks, navigation
         if (selection?.filePath === diff.path && selection.side === line.side && selection.lines.some((item) => item.lineNumber === line.cell.lineNumber && item.text === line.cell.text)) marks.push(Decoration.line({ class: "cm-review-selected-line" }).range(from));
         from += line.cell.text.length + 1;
       }
-      editor.dispatch({ effects: selectionCompartment.current.reconfigure(EditorView.decorations.of(Decoration.set(marks))) });
+      editor.dispatch({ effects: selectionCompartment.reconfigure(EditorView.decorations.of(Decoration.set(marks))) });
     };
     if (view instanceof MergeView) { update(view.a, baseLines); update(view.b, compareLines); }
     else update(view, unifiedLines);
-  }, [baseLines, compareLines, diff.path, mode, selection, unifiedLines]);
+  }, [baseLines, compareLines, diff.path, mode, selection, selectionCompartment, unifiedLines]);
   useEffect(() => {
     if (navigation?.diff !== diff) return;
     const block = changeBlocks[navigation.index];

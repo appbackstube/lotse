@@ -7,7 +7,8 @@ import type { Playbook } from "./playbooks.ts";
 
 export const metadataKeys = ["title", "description", "status", "parentId", "position", "color", "startDate", "deadline", "customFields", "agentId"];
 export function argumentsFor(value: unknown, keys: string[]): Record<string, unknown> {
-  if (!value || typeof value !== "object" || Array.isArray(value) || Object.keys(value).some((key) => !keys.includes(key))) throw new Error("Invalid or unknown tool arguments.");
+  const allowedKeys = new Set(keys);
+  if (!value || typeof value !== "object" || Array.isArray(value) || Object.keys(value).some((key) => !allowedKeys.has(key))) throw new Error("Invalid or unknown tool arguments.");
   return value as Record<string, unknown>;
 }
 export function requiredText(value: unknown, name: string, maximum = 20_000): string {
@@ -105,9 +106,11 @@ export function taskMetadata(tasks: RepositoryTask[], original: RepositoryTask, 
   }
   if (task.startDate && task.deadline && task.startDate > task.deadline) throw new Error("Deadline must be on or after the start date.");
   if ("customFields" in args) {
-    const values = argumentsFor(args.customFields, fields.map((field) => field.id));
+    const fieldsById = new Map(fields.map((field) => [field.id, field]));
+    const values = argumentsFor(args.customFields, [...fieldsById.keys()]);
     for (const [id, value] of Object.entries(values)) {
-      const field = fields.find((field) => field.id === id)!;
+      const field = fieldsById.get(id);
+      if (!field) throw new Error("Invalid or unknown tool arguments.");
       if (value === null) delete task.customFields[id];
       else {
         if (typeof value !== "string" || !value.trim() || value.length > 5000 || (field.type === "select" && !field.options.some((option) => option.id === value))
