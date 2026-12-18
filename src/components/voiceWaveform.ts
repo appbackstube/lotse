@@ -2,7 +2,11 @@ const sampleIntervalMs = 65;
 const barSpacing = 5;
 const maximumBars = 250;
 
-export function startVoiceWaveform(canvas: HTMLCanvasElement, stream: MediaStream, audio: AudioContext) {
+export function startVoiceWaveform(
+  canvas: HTMLCanvasElement,
+  stream: MediaStream,
+  audio: AudioContext,
+) {
   const graphics = canvas.getContext("2d");
   if (!graphics) return;
   let analyser: AnalyserNode;
@@ -28,7 +32,9 @@ export function startVoiceWaveform(canvas: HTMLCanvasElement, stream: MediaStrea
     graphics.clearRect(0, 0, width, height);
     graphics.fillStyle = getComputedStyle(canvas).color;
     analyser.getFloatTimeDomainData(samples);
-    const rms = Math.sqrt(samples.reduce((sum, sample) => sum + sample * sample, 0) / samples.length);
+    const rms = Math.sqrt(
+      samples.reduce((sum, sample) => sum + sample * sample, 0) / samples.length,
+    );
     levels.push(Math.min(1, rms * 8));
     if (levels.length > maximumBars) levels.shift();
     const bars = Math.floor(width / barSpacing);
@@ -36,11 +42,15 @@ export function startVoiceWaveform(canvas: HTMLCanvasElement, stream: MediaStrea
       const level = levels[levels.length - bars + index] || 0;
       if (!level) continue;
       const amplitude = 2 + level * (height - 2);
-      graphics.globalAlpha = .24 + level * .55;
+      graphics.globalAlpha = 0.24 + level * 0.55;
       graphics.fillRect(index * barSpacing, (height - amplitude) / 2, 2, amplitude);
     }
   };
   paint();
   const timer = window.setInterval(paint, sampleIntervalMs);
-  return () => { window.clearInterval(timer); source.disconnect(); analyser.disconnect(); };
+  return () => {
+    window.clearInterval(timer);
+    source.disconnect();
+    analyser.disconnect();
+  };
 }

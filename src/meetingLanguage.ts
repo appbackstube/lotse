@@ -8,7 +8,13 @@ export function meetingLanguageName(locale: string) {
 }
 
 export function meetingLanguage(languages: string[]) {
-  return [fileStore.getItem(meetingLanguagePreference), navigator.language].find(locale => locale && languages.includes(locale))
-    ?? languages.find(locale => locale.split("-")[0] === navigator.language.split("-")[0])
-    ?? languages.find(locale => locale === "en-US") ?? languages[0] ?? "";
+  return (
+    [fileStore.getItem(meetingLanguagePreference), navigator.language].find(
+      (locale) => locale && languages.includes(locale),
+    ) ??
+    languages.find((locale) => locale.split("-")[0] === navigator.language.split("-")[0]) ??
+    languages.find((locale) => locale === "en-US") ??
+    languages[0] ??
+    ""
+  );
 }

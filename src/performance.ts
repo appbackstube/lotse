@@ -5,7 +5,9 @@ type UiOperation = "taskSwitch" | "chatOpen";
 type Operation = UiOperation | "codexFirstText" | "codexNoText" | "codexStartFailed";
 
 function record(operation: Operation, started: number) {
-  void invoke("record_performance", { operation, elapsedMs: performance.now() - started }).catch(() => {});
+  void invoke("record_performance", { operation, elapsedMs: performance.now() - started }).catch(
+    () => {},
+  );
 }
 
 const pendingFrames = new Map<UiOperation, number>();
@@ -16,12 +18,18 @@ export function measureUiFrame(operation: UiOperation) {
   pendingFrames.delete(operation);
   if (document.visibilityState !== "visible") return;
   const started = performance.now();
-  pendingFrames.set(operation, requestAnimationFrame(() => {
-    pendingFrames.set(operation, requestAnimationFrame(() => {
-      pendingFrames.delete(operation);
-      if (document.visibilityState === "visible") record(operation, started);
-    }));
-  }));
+  pendingFrames.set(
+    operation,
+    requestAnimationFrame(() => {
+      pendingFrames.set(
+        operation,
+        requestAnimationFrame(() => {
+          pendingFrames.delete(operation);
+          if (document.visibilityState === "visible") record(operation, started);
+        }),
+      );
+    }),
+  );
 }
 
 export function measureCodexResponse(onEvent: (event: AgentTurnEvent) => void) {
@@ -36,7 +44,9 @@ export function measureCodexResponse(onEvent: (event: AgentTurnEvent) => void) {
     onEvent(event: AgentTurnEvent) {
       if (!recorded && event.type === "chat") {
         const { kind, delta, finalText } = event.payload;
-        const hasText = (kind === "assistantDelta" && !!delta) || (kind === "assistantMessageCompleted" && !!finalText);
+        const hasText =
+          (kind === "assistantDelta" && !!delta) ||
+          (kind === "assistantMessageCompleted" && !!finalText);
         if (hasText || kind === "completed" || kind === "cancelled" || kind === "failed") {
           recordOnce(hasText ? "codexFirstText" : "codexNoText");
         }

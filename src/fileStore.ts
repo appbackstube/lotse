@@ -23,14 +23,15 @@ export const fileStore = {
     adoptDeferredTasks(key);
   },
   flush(): Promise<void> {
-    clearTimeout(saveTimer); saveTimer = undefined;
+    clearTimeout(saveTimer);
+    saveTimer = undefined;
     if (pending.size && !flushing) void flush();
     if (flushing) return new Promise((resolve, reject) => flushWaiters.push({ resolve, reject }));
     return failed.size ? Promise.reject(failed.values().next().value) : Promise.resolve();
   },
   getItem(key: string): string | null {
     const value = values.get(key);
-    return typeof value === "function" ? value() : value ?? null;
+    return typeof value === "function" ? value() : (value ?? null);
   },
   setItem(key: string, value: string): void {
     if (values.get(key) === value && !failed.has(key)) return;
@@ -40,14 +41,19 @@ export const fileStore = {
   },
   setJSON(key: string, value: unknown): void {
     let serialized: string | undefined;
-    const serialize = () => serialized ??= JSON.stringify(value);
+    const serialize = () => (serialized ??= JSON.stringify(value));
     rememberTaskBase(key);
     values.set(key, serialize);
     pending.set(key, serialize);
     clearTimeout(saveTimer);
-    saveTimer = setTimeout(() => { saveTimer = undefined; if (!flushing) void flush(); }, 300);
+    saveTimer = setTimeout(() => {
+      saveTimer = undefined;
+      if (!flushing) void flush();
+    }, 300);
   },
-  keys(): string[] { return [...values.keys()]; },
+  keys(): string[] {
+    return [...values.keys()];
+  },
   removeItem(key: string): void {
     if (!values.has(key) && !failed.has(key)) return;
     rememberTaskBase(key);
@@ -57,7 +63,8 @@ export const fileStore = {
 };
 
 function rememberTaskBase(key: string) {
-  if (key.startsWith(taskStoragePrefix) && !taskBases.has(key)) taskBases.set(key, values.get(key) ?? null);
+  if (key.startsWith(taskStoragePrefix) && !taskBases.has(key))
+    taskBases.set(key, values.get(key) ?? null);
 }
 
 function acceptSavedTasks(key: string, saved: SavedTasks) {
@@ -85,14 +92,24 @@ async function flush() {
     inFlightKey = key;
     try {
       const serialized = typeof value === "function" ? value() : value;
-      const expectedValue = typeof base === "function" ? base() : base ?? null;
-      const saved = (repositoryTasks ? serialized !== expectedValue : written.get(key) !== serialized) || failed.has(key)
-        ? await invoke<SavedTasks | null>("set_frontend_storage", { key, value: serialized,
-          ...(repositoryTasks ? { expectedValue } : key === "chaoticreview.chat-queues" ? { conditional: true, expectedValue: written.get(key) ?? null } : {}) })
-        : null;
+      const expectedValue = typeof base === "function" ? base() : (base ?? null);
+      const saved =
+        (repositoryTasks ? serialized !== expectedValue : written.get(key) !== serialized) ||
+        failed.has(key)
+          ? await invoke<SavedTasks | null>("set_frontend_storage", {
+              key,
+              value: serialized,
+              ...(repositoryTasks
+                ? { expectedValue }
+                : key === "chaoticreview.chat-queues"
+                  ? { conditional: true, expectedValue: written.get(key) ?? null }
+                  : {}),
+            })
+          : null;
       if (saved && repositoryTasks) deferSavedTasks(key, saved);
       if (!saved) {
-        if (serialized === null) written.delete(key); else written.set(key, serialized);
+        if (serialized === null) written.delete(key);
+        else written.set(key, serialized);
         if (values.get(key) === value && serialized !== null) values.set(key, serialized);
       }
       failed.delete(key);
@@ -107,7 +124,8 @@ async function flush() {
   }
   flushing = false;
   for (const waiter of flushWaiters.splice(0)) {
-    if (failure !== undefined || failed.size) waiter.reject(failure ?? failed.values().next().value);
+    if (failure !== undefined || failed.size)
+      waiter.reject(failure ?? failed.values().next().value);
     else waiter.resolve();
   }
 }
@@ -136,29 +154,46 @@ export async function initializeFileStore(): Promise<void> {
         if (value !== null) legacy[key] = value;
       }
     }
-  } catch { /* Existing webview storage may be unavailable. */ }
+  } catch {
+    /* Existing webview storage may be unavailable. */
+  }
 
   let initializing = true;
-  await listen<{ key: string; value: string | null; source: string; revision?: number }>("frontend-storage-changed", (event) => {
-    const { key, value, source, revision } = event.payload;
-    if (key.startsWith(taskStoragePrefix) && value !== null && revision !== undefined) {
-      deferSavedTasks(key, { value, revision });
-      if (!initializing) adoptDeferredTasks(key);
-      return;
-    }
-    if (source === getCurrentWindow().label) return;
-    if (key.startsWith(taskStoragePrefix) && (pending.has(key) || inFlightKey === key || failed.has(key))) return;
-    if (key === "chaoticreview.chat-queues" && (pending.has(key) || inFlightKey === key)) return;
-    pending.delete(key);
-    if (value === null) written.delete(key); else written.set(key, value);
-    failed.delete(key);
-    if (value === null) values.delete(key);
-    else values.set(key, value);
-    window.dispatchEvent(new StorageEvent("storage", { key, newValue: value }));
-  });
-  const saved = await invoke<{ values: Record<string, string>; taskRevisions: Record<string, number> }>("load_frontend_storage", { origin: location.origin, legacy });
-  for (const [key, value] of Object.entries(saved.values)) { values.set(key, value); written.set(key, value); }
-  for (const [key, revision] of Object.entries(saved.taskRevisions)) taskRevisions.set(key, revision);
+  await listen<{ key: string; value: string | null; source: string; revision?: number }>(
+    "frontend-storage-changed",
+    (event) => {
+      const { key, value, source, revision } = event.payload;
+      if (key.startsWith(taskStoragePrefix) && value !== null && revision !== undefined) {
+        deferSavedTasks(key, { value, revision });
+        if (!initializing) adoptDeferredTasks(key);
+        return;
+      }
+      if (source === getCurrentWindow().label) return;
+      if (
+        key.startsWith(taskStoragePrefix) &&
+        (pending.has(key) || inFlightKey === key || failed.has(key))
+      )
+        return;
+      if (key === "chaoticreview.chat-queues" && (pending.has(key) || inFlightKey === key)) return;
+      pending.delete(key);
+      if (value === null) written.delete(key);
+      else written.set(key, value);
+      failed.delete(key);
+      if (value === null) values.delete(key);
+      else values.set(key, value);
+      window.dispatchEvent(new StorageEvent("storage", { key, newValue: value }));
+    },
+  );
+  const saved = await invoke<{
+    values: Record<string, string>;
+    taskRevisions: Record<string, number>;
+  }>("load_frontend_storage", { origin: location.origin, legacy });
+  for (const [key, value] of Object.entries(saved.values)) {
+    values.set(key, value);
+    written.set(key, value);
+  }
+  for (const [key, revision] of Object.entries(saved.taskRevisions))
+    taskRevisions.set(key, revision);
   initializing = false;
   for (const key of deferredTasks.keys()) adoptDeferredTasks(key);
   // Retire lane configuration for every repository without parsing obsolete values.

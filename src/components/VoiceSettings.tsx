@@ -34,15 +34,21 @@ export function VoiceSettings() {
 
   useEffect(() => {
     let active = true;
-    void invoke<boolean>("voice_key_configured").then(async (result) => {
-      if (!active) return;
-      setConfigured(result);
-      if (result) {
-        const loaded = await invoke<[string, string][]>("voice_models");
-        if (active) setModels(loaded);
-      }
-    }).catch((reason: unknown) => { if (active) setError(String(reason)); });
-    return () => { active = false; };
+    void invoke<boolean>("voice_key_configured")
+      .then(async (result) => {
+        if (!active) return;
+        setConfigured(result);
+        if (result) {
+          const loaded = await invoke<[string, string][]>("voice_models");
+          if (active) setModels(loaded);
+        }
+      })
+      .catch((reason: unknown) => {
+        if (active) setError(String(reason));
+      });
+    return () => {
+      active = false;
+    };
   }, []);
 
   const saveSetting = async (storageKey: string, value: string) => {
@@ -50,30 +56,134 @@ export function VoiceSettings() {
     setBusy(true);
     const previous = fileStore.getItem(storageKey);
     fileStore.setItem(storageKey, value);
-    try { await fileStore.flush(); }
-    catch (reason) {
-      if (previous === null) fileStore.removeItem(storageKey); else fileStore.setItem(storageKey, previous);
+    try {
+      await fileStore.flush();
+    } catch (reason) {
+      if (previous === null) fileStore.removeItem(storageKey);
+      else fileStore.setItem(storageKey, previous);
       if (storageKey === voiceModelKey) setModel(previous ?? "");
       if (storageKey === voiceLanguageKey) setLanguage(previous ?? "system");
       if (storageKey === voiceAutoSendKey) setAutoSend(previous === "true");
       setError(`Could not save voice settings: ${String(reason)}`);
-    } finally { setBusy(false); }
+    } finally {
+      setBusy(false);
+    }
   };
 
-  return <><section className="mt-10"><h2 className="mb-4 text-[17px] font-semibold">Speech to text</h2><div className="overflow-hidden rounded-xl border border-[#294536] bg-[#111A15] px-5">
-      <div className="flex flex-wrap items-center justify-between gap-5 py-5">
-        <div><label htmlFor="voice-model" className="font-semibold">Transcription model</label><p className="mt-1 text-sm text-[#7C9B88]">Only models compatible with Lotse recordings are listed.</p></div>
-        <select id="voice-model" className="h-9 w-56 rounded-lg border border-[#294536] bg-[#050807] px-3" value={model} disabled={!configured || busy || !models.length} onChange={event => { const value = event.currentTarget.value; setModel(value); void saveSetting(voiceModelKey, value); }}><option value="">Choose a model</option>{model && !models.some(([id]) => id === model) && <option value={model} disabled>{model} (unavailable)</option>}{models.map(([id, name]) => <option key={id} value={id}>{name}</option>)}</select>
-      </div>
-      <div className="flex flex-wrap items-center justify-between gap-5 border-t border-[#294536] py-5">
-        <div><label htmlFor="voice-language" className="font-semibold">Spoken language</label><p className="mt-1 text-sm text-[#7C9B88]">Choose the language you speak in voice messages.</p></div>
-        <select id="voice-language" className="h-9 w-56 rounded-lg border border-[#294536] bg-[#050807] px-3" value={language} disabled={busy} onChange={event => { const value = event.currentTarget.value; setLanguage(value); void saveSetting(voiceLanguageKey, value); }}><option value="system">System language</option><option value="de">Deutsch</option><option value="en">English</option><option value="es">Español</option><option value="fr">Français</option><option value="it">Italiano</option></select>
-      </div>
-      <label className="flex items-center justify-between gap-5 border-t border-[#294536] py-5"><span><span className="block font-semibold">Send automatically after transcription</span><span className="mt-1 block text-sm text-[#7C9B88]">Keep the transcript in the composer if it already has a draft or attachments, or if the queue is paused.</span></span><Switch checked={autoSend} disabled={busy} onCheckedChange={value => { setAutoSend(value); void saveSetting(voiceAutoSendKey, String(value)); }} /></label>
-    </div>
-    <p className="mt-2 text-xs text-[#7C9B88]">Audio is sent to OpenRouter and the model provider. Charges may apply.</p>
-    {configured && <button className="quiet-button mt-2" disabled={busy} onClick={() => { setBusy(true); setError(""); void loadModels().catch(reason => setError(String(reason))).finally(() => setBusy(false)); }}>Refresh models</button>}
-    {!configured && <p className="mt-2 text-xs">Add the shared OpenRouter API key in Settings → Providers and Credentials.</p>}
-    {error && <p role="alert" className="mt-2 text-xs text-[#FB7185]">{error}</p>}
-  </section><SpeechSettings /></>;
+  return (
+    <>
+      <section className="mt-10">
+        <h2 className="mb-4 text-[17px] font-semibold">Speech to text</h2>
+        <div className="overflow-hidden rounded-xl border border-[#294536] bg-[#111A15] px-5">
+          <div className="flex flex-wrap items-center justify-between gap-5 py-5">
+            <div>
+              <label htmlFor="voice-model" className="font-semibold">
+                Transcription model
+              </label>
+              <p className="mt-1 text-sm text-[#7C9B88]">
+                Only models compatible with Lotse recordings are listed.
+              </p>
+            </div>
+            <select
+              id="voice-model"
+              className="h-9 w-56 rounded-lg border border-[#294536] bg-[#050807] px-3"
+              value={model}
+              disabled={!configured || busy || !models.length}
+              onChange={(event) => {
+                const value = event.currentTarget.value;
+                setModel(value);
+                void saveSetting(voiceModelKey, value);
+              }}
+            >
+              <option value="">Choose a model</option>
+              {model && !models.some(([id]) => id === model) && (
+                <option value={model} disabled>
+                  {model} (unavailable)
+                </option>
+              )}
+              {models.map(([id, name]) => (
+                <option key={id} value={id}>
+                  {name}
+                </option>
+              ))}
+            </select>
+          </div>
+          <div className="flex flex-wrap items-center justify-between gap-5 border-t border-[#294536] py-5">
+            <div>
+              <label htmlFor="voice-language" className="font-semibold">
+                Spoken language
+              </label>
+              <p className="mt-1 text-sm text-[#7C9B88]">
+                Choose the language you speak in voice messages.
+              </p>
+            </div>
+            <select
+              id="voice-language"
+              className="h-9 w-56 rounded-lg border border-[#294536] bg-[#050807] px-3"
+              value={language}
+              disabled={busy}
+              onChange={(event) => {
+                const value = event.currentTarget.value;
+                setLanguage(value);
+                void saveSetting(voiceLanguageKey, value);
+              }}
+            >
+              <option value="system">System language</option>
+              <option value="de">Deutsch</option>
+              <option value="en">English</option>
+              <option value="es">Español</option>
+              <option value="fr">Français</option>
+              <option value="it">Italiano</option>
+            </select>
+          </div>
+          <label className="flex items-center justify-between gap-5 border-t border-[#294536] py-5">
+            <span>
+              <span className="block font-semibold">Send automatically after transcription</span>
+              <span className="mt-1 block text-sm text-[#7C9B88]">
+                Keep the transcript in the composer if it already has a draft or attachments, or if
+                the queue is paused.
+              </span>
+            </span>
+            <Switch
+              checked={autoSend}
+              disabled={busy}
+              onCheckedChange={(value) => {
+                setAutoSend(value);
+                void saveSetting(voiceAutoSendKey, String(value));
+              }}
+            />
+          </label>
+        </div>
+        <p className="mt-2 text-xs text-[#7C9B88]">
+          Audio is sent to OpenRouter and the model provider. Charges may apply.
+        </p>
+        {configured && (
+          <button
+            className="quiet-button mt-2"
+            disabled={busy}
+            onClick={() => {
+              setBusy(true);
+              setError("");
+              void loadModels()
+                .catch((reason) => setError(String(reason)))
+                .finally(() => setBusy(false));
+            }}
+          >
+            Refresh models
+          </button>
+        )}
+        {!configured && (
+          <p className="mt-2 text-xs">
+            Add the shared OpenRouter API key in Settings → Providers and Credentials.
+          </p>
+        )}
+        {error && (
+          <p role="alert" className="mt-2 text-xs text-[#FB7185]">
+            {error}
+          </p>
+        )}
+      </section>
+      <SpeechSettings />
+    </>
+  );
 }

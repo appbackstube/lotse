@@ -4,29 +4,81 @@ export type SearchTarget =
   | { type: "task"; taskId: string; commentId?: string; messageId?: string }
   | { type: "memory"; path: string }
   | { type: "workspace"; messageId: string; context: string; archiveId?: string };
-export type SearchDocument = { id: string; kind: "Task" | "Comment" | "Chat" | "Memory"; title: string; body: string; breadcrumb: string; target: SearchTarget; searchContext?: string; titleMatched?: boolean; titleMatches?: string[]; bodyMatches?: string[] };
+export type SearchDocument = {
+  id: string;
+  kind: "Task" | "Comment" | "Chat" | "Memory";
+  title: string;
+  body: string;
+  breadcrumb: string;
+  target: SearchTarget;
+  searchContext?: string;
+  titleMatched?: boolean;
+  titleMatches?: string[];
+  bodyMatches?: string[];
+};
 export type SearchResponse = { documents: SearchDocument[]; errors: string[] };
-export const searchWords = (query: string) => [...new Set(query.toLowerCase().trim().split(/\s+/).filter(Boolean))];
-export const workspaceSearchContext = (review: ReviewSession) => JSON.stringify([review.mode, review.baseRef, review.compareRef, review.mode === "workingCopy" ? review.baseOid : null]);
-export const messageTitle = (message: ChatMessage) => message.body.trim().split("\n").find(Boolean)?.slice(0, 100) || (message.role === "user" ? "Your message" : "Agent message");
+export const searchWords = (query: string) => [
+  ...new Set(query.toLowerCase().trim().split(/\s+/).filter(Boolean)),
+];
+export const workspaceSearchContext = (review: ReviewSession) =>
+  JSON.stringify([
+    review.mode,
+    review.baseRef,
+    review.compareRef,
+    review.mode === "workingCopy" ? review.baseOid : null,
+  ]);
+export const messageTitle = (message: ChatMessage) =>
+  message.body.trim().split("\n").find(Boolean)?.slice(0, 100) ||
+  (message.role === "user" ? "Your message" : "Agent message");
 
 export function taskSearchDocuments(tasks: RepositoryTask[]): SearchDocument[] {
   return tasks.flatMap((task) => [
-    { id: `task:${task.id}`, kind: "Task" as const, title: task.title, body: task.description, breadcrumb: `Tasks / ${task.completed ? "Done / " : ""}${task.title}`, target: { type: "task" as const, taskId: task.id } },
-    ...task.comments.map((comment) => ({ id: `comment:${task.id}:${comment.id}`, kind: "Comment" as const, title: task.title, body: comment.body, breadcrumb: `${task.title} / Comments / ${comment.author === "user" ? "You" : "Agent"}`, target: { type: "task" as const, taskId: task.id, commentId: comment.id } })),
-    ...task.chatMessages.map((message) => ({ id: `chat:${task.id}:${message.id}`, kind: "Chat" as const, title: messageTitle(message), body: message.body, searchContext: task.title, breadcrumb: `${task.title} / Chat / ${message.role === "user" ? "You" : "Agent"}`, target: { type: "task" as const, taskId: task.id, messageId: message.id } })),
+    {
+      id: `task:${task.id}`,
+      kind: "Task" as const,
+      title: task.title,
+      body: task.description,
+      breadcrumb: `Tasks / ${task.completed ? "Done / " : ""}${task.title}`,
+      target: { type: "task" as const, taskId: task.id },
+    },
+    ...task.comments.map((comment) => ({
+      id: `comment:${task.id}:${comment.id}`,
+      kind: "Comment" as const,
+      title: task.title,
+      body: comment.body,
+      breadcrumb: `${task.title} / Comments / ${comment.author === "user" ? "You" : "Agent"}`,
+      target: { type: "task" as const, taskId: task.id, commentId: comment.id },
+    })),
+    ...task.chatMessages.map((message) => ({
+      id: `chat:${task.id}:${message.id}`,
+      kind: "Chat" as const,
+      title: messageTitle(message),
+      body: message.body,
+      searchContext: task.title,
+      breadcrumb: `${task.title} / Chat / ${message.role === "user" ? "You" : "Agent"}`,
+      target: { type: "task" as const, taskId: task.id, messageId: message.id },
+    })),
   ]);
 }
 
 export function workspaceSearchDocuments(review: ReviewSession | null): SearchDocument[] {
   if (!review) return [];
   const context = workspaceSearchContext(review);
-  return review.chatMessages.map((message) => ({ id: `workspace:current:${message.id}`, kind: "Chat", title: messageTitle(message), body: message.body, breadcrumb: `Workspace / Chat / ${message.role === "user" ? "You" : "Agent"}`, target: { type: "workspace", messageId: message.id, context } }));
+  return review.chatMessages.map((message) => ({
+    id: `workspace:current:${message.id}`,
+    kind: "Chat",
+    title: messageTitle(message),
+    body: message.body,
+    breadcrumb: `Workspace / Chat / ${message.role === "user" ? "You" : "Agent"}`,
+    target: { type: "workspace", messageId: message.id, context },
+  }));
 }
 
 export function searchSnippet(body: string, query: string): string {
   const text = body.replace(/\s+/g, " ");
-  const positions = searchWords(query).map((word) => text.toLowerCase().indexOf(word)).filter((position) => position >= 0);
+  const positions = searchWords(query)
+    .map((word) => text.toLowerCase().indexOf(word))
+    .filter((position) => position >= 0);
   const start = Math.max(0, (positions.length ? Math.min(...positions) : 0) - 40);
   return `${start ? "…" : ""}${text.slice(start, start + 180)}${text.length > start + 180 ? "…" : ""}`;
 }
@@ -36,7 +88,8 @@ export function revealSearchSource(find: () => HTMLElement | null, query: string
   let frame = 0;
   let highlighted: HTMLElement | null = null;
   const highlights = (CSS as unknown as { highlights?: Map<string, unknown> }).highlights;
-  const HighlightClass = (window as unknown as { Highlight?: new (...ranges: Range[]) => unknown }).Highlight;
+  const HighlightClass = (window as unknown as { Highlight?: new (...ranges: Range[]) => unknown })
+    .Highlight;
   const reveal = () => {
     const source = find();
     if (!source || !source.getClientRects().length) return false;
@@ -52,31 +105,66 @@ export function revealSearchSource(find: () => HTMLElement | null, query: string
         while (offset >= 0 && ranges.length < 1000) {
           const range = document.createRange();
           if (offset + word.length > (node.textContent?.length ?? 0)) break;
-          range.setStart(node, offset); range.setEnd(node, offset + word.length);
+          range.setStart(node, offset);
+          range.setEnd(node, offset + word.length);
           ranges.push(range);
           offset = text.indexOf(word, offset + word.length);
         }
       }
     }
-    if (!source.textContent?.trim() && !(source instanceof HTMLInputElement || source instanceof HTMLTextAreaElement || source.isContentEditable)) return false;
+    if (
+      !source.textContent?.trim() &&
+      !(
+        source instanceof HTMLInputElement ||
+        source instanceof HTMLTextAreaElement ||
+        source.isContentEditable
+      )
+    )
+      return false;
     highlighted = source;
     source.classList.add("spotlight-source-current");
-    if (highlights && HighlightClass) highlights.set("spotlight-source", new HighlightClass(...ranges));
+    if (highlights && HighlightClass)
+      highlights.set("spotlight-source", new HighlightClass(...ranges));
     const first = ranges[0]?.startContainer.parentElement ?? source;
     first.scrollIntoView({ block: "center", behavior: "instant" });
     if (ranges[0]) {
       for (let parent = first.parentElement; parent; parent = parent.parentElement) {
-        if (parent.scrollHeight <= parent.clientHeight || !/(auto|scroll|overlay)/.test(getComputedStyle(parent).overflowY)) continue;
+        if (
+          parent.scrollHeight <= parent.clientHeight ||
+          !/(auto|scroll|overlay)/.test(getComputedStyle(parent).overflowY)
+        )
+          continue;
         const match = ranges[0].getBoundingClientRect();
         const bounds = parent.getBoundingClientRect();
-        parent.scrollBy({ top: match.top + match.height / 2 - bounds.top - parent.clientHeight / 2, behavior: "instant" });
+        parent.scrollBy({
+          top: match.top + match.height / 2 - bounds.top - parent.clientHeight / 2,
+          behavior: "instant",
+        });
       }
     }
     return true;
   };
-  const observer = new MutationObserver(() => { cancelAnimationFrame(frame); frame = requestAnimationFrame(() => { if (reveal()) observer.disconnect(); }); });
-  observer.observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ["style", "hidden", "data-hidden"] });
-  frame = requestAnimationFrame(() => { if (reveal()) observer.disconnect(); });
+  const observer = new MutationObserver(() => {
+    cancelAnimationFrame(frame);
+    frame = requestAnimationFrame(() => {
+      if (reveal()) observer.disconnect();
+    });
+  });
+  observer.observe(document.body, {
+    childList: true,
+    subtree: true,
+    attributes: true,
+    attributeFilter: ["style", "hidden", "data-hidden"],
+  });
+  frame = requestAnimationFrame(() => {
+    if (reveal()) observer.disconnect();
+  });
   const timeout = window.setTimeout(() => observer.disconnect(), 3000);
-  return () => { cancelAnimationFrame(frame); clearTimeout(timeout); observer.disconnect(); highlighted?.classList.remove("spotlight-source-current"); highlights?.delete("spotlight-source"); };
+  return () => {
+    cancelAnimationFrame(frame);
+    clearTimeout(timeout);
+    observer.disconnect();
+    highlighted?.classList.remove("spotlight-source-current");
+    highlights?.delete("spotlight-source");
+  };
 }

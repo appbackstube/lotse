@@ -6,12 +6,23 @@ export const defaultTaskColumnRatios: TaskColumnRatios = { tasks: 1 / 4, changes
 export function taskColumnPixels(width: number, ratios: TaskColumnRatios) {
   const scale = Math.min(1, width / 840);
   const minimum = { tasks: 260 * scale, details: 260 * scale, agent: 320 * scale };
-  const tasks = Math.min(Math.max(width * ratios.tasks, minimum.tasks), width - minimum.details - minimum.agent);
-  const changes = Math.min(Math.max(width * ratios.changes, minimum.agent), width - tasks - minimum.details);
+  const tasks = Math.min(
+    Math.max(width * ratios.tasks, minimum.tasks),
+    width - minimum.details - minimum.agent,
+  );
+  const changes = Math.min(
+    Math.max(width * ratios.changes, minimum.agent),
+    width - tasks - minimum.details,
+  );
   return { tasks, changes };
 }
 
-export function resizeTaskColumn(width: number, ratios: TaskColumnRatios, divider: TaskDivider, pixels: number): TaskColumnRatios {
+export function resizeTaskColumn(
+  width: number,
+  ratios: TaskColumnRatios,
+  divider: TaskDivider,
+  pixels: number,
+): TaskColumnRatios {
   const current = taskColumnPixels(width, ratios);
   const scale = Math.min(1, width / 840);
   if (divider === "tasks") {
