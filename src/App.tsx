@@ -1144,6 +1144,8 @@ function ExternalLink({ href, children }: { href?: string; children?: ReactNode 
   );
 }
 
+const taskLinkId = (href?: string) => /^#task=([a-zA-Z0-9-]+)$/.exec(href ?? "")?.[1];
+
 type FeedEntry = {
   id: string;
   taskId: string;
@@ -1161,7 +1163,7 @@ function FeedWorkspace({
 }: {
   repositoryRoot: string;
   tasks: RepositoryTask[];
-  onOpenTask: (task: RepositoryTask) => void;
+  onOpenTask: (id: string) => void;
 }) {
   const [entries, setEntries] = useState<FeedEntry[]>([]);
   const [error, setError] = useState("");
@@ -1220,7 +1222,11 @@ function FeedWorkspace({
                     <span className="font-semibold">{entry.agentName || "Task"}</span>
                     {" · "}
                     {task ? (
-                      <button type="button" className="underline" onClick={() => onOpenTask(task)}>
+                      <button
+                        type="button"
+                        className="underline"
+                        onClick={() => onOpenTask(task.id)}
+                      >
                         {label}
                       </button>
                     ) : (
@@ -1247,9 +1253,20 @@ function FeedWorkspace({
                     remarkPlugins={[remarkGfm]}
                     components={{
                       img: () => null,
-                      a: ({ href, children }) => (
-                        <ExternalLink href={href}>{children}</ExternalLink>
-                      ),
+                      a: ({ href, children }) =>
+                        href?.startsWith("#task=") ? (
+                          <a
+                            href={href}
+                            onClick={(event) => {
+                              event.preventDefault();
+                              onOpenTask(taskLinkId(href) ?? "");
+                            }}
+                          >
+                            {children}
+                          </a>
+                        ) : (
+                          <ExternalLink href={href}>{children}</ExternalLink>
+                        ),
                     }}
                   >
                     {entry.markdown}
@@ -1394,7 +1411,7 @@ const ChatMarkdown = memo(function ChatMarkdown({
             );
           },
           a: ({ href, children }) => {
-            const taskId = /^#task=([a-zA-Z0-9-]+)$/.exec(href ?? "")?.[1];
+            const taskId = taskLinkId(href);
             if (taskId)
               return (
                 <a
@@ -5969,7 +5986,9 @@ function App() {
     };
   }, []);
   const tasksTabActive = workspaceMode === "tasks";
-  const taskMode = tasksTabActive || (workspaceMode === "workspace" && boardDrawerOpen);
+  const taskMode =
+    tasksTabActive ||
+    ((workspaceMode === "workspace" || workspaceMode === "feed") && boardDrawerOpen);
   const inlineTaskMode = tasksTabActive && taskView === "list" && !zenMode;
   const boardMode = taskMode && !zenMode;
   const memoryMode = workspaceMode === "memory";
@@ -16236,16 +16255,23 @@ function App() {
               </SettingsLayout>
             )}
             {workspaceMode === "feed" && !settingsOpen && repository && (
-              <FeedWorkspace
-                key={repository.rootPath}
-                repositoryRoot={repository.rootPath}
-                tasks={tasks}
-                onOpenTask={(task) => {
-                  setWorkspaceMode("tasks");
-                  if (taskView !== "list") openBoardTask(task);
-                  else selectTask(task);
-                }}
-              />
+              <>
+                <div>{workspaceErrorBanner}</div>
+                <FeedWorkspace
+                  key={repository.rootPath}
+                  repositoryRoot={repository.rootPath}
+                  tasks={tasks}
+                  onOpenTask={(id) => {
+                    const task = tasksRef.current.find((item) => item.id === id);
+                    if (!task) {
+                      setError("This task is no longer available in this repository.");
+                      return;
+                    }
+                    setZenMode(false);
+                    openBoardTask(task, "detail");
+                  }}
+                />
+              </>
             )}
             <div
               ref={taskGridRef}

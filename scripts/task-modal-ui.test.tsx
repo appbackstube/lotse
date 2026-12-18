@@ -19,6 +19,7 @@ const repo = { rootPath: "/synthetic-repository", name: "Monthly Report", curren
 let currentRepository = repo;
 const comparison = { mode: "workingCopy", baseRef: null, compareRef: null, baseOid: "a".repeat(40), baseCommitOid: "a".repeat(40), compareCommitOid: "a".repeat(40), snapshotId: "snapshot", files: [] };
 let savedReview: any = null;
+const taskControlResults: { operationId: string; result: { id: string } | null; error: string | null }[] = [];
 let baseBranchExists = true;
 let releaseWorkingCopy: (() => void) | undefined;
 let releaseWorkingCopyReview: (() => void) | undefined;
@@ -70,6 +71,8 @@ const windowActions: string[] = [];
 mockWindows("main");
 mockConvertFileSrc("macos");
 mockIPC(async (command, args: any) => {
+  if (command === "task_control_active") return true;
+  if (command === "task_control_ack") { taskControlResults.push(args); return; }
   if (command === "task_sandbox_supported" || command === "task_browser_supported") return true;
   if (command === "prepare_task_sandbox") return { token: "sandbox-tab-fixture", url: "about:blank" };
   if (command === "release_task_sandbox") return;
@@ -675,11 +678,13 @@ try {
     check(storage[`chaoticreview.task-comparison-base:${repo.rootPath}:${task.id}`] === "develop", "The selected base must be persisted per repository and task");
     document.getElementById("result")!.textContent = "PASS: Changes layout, branch selection and persistence, matching diff base, file expansion, binary totals, live polling, stale diff invalidation and merge targets independent of tracking refs.";
   } else {
-  for (const manualStatus of [null, "inbox", "inProgress", "inReview"]) {
-    const id = crypto.randomUUID();
-    await act(async () => { await emit("mcp-task-added", { repositoryRoot: repo.rootPath, task: { id, title: "Imported task", manualStatus } }); }); await settle();
-    const imported = JSON.parse(storage[taskStorageKey(repo.rootPath)]).find((entry: { id: string }) => entry.id === id);
-    check(imported.chatMode === "default" && imported.chatModel === "synthetic-default" && imported.chatEffort === "low", "Imported tasks must use normal chat defaults regardless of status or legacy settings");
+  for (const status of ["clear", "inbox", "inProgress", "inReview"]) {
+    const operationId = crypto.randomUUID();
+    await act(async () => { await emit("task-control-request", { repositoryRoot: repo.rootPath, operationId, callerTaskId: null, name: "create_task", arguments: { title: "Imported task", status } }); }); await settle();
+    const result = taskControlResults.find((entry) => entry.operationId === operationId);
+    check(result && !result.error && result.result, `Task creation failed: ${result?.error ?? "missing acknowledgment"}`);
+    const imported = JSON.parse(storage[taskStorageKey(repo.rootPath)]).find((entry: { id: string }) => entry.id === result!.result!.id);
+    check(imported && taskBoardStatus(imported) === status && imported.chatMode === "default" && imported.chatModel === "synthetic-default" && imported.chatEffort === "low", "Created tasks must use normal chat defaults regardless of status or legacy settings");
   }
   await click(button("Tasks"));
   await click(button("Gantt"));

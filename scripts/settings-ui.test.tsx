@@ -22,7 +22,7 @@ const approvalServers = [{ name: "docs", enabled: true, binding: "docs-binding" 
 let approvalDiscoveries = 0;
 const websiteCredentialReads: string[] = [];
 const jevPreviewStates: string[] = [];
-let feedEntries = [{ id: "entry", taskId: "existing", taskTitle: "Original task", taskNumber: 7, agentName: "Reviewer", createdAt: 1797330000000, markdown: "**Status** ![external](https://example.com/image.png)" }];
+let feedEntries = [{ id: "entry", taskId: "existing", taskTitle: "Original task", taskNumber: 7, agentName: "Reviewer", createdAt: 1797330000000, markdown: "**Status** ![external](https://example.com/image.png) [Other task](#task=other) [Missing task](#task=missing) [Invalid task](#task=bad!) [External](https://example.com/)" }];
 const taskControlAcknowledgements: { operationId: string; error: string | null; result: { id: string } | null }[] = [];
 const storage: Record<string, string> = {
   "chaoticreview.auth-onboarding-v1": "complete",
@@ -31,7 +31,7 @@ const storage: Record<string, string> = {
   "chaoticreview.task-location-default": "workspace",
   [`chaoticreview.branch-prefix:${repo.rootPath}`]: "saved/",
   [usageStorageKey]: JSON.stringify([{ id: "recent", kind: "run", at: Date.now() - 86_400_000, agent: { id: "owner", title: "Product Owner" }, model: "model-a", playbook: { id: "book", title: "Review" } }, { id: "older", kind: "run", at: Date.now() - 14 * 86_400_000, agent: { id: "owner", title: "Product Owner" }, model: "model-a" }]),
-  [taskStorageKey(repo.rootPath)]: JSON.stringify([normalizeTask({ id: "existing", title: "Existing task" })]),
+  [taskStorageKey(repo.rootPath)]: JSON.stringify([normalizeTask({ id: "existing", title: "Existing task" }), ...(location.pathname.endsWith("feed-ui.html") ? [normalizeTask({ id: "other", title: "Other task target" })] : [])]),
 };
 mockWindows("main"); mockConvertFileSrc("macos");
 mockIPC(async (command, args: any) => {
@@ -135,9 +135,27 @@ try {
     check(![...document.querySelectorAll('[aria-label="Feed"] button')].some((button) => button.textContent?.includes("Removed task")), "Deleted tasks must not have a link");
     feedEntries = feedEntries.filter((entry) => entry.id !== "live");
     await act(async () => { await emit("feed-changed", repo.rootPath); }); await settle();
-    await click([...document.querySelectorAll<HTMLButtonElement>('[aria-label="Feed"] button')].find((button) => button.textContent?.includes("Original task")));
-    check(document.querySelector('[aria-label="Workspace mode"] button[aria-pressed="true"]')?.textContent?.includes("Tasks"), "Task link must open Tasks");
-    await click(feedButton());
+    const feed = document.querySelector<HTMLElement>('[aria-label="Feed"]')!;
+    feed.querySelector<HTMLElement>("ol")!.style.paddingBottom = "1200px";
+    feed.scrollTop = 100;
+    const scrollPosition = feed.scrollTop;
+    check(scrollPosition > 0, "Feed must be scrollable for the regression check");
+    const dialog = () => document.querySelector<HTMLElement>('[role="dialog"]');
+    await click(feed.querySelector<HTMLElement>('a[href="#task=other"]'));
+    check(dialog()?.textContent?.includes("Other task target"), "Markdown link must open the linked task, not the entry task");
+    check(document.querySelector('[aria-label="Workspace mode"] button[aria-pressed="true"]')?.textContent?.includes("Feed"), "Opening a task must keep Feed selected");
+    await click(dialog()?.querySelector<HTMLElement>('[aria-label="Close task modal"]'));
+    check(document.querySelector('[aria-label="Feed"]') === feed && feed.scrollTop === scrollPosition, "Closing must preserve the feed and its scroll position");
+    for (const href of ["#task=missing", "#task=bad!"]) {
+      await click(feed.querySelector<HTMLElement>(`a[href="${href}"]`));
+      check(!dialog()?.getClientRects().length && document.body.textContent?.includes("This task is no longer available"), `Invalid task link ${href}: dialog=${dialog()?.getClientRects().length}, error=${document.body.textContent?.includes("This task is no longer available")}`);
+    }
+    await click([...document.querySelectorAll<HTMLButtonElement>('[role="alert"] button')].find((button) => button.textContent === "Dismiss"));
+    check(feed.querySelector('a[href="https://example.com/"]'), "External links must remain external links");
+    await click([...feed.querySelectorAll<HTMLButtonElement>('button')].find((button) => button.textContent?.includes("Original task")));
+    check(dialog()?.textContent?.includes("Existing task"), "Entry task link must open its own task");
+    await click(dialog()?.querySelector<HTMLElement>('[aria-label="Close task modal"]'));
+    check(feed.scrollTop === scrollPosition, "Closing the entry task must preserve scroll position");
     await click(control("Delete feed entry"));
     check(document.body.textContent?.includes("Delete feed entry?"), "Deletion must ask for confirmation");
     await click([...document.querySelectorAll<HTMLButtonElement>('[role="alertdialog"] button')].find((button) => button.textContent === "Cancel"));
