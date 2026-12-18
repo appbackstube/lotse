@@ -9,6 +9,7 @@ import { fileStore, initializeFileStore } from "../src/fileStore";
 import { taskStorageKey, normalizeTask } from "../src/tasks";
 import { defaultTaskStatuses, taskStatusStorageKey } from "../src/taskStatuses";
 import { patchSavedSandbox } from "../src/taskSandbox";
+import type { PromptSchedule } from "../src/promptSchedules";
 import App from "../src/App";
 let fixtureRoot: ReturnType<typeof createRoot> | undefined;
 
@@ -26,6 +27,7 @@ const preparations: any[] = [];
 const failures: string[] = [];
 const cancelled: string[] = [];
 let selectedRepository = "/synthetic-other";
+let scheduled: PromptSchedule | null = null;
 
 const acknowledgements: any[] = [];
 const pending = new Set<string>();
@@ -111,7 +113,18 @@ mockIPC(async (command, args: any) => {
   if (command === "save_review" || command === "set_mcp_context" || command.startsWith("plugin:window|")) return;
   if (command.startsWith("plugin:notification|")) return false;
   if (command === "list_memory") return [];
-  if (command === "scheduler_list") return [];
+  if (command === "scheduler_list") return scheduled ? [scheduled] : [];
+  if (command === "scheduler_claim") {
+    check(scheduled && args.id === scheduled.id && !scheduled.latestRun, "Unexpected schedule claim");
+    if (!scheduled) return null;
+    scheduled = { ...scheduled, latestRun: { id: "telegram-occurrence", scheduledAt: scheduled.runAt, startedAt: Date.now(), finishedAt: null, status: "running", error: null } };
+    return scheduled;
+  }
+  if (command === "scheduler_finish") {
+    if (!scheduled?.latestRun || args.id !== scheduled.id || args.occurrenceId !== scheduled.latestRun.id) throw new Error("Unexpected schedule finish");
+    scheduled = { ...scheduled, enabled: false, nextRunAt: null, latestRun: { ...scheduled.latestRun, status: args.status, error: args.error, finishedAt: Date.now() } };
+    return;
+  }
   if (command === "cleanup_unstarted_task_worktree") return;
   if (command === "prepare_task_worktree") { preparations.push(args); return { branch: `task/${args.taskId}`, baseOid: comparison.baseOid, baseBranch: "main", created: true }; }
   if (command === "ai_chat_send") {
@@ -557,8 +570,18 @@ try {
     check(!read.error && !read.result.started && JSON.stringify(read.result.worktreeStart) === JSON.stringify(entry.result.worktreeStart) && read.result.newBranchName === entry.result.newBranchName, "Configuration did not survive reload");
   }
   check(sends.length === sendsBeforeReload && preparations.length === preparationsBeforeReload, "Reload started task work");
+  const schedulePrompt = "Send a Telegram message only if triage finds a new blocker.";
+  const dueAt = Date.now() - 1000;
+  scheduled = { id: "telegram-schedule", repositoryRoot: repo.rootPath, taskId: localReview.result.id, title: "Notify about blockers", prompt: schedulePrompt, runAt: dueAt, intervalMinutes: null, enabled: true, nextRunAt: dueAt, runNowRequested: false, pauseReason: null, latestRun: null };
+  await act(async () => { await emit("prompt-schedules-changed"); });
+  await settle();
+  const scheduledSend = sends[sendsBeforeReload];
+  check(sends.length === sendsBeforeReload + 1 && scheduledSend?.prompt === schedulePrompt && scheduledSend?.taskId === localReview.result.id && scheduledSend?.taskLocation === "worktree" && !scheduledSend?.telegramConnectionId, "Scheduled Telegram request did not enter the ordinary worktree task agent path without an inbound Telegram message");
+  await event(sendsBeforeReload, { kind: "assistantMessageCompleted", finalText: "No new blockers." });
+  await event(sendsBeforeReload, { kind: "completed" });
+  check((scheduled as PromptSchedule).latestRun?.status === "completed", "Scheduled Telegram request did not complete as a regular task run");
   check(!failures.length, `Unexpected IPC commands: ${failures.join(", ")}`);
-  document.getElementById("result")!.textContent = "PASS: drawing/sandbox window isolation, single replies, persisted writes, stale repository rejection, workspace task-link modals with List/Kanban, unchanged active tab, separate drafts, task chat and changes, workspace/task agent coordination, sidebar removal, task metadata and hierarchy, cross-task comments, persisted writes, agent-template selection and role-switch protection, direct starts, model/worktree/draft preservation, exact queues, cycle prevention, cancellation, playbooks, removed lane tools and stopped/foreign caller checks, Plan-mode handoff and explicit retry without duplicate prompts.";
+  document.getElementById("result")!.textContent = "PASS: task control, worktree setup and queues, role and repository isolation, playbooks and handoff, and scheduled Telegram prompt through the regular worktree agent path without inbound Telegram.";
 } catch (error) {
   document.getElementById("result")!.textContent = `FAIL: ${error instanceof Error ? error.stack : error}`;
 } finally {

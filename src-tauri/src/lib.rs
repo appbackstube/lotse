@@ -5203,12 +5203,35 @@ fn mcp_tool_result(value: Value, is_error: bool) -> Value {
     })
 }
 
+fn workspace_mcp_tools(include_agent_messaging: bool) -> Vec<Value> {
+    let mut tools = vec![selected_context_tool(), comments_with_diff_tool(), get_github_notifications_tool(), list_memory_tool(), read_memory_tool(), create_memory_folder_tool(), move_memory_entry_tool(), write_memory_tool(), add_comment_tool(), reply_to_comment_tool(), resolve_comment_tool()];
+    tools.extend(task_control::tools());
+    tools.extend(task_control::visual_tools());
+    tools.extend(scheduler::tools());
+    tools.extend(audio_recordings::tools());
+    if include_agent_messaging { tools.push(telegram::send_message_tool()); }
+    tools
+}
+
 async fn mcp_handler(
     axum::extract::State(state): axum::extract::State<McpServerState>,
     axum::extract::Path(window_label): axum::extract::Path<String>,
     headers: HeaderMap,
     axum::Json(message): axum::Json<Value>,
 ) -> axum::response::Response {
+    workspace_mcp_request(state, window_label, None, headers, message).await
+}
+
+async fn workspace_mcp_capability_handler(
+    axum::extract::State(state): axum::extract::State<McpServerState>,
+    axum::extract::Path((window_label, capability)): axum::extract::Path<(String, String)>,
+    headers: HeaderMap,
+    axum::Json(message): axum::Json<Value>,
+) -> axum::response::Response {
+    workspace_mcp_request(state, window_label, Some(capability), headers, message).await
+}
+
+async fn workspace_mcp_request(state: McpServerState, window_label: String, capability: Option<String>, headers: HeaderMap, message: Value) -> axum::response::Response {
     let state = McpServerState {
         window_label,
         ..state
@@ -5242,7 +5265,7 @@ async fn mcp_handler(
         ),
         "tools/list" => mcp_response(
             id,
-            { let mut tools = vec![selected_context_tool(), comments_with_diff_tool(), get_github_notifications_tool(), list_memory_tool(), read_memory_tool(), create_memory_folder_tool(), move_memory_entry_tool(), write_memory_tool(), add_comment_tool(), reply_to_comment_tool(), resolve_comment_tool()]; tools.extend(task_control::tools()); tools.extend(task_control::visual_tools()); tools.extend(scheduler::tools()); tools.extend(audio_recordings::tools()); serde_json::json!({"tools": tools}) },
+            serde_json::json!({"tools": workspace_mcp_tools(capability.is_some())}),
         ),
         "tools/call" => {
             let name = message
@@ -5255,7 +5278,10 @@ async fn mcp_handler(
                     else { task_control::visual_call(&state, None, name, arguments).await };
                 return axum::Json(mcp_response(id, match result { Ok(value) if matches!(name, "get_task_browser" | "control_task_browser" | "task_browser_credentials") => value, Ok(value) => mcp_tool_result(value, false), Err(error) => mcp_tool_result(Value::String(error), true) })).into_response();
             }
-            if matches!(name, "list_meeting_notes" | "get_meeting_note") {
+            if name == telegram::SEND_MESSAGE_TOOL {
+                let arguments = message.pointer("/params/arguments").cloned().unwrap_or(Value::Null);
+                mcp_response(id, telegram::call_send_message(state.app, state.window_label, None, capability, arguments).await)
+            } else if matches!(name, "list_meeting_notes" | "get_meeting_note") {
                 let arguments = message.pointer("/params/arguments").cloned().unwrap_or_else(|| serde_json::json!({}));
                 match audio_recordings::call_tool(&state.app, &state.window_label, name, arguments).await {
                     Ok(value) => mcp_response(id, mcp_tool_result(value, false)),
@@ -5398,9 +5424,14 @@ async fn task_mcp_request(state: McpServerState, window_label: String, task_id: 
             "protocolVersion": "2025-06-18", "capabilities": {"tools": {"listChanged": false}},
             "serverInfo": {"name": "chaoticreview-task", "version": "0.1.0"}
         })),
-        "tools/list" => mcp_response(id, serde_json::json!({"tools": scoped_mcp_tools(capability.is_some() && feed_directory(&state.app).and_then(|directory| feed::enabled(&directory)).unwrap_or(false))})),
+        "tools/list" => mcp_response(id, serde_json::json!({"tools": scoped_mcp_tools(capability.is_some() && feed_directory(&state.app).and_then(|directory| feed::enabled(&directory)).unwrap_or(false), capability.is_some())})),
         "tools/call" => {
             let name = message.pointer("/params/name").and_then(Value::as_str).unwrap_or_default();
+            if name == telegram::SEND_MESSAGE_TOOL {
+                let arguments = message.pointer("/params/arguments").cloned().unwrap_or(Value::Null);
+                let result = telegram::call_send_message(state.app, window_label, Some(task_id), capability, arguments).await;
+                return axum::Json(mcp_response(id, result)).into_response();
+            }
             if name == "post_feed_entry" {
                 #[derive(Deserialize)]
                 #[serde(deny_unknown_fields)]
@@ -5492,6 +5523,7 @@ fn start_mcp_server(app: AppHandle, context: McpContextState, token: String, add
         let router = axum::Router::new()
             .route("/sandbox/{token}", axum::routing::get(sandbox::preview_handler))
             .route("/mcp/{window}", axum::routing::post(mcp_handler))
+            .route("/mcp/workspace/{window}/{capability}", axum::routing::post(workspace_mcp_capability_handler))
             .route("/mcp/task/{window}/{task}/{location}", axum::routing::post(task_mcp_handler).layer(axum::extract::DefaultBodyLimit::max(8 * 1024 * 1024)))
             .route("/mcp/task/{window}/{task}/{location}/{capability}", axum::routing::post(task_mcp_capability_handler).layer(axum::extract::DefaultBodyLimit::max(8 * 1024 * 1024)))
             .with_state(McpServerState {
@@ -5980,12 +6012,13 @@ fn check_approval_settings_window(window: &WebviewWindow) -> Result<(), String> 
     Ok(())
 }
 
-fn scoped_mcp_tools(include_feed: bool) -> Vec<serde_json::Value> {
+fn scoped_mcp_tools(include_feed: bool, include_agent_messaging: bool) -> Vec<serde_json::Value> {
     let mut tools = vec![selected_context_tool(), get_current_task_tool(), get_github_notifications_tool(), list_memory_tool(), read_memory_tool(), create_memory_folder_tool(), move_memory_entry_tool(), write_memory_tool()];
     tools.extend(task_control::tools());
     tools.extend(task_control::visual_tools());
     tools.extend(scheduler::tools());
     tools.extend(audio_recordings::tools());
+    if include_agent_messaging { tools.push(telegram::send_message_tool()); }
     if include_feed {
         tools.push(serde_json::json!({"name":"post_feed_entry","description":"Post a status update to this repository's feed as the current task agent.","inputSchema":{"type":"object","properties":{"markdown":{"type":"string","minLength":1,"maxLength":20000}},"required":["markdown"],"additionalProperties":false}}));
     }
@@ -5993,7 +6026,7 @@ fn scoped_mcp_tools(include_feed: bool) -> Vec<serde_json::Value> {
 }
 
 fn approval_tool_names() -> Vec<String> {
-    let mut names: Vec<_> = scoped_mcp_tools(true).iter().filter_map(|tool| tool["name"].as_str().map(str::to_owned)).collect();
+    let mut names: Vec<_> = scoped_mcp_tools(true, true).iter().filter_map(|tool| tool["name"].as_str().map(str::to_owned)).collect();
     names.sort();
     names.dedup();
     names
@@ -6392,6 +6425,13 @@ struct AiChatInput {
     telegram_connection_id: Option<String>,
 }
 
+fn agent_mcp_url(base: &str, window: &str, task: Option<(&str, &str)>, capability: &str) -> String {
+    match task {
+        Some((task_id, location)) => format!("{base}/task/{window}/{task_id}/{location}/{capability}"),
+        None => format!("{base}/workspace/{window}/{capability}"),
+    }
+}
+
 #[tauri::command]
 async fn ai_chat_send(
     input: AiChatInput,
@@ -6434,14 +6474,10 @@ async fn ai_chat_send(
     };
     let window_label = window.label().to_owned();
     let mcp_base_url = wait_for_mcp_url(&app).await?;
-    let feed_capability = if task_id.is_some() {
-        let mut bytes = [0_u8; 32];
-        fs::File::open("/dev/urandom").and_then(|mut file| file.read_exact(&mut bytes)).map_err(|error| format!("Cannot create task capability: {error}"))?;
-        Some(bytes.iter().map(|byte| format!("{byte:02x}")).collect::<String>())
-    } else { None };
-    let mcp_url = if let (Some(id), Some(location), Some(capability)) = (task_id.as_deref(), task_location.as_deref(), feed_capability.as_deref()) {
-        format!("{mcp_base_url}/task/{window_label}/{id}/{location}/{capability}")
-    } else { format!("{mcp_base_url}/{window_label}") };
+    let mut bytes = [0_u8; 32];
+    fs::File::open("/dev/urandom").and_then(|mut file| file.read_exact(&mut bytes)).map_err(|error| format!("Cannot create agent run capability: {error}"))?;
+    let mcp_capability = bytes.iter().map(|byte| format!("{byte:02x}")).collect::<String>();
+    let mcp_url = agent_mcp_url(&mcp_base_url, &window_label, task_id.as_deref().zip(task_location.as_deref()), &mcp_capability);
     let agent = agent.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
         let comparison = if task_id.is_some() { compare_working_repository(&root)? } else { match mode {
@@ -6479,7 +6515,8 @@ async fn ai_chat_send(
             reject_archived_task(&app, &repository, id)?;
             Some(guard)
         } else { None };
-        let start = || agent.start_chat(&app, agent_runtime::ChatStart { window_label: window_label.clone(), task_id, root: &root, repository: &repository, mcp_url, prior_thread: agent_thread_id, require_existing_thread, model, effort, mode: agent_mode, goal, goal_objective: prompt, input, user_rules, agent_prompt, agent_name: chat_agent.map(|role| role.title), feed_capability, images, events });
+        let telegram_at_start = telegram::connection_id_for_agent(&app, &repository);
+        let start = || agent.start_chat(&app, agent_runtime::ChatStart { window_label: window_label.clone(), task_id, root: &root, repository: &repository, mcp_url, prior_thread: agent_thread_id, require_existing_thread, model, effort, mode: agent_mode, goal, goal_objective: prompt, input, user_rules, agent_prompt, agent_name: chat_agent.map(|role| role.title), mcp_capability, telegram_at_start, images, events });
         if let Some(connection_id) = telegram_connection_id {
             telegram::with_enabled_connection(&app, &window_label, &repository, &connection_id, || Ok(start()))?
         } else {
@@ -7648,6 +7685,7 @@ pub fn run() {
             telegram::telegram_save_connection,
             telegram::telegram_set_enabled,
             telegram::telegram_set_remote_control,
+            telegram::telegram_set_agent_messaging,
             telegram::telegram_disconnect,
             github::github_connect,
             github::github_disconnect,
@@ -7775,6 +7813,22 @@ pub fn run() {
 mod tests {
     use super::*;
     use std::time::{SystemTime, UNIX_EPOCH};
+
+    #[test]
+    fn telegram_tool_is_discoverable_only_in_scoped_agent_sessions() {
+        let name = telegram::SEND_MESSAGE_TOOL;
+        for tools in [workspace_mcp_tools(true), scoped_mcp_tools(false, true)] {
+            let tool = tools.iter().find(|tool| tool["name"] == name).unwrap();
+            assert_eq!(tool["inputSchema"]["required"], serde_json::json!(["text"]));
+            assert_eq!(tool["inputSchema"]["additionalProperties"], false);
+        }
+        for tools in [workspace_mcp_tools(false), scoped_mcp_tools(false, false)] {
+            assert!(!tools.iter().any(|tool| tool["name"] == name));
+        }
+        assert!(approval_tool_names().iter().any(|tool| tool == name));
+        assert_eq!(agent_mcp_url("http://localhost/mcp", "main", None, "cap"), "http://localhost/mcp/workspace/main/cap");
+        assert_eq!(agent_mcp_url("http://localhost/mcp", "main", Some(("task-id", "worktree")), "cap"), "http://localhost/mcp/task/main/task-id/worktree/cap");
+    }
 
     #[test]
     fn stale_queue_writes_cannot_overwrite_other_windows() {

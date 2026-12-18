@@ -7,6 +7,7 @@ export type TelegramStatus = {
   connected: boolean;
   enabled: boolean;
   remoteControlEnabled?: boolean;
+  agentMessagingEnabled?: boolean;
   userId: number | null;
   chatId: number | null;
   connectionId: string | null;
@@ -119,6 +120,34 @@ export function TelegramSettings({
                     void run(async () => {
                       const result = await invoke<TelegramStatus>("telegram_set_remote_control", {
                         enabled,
+                      });
+                      onChange(result);
+                    })
+                  }
+                />
+              </label>
+              <label className="mt-5 flex items-center justify-between gap-5">
+                <span>
+                  <strong>Agent messages</strong>
+                  <span className="mt-1 block text-sm text-[#7C9B88]">
+                    Let Workspace and Task agents send requested messages, including from scheduled
+                    prompts, to this repository&apos;s private chat. This does not allow remote
+                    questions or approvals. Approvals &amp; Access still applies.
+                  </span>
+                </span>
+                <Switch
+                  checked={status.agentMessagingEnabled === true}
+                  disabled={
+                    busy ||
+                    !status.connectionId ||
+                    (!status.enabled && !status.agentMessagingEnabled)
+                  }
+                  aria-label="Agent messages"
+                  onCheckedChange={(enabled) =>
+                    void run(async () => {
+                      const result = await invoke<TelegramStatus>("telegram_set_agent_messaging", {
+                        enabled,
+                        connectionId: status.connectionId,
                       });
                       onChange(result);
                     })

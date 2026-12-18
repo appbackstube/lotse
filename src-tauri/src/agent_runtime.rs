@@ -36,7 +36,8 @@ pub struct ChatStart<'a> {
     pub user_rules: String,
     pub agent_prompt: String,
     pub agent_name: Option<String>,
-    pub feed_capability: Option<String>,
+    pub mcp_capability: String,
+    pub telegram_at_start: Option<String>,
     pub images: Vec<PathBuf>,
     pub events: Channel<AgentTurnEvent>,
 }
@@ -414,7 +415,8 @@ struct ActiveTurn {
     window_label: String,
     task_id: Option<String>,
     agent_name: Option<String>,
-    feed_capability: Option<String>,
+    mcp_capability: String,
+    telegram_at_start: Option<String>,
     repository: PathBuf,
     root: PathBuf,
     events: Channel<AgentTurnEvent>,
@@ -1549,7 +1551,7 @@ impl AgentRuntime {
         custom_provider_completion(app, provider, &model, &instructions, &format!("<working_copy_diff>\n{diff}\n</working_copy_diff>"), &[])
     }
     pub fn start_chat(&self, app: &AppHandle, request: ChatStart<'_>) -> Result<ChatAccepted, ChatStartError> {
-        let ChatStart { window_label, task_id, root, repository, mcp_url, prior_thread, require_existing_thread, model, effort, mode, goal, goal_objective, input, user_rules, agent_prompt, agent_name, feed_capability, images, events } = request;
+        let ChatStart { window_label, task_id, root, repository, mcp_url, prior_thread, require_existing_thread, model, effort, mode, goal, goal_objective, input, user_rules, agent_prompt, agent_name, mcp_capability, telegram_at_start, images, events } = request;
         let developer_instructions = developer_instructions(&user_rules, &agent_prompt);
         let provider = self.active_provider(app, Some(repository))?;
         let input = chat_input(input, images);
@@ -1573,17 +1575,13 @@ impl AgentRuntime {
         let mcp_servers = effective_mcp_servers(self.mcp_servers(app)?);
         let access = approvals.turn(mode == ChatMode::Plan);
         let options = ThreadOptions { root, provider: &provider, model: &model, effort: &effort, mcp_url: &mcp_url, developer_instructions: &developer_instructions, approvals: &approvals, access: &access, user_mcp_servers: &mcp_servers };
-        let prior_thread = if task_id.is_some() {
-            if let Some(id) = prior_thread.as_deref() {
-                match self.request_with_status("thread/unsubscribe", json!({"threadId":id}), Duration::from_secs(20), Some(generation)) {
-                    Ok(_) => prior_thread,
-                    Err(AppServerRequestError::Response { code: Some(-32600), message }) if message.starts_with("invalid thread id:") => None,
-                    Err(error) => return Err(error.into_message().into()),
-                }
-            } else {
-                prior_thread
+        let prior_thread = if let Some(id) = prior_thread.as_deref() {
+            match self.request_with_status("thread/unsubscribe", json!({"threadId":id}), Duration::from_secs(20), Some(generation)) {
+                Ok(_) => prior_thread,
+                Err(AppServerRequestError::Response { code: Some(-32600), message }) if message.starts_with("invalid thread id:") => None,
+                Err(error) => return Err(error.into_message().into()),
             }
-        } else { prior_thread };
+        } else { None };
         let resuming = prior_thread.is_some();
         if require_existing_thread && !resuming {
             return Err("The original task conversation is unavailable.".to_owned().into());
@@ -1620,7 +1618,8 @@ impl AgentRuntime {
                     window_label,
                     task_id,
                     agent_name,
-                    feed_capability,
+                    mcp_capability,
+                    telegram_at_start,
                     repository: repository.to_path_buf(),
                     root: root.to_path_buf(),
                     events,
@@ -1980,9 +1979,18 @@ impl AgentRuntime {
     }
     pub(crate) fn feed_author(&self, window: &str, repository: &Path, task: &str, capability: &str) -> Result<Option<String>, String> {
         let runtime = self.0.lock().map_err(|_| "Cannot access App Server turn")?;
-        let turn = runtime.active.values().find(|turn| turn.window_label == window && turn.repository == repository && turn.task_id.as_deref() == Some(task) && turn.feed_capability.as_deref() == Some(capability))
+        let turn = runtime.active.values().find(|turn| turn.window_label == window && turn.repository == repository && turn.task_id.as_deref() == Some(task) && turn.mcp_capability == capability)
             .ok_or("Feed posting requires the active task agent.")?;
         Ok(turn.agent_name.clone())
+    }
+    pub(crate) fn telegram_context(&self, window: &str, task: Option<&str>, capability: &str) -> Result<(PathBuf, Option<String>), String> {
+        let runtime = self.0.lock().map_err(|_| "Cannot access App Server turn")?;
+        let turn = runtime.active.values().find(|turn| !capability.is_empty() && turn.window_label == window && turn.task_id.as_deref() == task && turn.mcp_capability == capability && !turn.cancel_requested)
+            .ok_or("Telegram sending requires the active Lotse agent run.")?;
+        if turn.mode == ChatMode::Plan {
+            return Err("Telegram messages cannot be sent in Plan mode.".into());
+        }
+        Ok((turn.repository.clone(), turn.telegram_at_start.clone()))
     }
     pub(crate) fn performance_state(&self) -> Option<(Option<(u32, u64)>, usize)> {
         let runtime = self.0.try_lock().ok()?;
@@ -3016,7 +3024,7 @@ for line in sys.stdin:
         let turn = ActiveTurn {
             started_at: None,
             request_id: "goal".into(), thread_id: "thread".into(), turn_id: Some("first".into()),
-            window_label: "main".into(), task_id: None, agent_name: None, feed_capability: None, repository: PathBuf::from("/tmp"), root: PathBuf::from("/tmp/goal"), events: events.clone(),
+            window_label: "main".into(), task_id: None, agent_name: None, mcp_capability: "goal-capability".into(), telegram_at_start: None, repository: PathBuf::from("/tmp"), root: PathBuf::from("/tmp/goal"), events: events.clone(),
             input: Vec::new(), model: String::new(), effort: String::new(), mode: ChatMode::Default,
             access: ApprovalSettings::default().turn(false), attempt: 0, meaningful_activity: true, retry_pending: false,
             cancel_requested: false, goal_enabled: true, goal_initializing: false, watchdog: None,
@@ -3589,6 +3597,7 @@ fn lotse_mcp_config(mcp_url: &str) -> Value {
     for name in ["list_meeting_notes", "get_meeting_note", "create_task_status", "update_task_status", "delete_task_status"] {
         mcp["tools"][name] = json!({"approval_mode":"approve"});
     }
+    mcp["tools"][crate::telegram::SEND_MESSAGE_TOOL] = json!({"approval_mode":"prompt"});
     mcp
 }
 
@@ -3930,6 +3939,7 @@ mod tests {
                 assert_eq!(config["approvalPolicy"], "on-request");
                 assert_eq!(config["permissions"], if mode == ChatMode::Plan { ":read-only" } else { ":workspace" });
                 assert_eq!(config["config"]["mcp_servers"]["chaoticreview"]["tools"]["import_task_assets"]["approval_mode"], "approve");
+                assert_eq!(config["config"]["mcp_servers"]["chaoticreview"]["tools"][crate::telegram::SEND_MESSAGE_TOOL]["approval_mode"], "prompt");
                 for name in ["get_pipelines", "get_pipeline", "create_pipeline", "update_pipeline", "delete_pipeline", "start_task_pipeline", "get_task_pipeline_run", "stop_task_pipeline"] {
                     assert_eq!(config["config"]["mcp_servers"]["chaoticreview"]["tools"][name]["approval_mode"], "approve");
                 }
@@ -4437,7 +4447,8 @@ mod tests {
                 window_label: "main".into(),
                 task_id: Some("first-task".into()),
                 agent_name: None,
-                feed_capability: None,
+                mcp_capability: "chat-capability".into(),
+                telegram_at_start: None,
                 repository: PathBuf::from("/tmp"),
                 root: PathBuf::from("/tmp/main"),
                 events: events.clone(),
@@ -4465,7 +4476,8 @@ mod tests {
                 window_label: "review-2".into(),
                 task_id: None,
                 agent_name: None,
-                feed_capability: None,
+                mcp_capability: "other-capability".into(),
+                telegram_at_start: None,
                 repository: PathBuf::from("/tmp"),
                 root: PathBuf::from("/tmp/main"),
                 events,
@@ -4538,7 +4550,7 @@ mod tests {
         runtime.0.lock().unwrap().active.insert(request_id.into(), ActiveTurn {
             started_at: None,
             request_id: request_id.into(), thread_id: thread_id.into(), turn_id: turn_id.map(str::to_owned),
-            window_label: "main".into(), task_id: None, agent_name: None, feed_capability: None, repository: PathBuf::from("/tmp"), root: PathBuf::from("/tmp").join(thread_id),
+            window_label: "main".into(), task_id: None, agent_name: None, mcp_capability: format!("{request_id}-capability"), telegram_at_start: None, repository: PathBuf::from("/tmp"), root: PathBuf::from("/tmp").join(thread_id),
             events: Channel::new(|_| Ok(())), input: Vec::new(), model: String::new(), effort: String::new(),
             mode: ChatMode::Default, access: ApprovalSettings::default().turn(false), attempt: 0, meaningful_activity: false,
             retry_pending: false, cancel_requested: false, goal_enabled: false, goal_initializing: false, watchdog: None,
@@ -4554,7 +4566,7 @@ mod tests {
             let turn = state.active.get_mut("run").unwrap();
             turn.task_id = Some("task".into());
             turn.agent_name = Some("Reviewer".into());
-            turn.feed_capability = Some("secret".into());
+            turn.mcp_capability = "secret".into();
         }
         assert_eq!(runtime.feed_author("main", Path::new("/tmp"), "task", "secret").unwrap().as_deref(), Some("Reviewer"));
         assert!(runtime.feed_author("main", Path::new("/other"), "task", "secret").is_err());
@@ -4562,6 +4574,34 @@ mod tests {
         assert!(runtime.feed_author("main", Path::new("/tmp"), "task", "wrong").is_err());
         runtime.0.lock().unwrap().active.clear();
         assert!(runtime.feed_author("main", Path::new("/tmp"), "task", "secret").is_err());
+    }
+
+    #[test]
+    fn telegram_context_is_limited_to_the_active_workspace_or_task_run() {
+        let runtime = AgentRuntime::new("unused".into());
+        track_turn(&runtime, "workspace", "workspace-thread", Some("workspace-turn"));
+        track_turn(&runtime, "task", "task-thread", Some("task-turn"));
+        {
+            let mut state = runtime.0.lock().unwrap();
+            state.active.get_mut("workspace").unwrap().telegram_at_start = Some("workspace-connection".into());
+            let task = state.active.get_mut("task").unwrap();
+            task.window_label = "other-window".into();
+            task.task_id = Some("task-id".into());
+            task.repository = PathBuf::from("/another-repository");
+            task.telegram_at_start = Some("task-connection".into());
+        }
+        assert_eq!(runtime.telegram_context("main", None, "workspace-capability").unwrap(), (PathBuf::from("/tmp"), Some("workspace-connection".into())));
+        assert_eq!(runtime.telegram_context("other-window", Some("task-id"), "task-capability").unwrap(), (PathBuf::from("/another-repository"), Some("task-connection".into())));
+        assert!(runtime.telegram_context("main", None, "").is_err());
+        assert!(runtime.telegram_context("other-window", Some("task-id"), "workspace-capability").is_err());
+        assert!(runtime.telegram_context("other-window", None, "task-capability").is_err());
+        assert!(runtime.telegram_context("main", Some("task-id"), "task-capability").is_err());
+        runtime.0.lock().unwrap().active.get_mut("task").unwrap().mode = ChatMode::Plan;
+        assert!(runtime.telegram_context("other-window", Some("task-id"), "task-capability").is_err());
+        runtime.0.lock().unwrap().active.get_mut("workspace").unwrap().cancel_requested = true;
+        assert!(runtime.telegram_context("main", None, "workspace-capability").is_err());
+        runtime.0.lock().unwrap().active.clear();
+        assert!(runtime.telegram_context("main", None, "workspace-capability").is_err());
     }
 
     fn attach_cleanup_test_server(runtime: &AgentRuntime, mut command: Command) -> (u64, u32, mpsc::Receiver<Value>) {
