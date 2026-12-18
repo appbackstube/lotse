@@ -1,36 +1,112 @@
+fn is_assignment(word: &str) -> bool {
+    word.split_once('=').is_some_and(|(name, _)| {
+        !name.is_empty()
+            && name
+                .chars()
+                .next()
+                .is_some_and(|ch| ch.is_ascii_alphabetic() || ch == '_')
+            && name
+                .chars()
+                .all(|ch| ch.is_ascii_alphanumeric() || ch == '_')
+    })
+}
+
 fn tokenize(command: &str) -> Option<Vec<Vec<String>>> {
-    let mut groups = vec![Vec::new()];
+    let mut groups: Vec<Vec<String>> = vec![Vec::new()];
     let mut word = String::new();
     let mut started = false;
     let mut quote = None;
+    let mut quoted_prefix = false;
+    let mut redirect_target = false;
+    let mut redirect_pending = false;
     let mut chars = command.chars().peekable();
     while let Some(ch) = chars.next() {
-        if ch.is_control() && ch != '\t' || matches!(ch, '$' | '`' | '\\') {
+        if ch.is_control() && ch != '\t' || matches!(ch, '`' | '\\') {
             return None;
+        }
+        if ch == '$' && quote != Some('\'') {
+            let next = *chars.peek()?;
+            if next == '{' {
+                chars.next();
+                let mut name = String::new();
+                let mut closed = false;
+                for part in chars.by_ref() {
+                    if part == '}' {
+                        closed = true;
+                        break;
+                    }
+                    name.push(part);
+                }
+                if !closed
+                    || name.is_empty()
+                    || !name.chars().next()?.is_ascii_alphabetic() && !name.starts_with('_')
+                    || !name
+                        .chars()
+                        .all(|part| part.is_ascii_alphanumeric() || part == '_')
+                {
+                    return None;
+                }
+            } else if next.is_ascii_alphabetic() || next == '_' {
+                while chars
+                    .peek()
+                    .is_some_and(|part| part.is_ascii_alphanumeric() || *part == '_')
+                {
+                    chars.next();
+                }
+            } else {
+                return None;
+            }
+            word.push('$');
+            started = true;
+            continue;
         }
         if let Some(delimiter) = quote {
             if ch == delimiter {
                 quote = None;
             } else {
+                if ch == '='
+                    && quoted_prefix
+                    && groups.last()?.iter().all(|word| is_assignment(word))
+                {
+                    return None;
+                }
                 word.push(ch);
             }
             continue;
         }
         match ch {
             '\'' | '"' => {
+                if !word.contains('=') {
+                    quoted_prefix = true;
+                }
                 quote = Some(ch);
                 started = true;
             }
             ' ' | '\t' => {
                 if started {
-                    groups.last_mut()?.push(std::mem::take(&mut word));
+                    if redirect_target {
+                        word.clear();
+                        redirect_target = false;
+                    } else {
+                        groups.last_mut()?.push(std::mem::take(&mut word));
+                    }
                     started = false;
+                    quoted_prefix = false;
                 }
             }
             '|' | '&' | ';' => {
                 if started {
-                    groups.last_mut()?.push(std::mem::take(&mut word));
+                    if redirect_target {
+                        word.clear();
+                        redirect_target = false;
+                    } else {
+                        groups.last_mut()?.push(std::mem::take(&mut word));
+                    }
                     started = false;
+                    quoted_prefix = false;
+                }
+                if redirect_target || redirect_pending {
+                    return None;
                 }
                 if groups.last()?.is_empty() {
                     return None;
@@ -46,20 +122,72 @@ fn tokenize(command: &str) -> Option<Vec<Vec<String>>> {
                     return None;
                 }
             }
-            '<' | '>' | '(' | ')' | '{' | '}' | '#' => return None,
+            '<' | '>' => {
+                if redirect_target || redirect_pending {
+                    return None;
+                }
+                if started {
+                    if !word.chars().all(|part| part.is_ascii_digit()) {
+                        groups.last_mut()?.push(std::mem::take(&mut word));
+                    } else {
+                        word.clear();
+                    }
+                    started = false;
+                    quoted_prefix = false;
+                }
+                if chars.peek() == Some(&ch) {
+                    chars.next();
+                    if ch == '<' {
+                        return None;
+                    }
+                }
+                if chars.next_if_eq(&'&').is_some() {
+                    let mut descriptor = String::new();
+                    while chars.peek().is_some_and(|part| part.is_ascii_digit()) {
+                        descriptor.push(chars.next()?);
+                    }
+                    if descriptor.is_empty() {
+                        return None;
+                    }
+                    redirect_pending = true;
+                } else {
+                    redirect_target = true;
+                }
+            }
+            '(' | ')' | '{' | '}' | '#' => return None,
             _ => {
+                if redirect_pending {
+                    return None;
+                }
+                if ch == '='
+                    && quoted_prefix
+                    && groups.last()?.iter().all(|word| is_assignment(word))
+                {
+                    return None;
+                }
                 started = true;
                 word.push(ch);
             }
+        }
+        if redirect_pending
+            && chars
+                .peek()
+                .is_none_or(|next| matches!(next, ' ' | '\t' | '|' | ';' | '&'))
+        {
+            redirect_pending = false;
         }
     }
     if quote.is_some() {
         return None;
     }
     if started {
-        groups.last_mut()?.push(word);
+        if redirect_target {
+            redirect_target = false;
+        } else {
+            groups.last_mut()?.push(word);
+        }
     }
-    if groups.last()?.is_empty() {
+    if redirect_target || redirect_pending || groups.last()?.is_empty() {
         return None;
     }
     Some(groups)
@@ -76,7 +204,15 @@ fn label_inner(command: &str, depth: usize) -> Option<String> {
     let groups = tokenize(command)?;
     let mut labels: Vec<String> = Vec::new();
     for words in groups {
+        let words = words
+            .iter()
+            .skip_while(|word| is_assignment(word))
+            .cloned()
+            .collect::<Vec<_>>();
         let executable = words.first()?;
+        if executable.contains('$') {
+            return None;
+        }
         let program = executable.rsplit('/').next()?;
         if executable.contains('/')
             && !executable.starts_with('/')
@@ -88,9 +224,14 @@ fn label_inner(command: &str, depth: usize) -> Option<String> {
             if words.len() != 3 || !matches!(words[1].as_str(), "-c" | "-lc" | "-cl") {
                 return None;
             }
+            if words[2].contains('$') {
+                return None;
+            }
             label_inner(&words[2], depth + 1)?
         } else {
-            classify(program, &words[1..])?.to_owned()
+            classify(program, &words[1..])
+                .unwrap_or("Shell command")
+                .to_owned()
         };
         if !labels.contains(&name) {
             labels.push(name);
@@ -419,31 +560,72 @@ mod tests {
     }
 
     #[test]
+    fn recognizes_safe_shell_parts_without_exposing_arguments() {
+        for (command, expected) in [
+            (
+                "npm test 2>&1 | tail -20",
+                "npm · Run tests · View file contents",
+            ),
+            ("CI=1 npm test", "npm · Run tests"),
+            (
+                "cd \"$PWD\" && npm test",
+                "Change directory · npm · Run tests",
+            ),
+            (
+                "git status && custom-tool secret",
+                "Git · Check working tree · Shell command",
+            ),
+            (
+                "custom-tool secret | npm test",
+                "Shell command · npm · Run tests",
+            ),
+            (
+                "TOKEN=secret git status > '$TOKEN'",
+                "Git · Check working tree",
+            ),
+            ("cat \"${SECRET}\" 2>>private", "Read files"),
+            (
+                "sh -c 'git status && unknown secret'",
+                "Git · Check working tree · Shell command",
+            ),
+        ] {
+            let result = label(command).unwrap();
+            assert_eq!(result, expected);
+            assert!(!result.contains("secret") && !result.contains("private"));
+        }
+        for command in [
+            "$PROGRAM test",
+            "${PROGRAM} test",
+            "git status && $PROGRAM test",
+            "git status $(secret)",
+            "git status ${SECRET:-private}",
+            "git status ${SECRET",
+            "git status <<EOF",
+            "git status >",
+            "git status 2>&$FD",
+            "sh -c \"$SECRET\"",
+            "sh -c 'git status' extra",
+            "git status && 'unterminated",
+            "'CI=1' npm test",
+            "git status > file; ; npm test",
+        ] {
+            assert_eq!(label(command), None);
+        }
+    }
+
+    #[test]
     fn rejects_ambiguous_shell_without_leaking_input() {
         for command in [
-            "unknown secret",
-            "command rm secret",
-            "command -- rm secret",
-            "command -v secret extra",
-            "git status && command rm secret",
-            "git status && unknown secret",
-            "git status | unknown",
             "git status &",
             "git status ||",
-            "git status > secret",
-            "git status 2>&1",
             "git\nstatus",
             "git status # secret",
             "git status $(secret)",
             "git status `secret`",
-            "git status $TOKEN",
             "git status \\\"secret\\\"",
             "sh -c 'git status' extra",
-            "sh -c 'git status && unknown'",
-            "sh -c 'git status > secret'",
             "sh -c 'unterminated",
             "./secret/git status",
-            "TOKEN=secret git status",
             "git status; ; rm secret",
             "git status | cat | cat | cat | cat",
             "(git status)",

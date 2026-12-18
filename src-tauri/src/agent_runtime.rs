@@ -3291,6 +3291,25 @@ for line in sys.stdin:
     }
 
     #[test]
+    fn shell_activity_events_keep_only_safe_labels() {
+        for (command, expected) in [
+            ("npm test 2>&1 | tail -20", "npm · Run tests · View file contents"),
+            ("CI=secret npm test", "npm · Run tests"),
+            ("cd \"$PWD\" && npm test", "Change directory · npm · Run tests"),
+            ("git status && custom-tool secret", "Git · Check working tree · Shell command"),
+            ("git status && $SECRET", "Shell command"),
+        ] {
+            for finished in [false, true] {
+                let event = json!({"item":{"id":"call","type":"commandExecution","command":command,"aggregatedOutput":"secret"}});
+                let activity = tool_activity(&event, finished).unwrap();
+                let parsed: Value = serde_json::from_str(&activity).unwrap();
+                assert_eq!(parsed["name"], expected);
+                assert!(!activity.contains("secret") && !activity.contains("SECRET"));
+            }
+        }
+    }
+
+    #[test]
     fn web_search_completion_defaults_to_completed_without_a_status() {
         for kind in ["webSearch", "web_search"] {
             let search = json!({"item": {"id": "search-1", "type": kind}});

@@ -58,6 +58,12 @@ const attachmentOnlySteer: ChatMessage = { ...steer, id: "attachment-steer", bod
 const eventIds = { requestId: "r", threadId: "t", turnId: "1" };
 const toolEvent = (kind: "toolStarted" | "toolFinished", id: string, status: string): AiChatEvent => ({ ...eventIds, kind, message: JSON.stringify({ id, name: "Command", status }) });
 const detailedToolEvent = (kind: "toolStarted" | "toolFinished", name: string, status: string, exitCode?: unknown): AiChatEvent => ({ ...eventIds, kind, message: JSON.stringify({ id: "detail", name, status, exitCode, secret: "private" }) });
+for (const name of ["npm · Run tests · View file contents", "Git · Check working tree · Shell command", "Shell command"]) {
+  let timeline = applyChatEvent([], detailedToolEvent("toolStarted", name, "running"));
+  timeline = applyChatEvent(timeline, detailedToolEvent("toolFinished", name, "completed"));
+  assert.equal(timeline[0].tool?.name, name);
+  assert.equal(JSON.stringify(persistedChatEntries(timeline)).includes("private"), false);
+}
 let details = applyChatEvent([], detailedToolEvent("toolStarted", "Shell command", "running"));
 details = applyChatEvent(details, detailedToolEvent("toolFinished", "Git · Show changes", "failed", 128));
 assert.equal(details[0].tool?.name, "Git · Show changes");
