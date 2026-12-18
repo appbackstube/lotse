@@ -60,6 +60,7 @@ mockIPC(async (command, args: any) => {
   if (command === "task_control_active") return pending.has(args.operationId) && args.repositoryRoot === repo.rootPath;
   if (command === "task_control_ack") { acknowledgements.push(args); pending.delete(args.operationId); return; }
   if (command === "conversation_settings") return { enabled: false };
+  if (command === "get_feed_enabled") return false;
   if (command === "list_audio_recordings") return [];
   if (command === "record_performance") return;
   if (command === "task_sandbox_supported") return true;
@@ -92,7 +93,11 @@ mockIPC(async (command, args: any) => {
     if (args.value === null) delete storage[args.key]; else storage[args.key] = args.value; return;
   }
   if (command === "current_repository" || command === "refresh_repository") return repo;
-  if (command === "list_branch_refs") return { refs: ["main", "feature/monthly-report"], remoteRefs: ["origin/main"], defaultBase: "main", pullCount: 0, pushCount: 0 };
+  if (command === "list_branch_refs") return { refs: ["main", "develop", "feature/monthly-report", "pr/local"], remoteRefs: ["origin/main", "origin/pr/remote"], defaultBase: "main", pullCount: 0, pushCount: 0 };
+  if (command === "validate_new_task_branch") {
+    if (["-foo", "HEAD"].includes(args.name)) throw new Error("Invalid branch name");
+    return;
+  }
   if (command === "compare_working_copy") return comparison;
   if (command === "load_review" || command === "github_connection") return null;
   if (command === "agent_models") return [{ model: "gpt-5.6-terra", displayName: "Default" }, { model: "model-a", displayName: "Model A", supportedReasoningEfforts: [{ reasoningEffort: "high" }] }];
@@ -220,8 +225,8 @@ try {
   check(!roles.error && roles.result.length === 1 && roles.result[0].id === savedAgent.id && !("prompt" in roles.result[0]), "Workspace cannot search saved agents");
   const readRole = await request(null, "get_agent", { agentId: savedAgent.id });
   check(!readRole.error && readRole.result.prompt === savedAgent.prompt, "Workspace cannot read saved agent prompts");
-  const createdRole = await request(null, "create_agent", { title: "Reviewer", prompt: "Review changes", modelConfig: { model: "model-a", effort: "high" }, approvalMode: "yolo" });
-  check(!createdRole.error && JSON.parse(storage["chaoticreview.agents"]).some((agent: any) => agent.id === createdRole.result.id && agent.approvalMode === "yolo"), "Workspace agent creation not persisted");
+  const createdRole = await request(null, "create_agent", { title: "Reviewer", prompt: "Review changes", modelConfig: { model: "model-a", effort: "high" } });
+  check(!createdRole.error && JSON.parse(storage["chaoticreview.agents"]).some((agent: any) => agent.id === createdRole.result.id), "Workspace agent creation not persisted");
   check((await request(null, "update_agent", { agentId: createdRole.result.id, approvalMode: "invalid" })).error, "Invalid approval modes must be rejected");
   const createdTemplate = await request(null, "create_playbook", { title: "Audit", prompt: "Audit {{AREA}}", variables: [{ name: "AREA", label: "Which area?", type: "singleLine" }] });
   check(!createdTemplate.error && JSON.parse(storage["chaoticreview.review-playbooks"]).some((playbook: any) => playbook.id === createdTemplate.result.id), "Workspace playbook creation not persisted");
@@ -257,6 +262,31 @@ try {
   fileStore.setItem(`chaoticreview.default-branch-start:${repo.rootPath}`, "branch:main");
   const branchStartContext = await request(null, "get_task_start_context", {});
   check(branchStartContext.result.defaultBranchStart?.kind === "branch" && branchStartContext.result.defaultBranchStart.branch === "main", "Start context must expose the configured branch default");
+  const observer = await request(null, "create_task", { title: "Observer fixture", location: "workspace" });
+  const coding = await request(null, "add_task", { title: "Coding fixture", location: "worktree", startPoint: { kind: "branch", branch: "develop" }, newBranchName: "feature/fixture" });
+  const review = await request(null, "create_task", { title: "Review fixture", location: "existing", startPoint: { kind: "existing", branch: "origin/pr/remote", remote: true } });
+  for (const result of [observer, coding, review]) {
+    check(!result.error, `Cannot configure fixture: ${result.error}`);
+    const read = await request(null, "get_task", { taskId: result.result.id });
+    check(!read.error && !read.result.started && JSON.stringify(read.result.worktreeStart) === JSON.stringify(result.result.worktreeStart) && read.result.newBranchName === result.result.newBranchName, "Configuration did not persist or task started");
+  }
+  check(observer.result.location === "workspace" && observer.result.worktreeStart === null, "Observer configuration incorrect");
+  check(coding.result.newBranchName === "feature/fixture" && coding.result.worktreeStart.branch === "develop", "Coding configuration incorrect");
+  const unchangedCoding = await request(null, "update_task", { taskId: coding.result.id, location: "worktree" });
+  check(!unchangedCoding.error && unchangedCoding.result.worktreeStart.branch === "develop" && unchangedCoding.result.newBranchName === "feature/fixture", "Same location reset coding configuration");
+  const unchangedReview = await request(null, "update_task", { taskId: review.result.id, location: "existing" });
+  check(!unchangedReview.error && unchangedReview.result.worktreeStart.branch === "origin/pr/remote" && unchangedReview.result.worktreeStart.remote === true, "Same location reset review configuration");
+  const listedConfigs = await request(null, "get_tasks", { query: "fixture" });
+  check([observer, coding, review].every((entry) => listedConfigs.result.tasks.some((task: any) => task.id === entry.result.id && JSON.stringify(task.worktreeStart) === JSON.stringify(entry.result.worktreeStart))), "Task list lost execution configuration");
+  const localReview = await request(null, "create_task", { title: "Local review fixture", location: "existing", startPoint: { kind: "existing", branch: "pr/local" } });
+  check(!localReview.error && localReview.result.worktreeStart.branch === "pr/local", "Local existing branch configuration failed");
+  const beforeInvalidConfig = storage[taskStorageKey(repo.rootPath)];
+  check((await request(null, "create_task", { title: "Invalid fixture", location: "existing", startPoint: { kind: "existing", branch: "missing" } })).error, "Invalid creation accepted");
+  for (const name of ["-foo", "HEAD"]) check((await request(null, "update_task", { taskId: coding.result.id, title: "Must not change", newBranchName: name })).error, `Invalid Git branch accepted: ${name}`);
+  for (const config of [{ location: "workspace", newBranchName: "bad" }, { location: "existing", startPoint: { kind: "branch", branch: "main" } }, { location: "worktree", startPoint: { kind: "branch", branch: "missing" } }]) {
+    check((await request(null, "update_task", { taskId: coding.result.id, title: "Must not change", ...config })).error, "Invalid configuration accepted");
+  }
+  check(storage[taskStorageKey(repo.rootPath)] === beforeInvalidConfig && sends.length === 1 && preparations.length === 0, "Invalid configuration changed storage or started work");
   const created = await request(null, "create_task", { title: "Shared coordination", description: "From workspace", agentId: createdRole.result.id, startDate: "2026-11-06", deadline: "2026-11-07" });
   check(!created.error && storedTasks().some((task: any) => task.id === created.result.id && task.number === created.result.number) && created.result.number > 124, "Task creation did not return its persisted number");
   check(storedTasks().find((task: any) => task.id === created.result.id).worktreeStart?.branch === "main", "MCP-created task must use the configured branch start");
@@ -290,10 +320,13 @@ try {
   check(!selectedByWorkspace.error && selectedByWorkspace.result.agent.id === createdRole.result.id, "Workspace cannot select a task agent role");
   const start = await request(null, "start_task_run", { taskId: first.id, prompt: "Coordinate the other tasks", mode: "plan" });
   check(!start.error && sends.length === 2 && sends[1].taskId === first.id, "Workspace cannot start task agent directly");
+  const beforeLockedConfig = storage[taskStorageKey(repo.rootPath)];
+  check((await request(null, "update_task", { taskId: first.id, title: "Must not change", location: "worktree", startPoint: { kind: "branch", branch: "main" } })).error, "Started task accepted execution changes");
+  check(storage[taskStorageKey(repo.rootPath)] === beforeLockedConfig, "Locked update changed task metadata");
   const taskRoles = await request(first.id, "get_agents", {});
   check(!taskRoles.error && taskRoles.result.length === 2, "Task cannot list saved agents");
   const taskRole = await request(first.id, "get_agent", { agentId: createdRole.result.id });
-  check(!taskRole.error && taskRole.result.prompt === "Review changes" && taskRole.result.approvalMode === "yolo", "Task cannot read a saved agent");
+  check(!taskRole.error && taskRole.result.prompt === "Review changes", "Task cannot read a saved agent");
   const disposableRole = await request(null, "create_agent", { title: "Disposable role", prompt: "Keep the task snapshot" });
   const disposablePlaybook = await request(first.id, "create_playbook", { title: "Disposable playbook", prompt: "Do work" });
   const snapshotTask = await request(null, "create_task", { title: "Role snapshot", agentId: disposableRole.result.id });
@@ -512,6 +545,18 @@ try {
   check(renamed?.title === "Renamed UI parent" && renamed.number === parent.number && titleField.value === renamed.title, "Editing must persist only the title and preserve the number");
   check(document.querySelector('[role="dialog"] .task-modal-title')?.textContent === `Renamed UI parent #${parent.number}`, "The modal header must update the title without changing the number");
   check(!fileStore.keys().some((key) => key.startsWith("chaoticreview.lane-automation:")), "Lane data must not be recreated");
+  await fileStore.flush();
+  const sendsBeforeReload = sends.length;
+  const preparationsBeforeReload = preparations.length;
+  await act(async () => root.unmount());
+  await initializeFileStore();
+  fixtureRoot = createRoot(document.getElementById("root")!);
+  await act(async () => fixtureRoot!.render(<App />)); await settle();
+  for (const entry of [observer, coding, review, localReview]) {
+    const read = await request(null, "get_task", { taskId: entry.result.id });
+    check(!read.error && !read.result.started && JSON.stringify(read.result.worktreeStart) === JSON.stringify(entry.result.worktreeStart) && read.result.newBranchName === entry.result.newBranchName, "Configuration did not survive reload");
+  }
+  check(sends.length === sendsBeforeReload && preparations.length === preparationsBeforeReload, "Reload started task work");
   check(!failures.length, `Unexpected IPC commands: ${failures.join(", ")}`);
   document.getElementById("result")!.textContent = "PASS: drawing/sandbox window isolation, single replies, persisted writes, stale repository rejection, workspace task-link modals with List/Kanban, unchanged active tab, separate drafts, task chat and changes, workspace/task agent coordination, sidebar removal, task metadata and hierarchy, cross-task comments, persisted writes, agent-template selection and role-switch protection, direct starts, model/worktree/draft preservation, exact queues, cycle prevention, cancellation, playbooks, removed lane tools and stopped/foreign caller checks, Plan-mode handoff and explicit retry without duplicate prompts.";
 } catch (error) {

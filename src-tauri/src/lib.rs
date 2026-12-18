@@ -2215,6 +2215,18 @@ fn list_branch_refs(
     branch_refs(&root)
 }
 
+fn validate_task_branch_name(root: &Path, name: &str) -> Result<(), String> {
+    if git_text(root, &["check-ref-format", "--branch", name]).as_deref() != Ok(name) {
+        return Err("Invalid branch name. Enter a valid Git branch name, for example feature/my-task.".to_owned());
+    }
+    Ok(())
+}
+
+#[tauri::command]
+fn validate_new_task_branch(name: String, window: WebviewWindow, state: State<'_, AppState>) -> Result<(), String> {
+    validate_task_branch_name(&repository_path(&state, &window)?, &name)
+}
+
 #[tauri::command]
 async fn fetch_branches(
     window: WebviewWindow,
@@ -2894,9 +2906,7 @@ fn prepare_task_worktree_at(repository: &Path, path: &Path, task_id: &str, start
             return Err("This branch is already open in another worktree. Select another branch or use Workspace.".to_owned());
         }
     } else if let Some(name) = new_branch_name {
-        if git_text(repository, &["check-ref-format", "--branch", name]).as_deref() != Ok(name) {
-            return Err("Invalid branch name. Enter a valid Git branch name, for example feature/my-task.".to_owned());
-        }
+        validate_task_branch_name(repository, name)?;
         if run_git(repository, &["show-ref", "--verify", "--quiet", &format!("refs/heads/{name}")]).is_ok() {
             return Err(format!("Branch '{name}' already exists. Choose another name or use Work on existing."));
         }
@@ -7670,6 +7680,7 @@ pub fn run() {
             revert_working_file,
             generate_commit_message,
             list_branch_refs,
+            validate_new_task_branch,
             task_git_status,
             task_git_action,
             fetch_branches,
@@ -10332,6 +10343,30 @@ mod tests {
     }
 
     #[test]
+    fn task_configuration_branch_fixture_is_read_only() {
+        let parent = std::env::temp_dir().join(format!("lotse-config-branches-{}", SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos()));
+        fs::create_dir_all(&parent).unwrap();
+        run_git(&parent, &["init", "-q"]).unwrap();
+        run_git(&parent, &["config", "user.email", "test@example.com"]).unwrap();
+        run_git(&parent, &["config", "user.name", "Test"]).unwrap();
+        run_git(&parent, &["commit", "--allow-empty", "-qm", "fixture"]).unwrap();
+        run_git(&parent, &["branch", "develop"]).unwrap();
+        run_git(&parent, &["branch", "pr/local"]).unwrap();
+        let head = git_text(&parent, &["rev-parse", "HEAD"]).unwrap();
+        run_git(&parent, &["update-ref", "refs/remotes/origin/pr/remote", &head]).unwrap();
+        let before = git_text(&parent, &["for-each-ref", "--format=%(refname) %(objectname)"]).unwrap();
+        let refs = branch_refs(&parent).unwrap();
+        assert!(refs.refs.contains(&"develop".to_owned()));
+        assert!(refs.refs.contains(&"pr/local".to_owned()));
+        assert!(refs.remote_refs.contains(&"origin/pr/remote".to_owned()));
+        assert!(validate_task_branch_name(&parent, "feature/fixture").is_ok());
+        for name in ["-foo", "HEAD"] { assert!(validate_task_branch_name(&parent, name).is_err()); }
+        assert_eq!(before, git_text(&parent, &["for-each-ref", "--format=%(refname) %(objectname)"]).unwrap());
+        assert_eq!(head, git_text(&parent, &["rev-parse", "HEAD"]).unwrap());
+        fs::remove_dir_all(parent).unwrap();
+    }
+
+    #[test]
     fn task_worktree_uses_named_branch_and_rejects_invalid_or_existing_names() {
         let parent = std::env::temp_dir().join(format!("lotse-named-branch-{}", SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos()));
         let repository = parent.join("repository");
@@ -10345,10 +10380,12 @@ mod tests {
         let base = git_text(&repository, &["rev-parse", "HEAD"]).unwrap();
         let main = git_text(&repository, &["branch", "--show-current"]).unwrap();
         for name in ["", "feature/", "bad name", "../bad", "-bad", "HEAD", "@{-1}"] {
+            assert!(validate_task_branch_name(&repository, name).is_err(), "{name}");
             let error = prepare_task_worktree_at(&repository, &path, id, TaskStartPoint::Workspace, false, Some(name)).err().unwrap();
             assert!(error.contains("Invalid branch name"), "{name}: {error}");
             assert!(!path.exists());
         }
+        assert!(validate_task_branch_name(&repository, "feature/my-task").is_ok());
         let error = prepare_task_worktree_at(&repository, &path, id, TaskStartPoint::Workspace, false, Some(&main)).err().unwrap();
         assert!(error.contains("already exists"));
         assert_eq!(git_text(&repository, &["rev-parse", &main]).unwrap(), base);

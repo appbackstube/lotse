@@ -259,6 +259,7 @@ import {
   requiredText,
   searchTasks,
   taskMetadata,
+  taskExecutionConfig,
   taskObservation,
   taskStartPoint,
   taskStatusSettingsChange,
@@ -12963,6 +12964,14 @@ function App() {
       }
       if (request.name === "create_task" || request.name === "add_task") {
         const title = requiredText(args.title, "Title", 500);
+        if ("newBranchName" in args)
+          await invoke("validate_new_task_branch", {
+            name: requiredText(args.newBranchName, "New branch name", 500),
+          });
+        const configRequested = ["location", "startPoint", "newBranchName"].some(
+          (key) => key in args,
+        );
+        const branches = configRequested ? await invoke<BranchRefs>("list_branch_refs") : null;
         const initial = newRepositoryTask(null, taskStatuses.defaultStatus, {
           title,
           description: "",
@@ -12978,7 +12987,13 @@ function App() {
                   chatEffort: chatDefaults[initial.chatMode].effort,
                 }
               : initial;
-          const task = { ...configured, ...taskStatusFields(settings.defaultStatus) };
+          const task = taskExecutionConfig(
+            { ...configured, ...taskStatusFields(settings.defaultStatus) },
+            args,
+            branches?.refs ?? [],
+            branches?.remoteRefs ?? [],
+            loadDefaultBranchStart(request.repositoryRoot),
+          );
           return taskMetadata(
             [...current, task],
             task,
@@ -12993,11 +13008,31 @@ function App() {
       if (request.name === "update_task") {
         const task = getTask(tasksRef.current, args.taskId);
         if (Object.keys(args).length < 2) throw new Error("Provide at least one task change.");
+        if ("newBranchName" in args)
+          await invoke("validate_new_task_branch", {
+            name: requiredText(args.newBranchName, "New branch name", 500),
+          });
+        const configRequested = ["location", "startPoint", "newBranchName"].some(
+          (key) => key in args,
+        );
+        const branches = configRequested ? await invoke<BranchRefs>("list_branch_refs") : null;
         const next = await commit((current) => {
           const original = getTask(current, task.id);
-          const updated = taskMetadata(
-            current,
+          if (
+            configRequested &&
+            !taskStartEditable(original, taskStartingRef.current.has(original.id))
+          )
+            throw new Error("The task start cannot be changed.");
+          const configured = taskExecutionConfig(
             original,
+            args,
+            branches?.refs ?? [],
+            branches?.remoteRefs ?? [],
+            loadDefaultBranchStart(request.repositoryRoot),
+          );
+          const updated = taskMetadata(
+            current.map((entry) => (entry.id === original.id ? configured : entry)),
+            configured,
             args,
             customFields,
             storedAgents(),

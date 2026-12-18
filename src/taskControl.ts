@@ -1,5 +1,12 @@
 import type { RepositoryTask, TaskCustomField } from "./types.ts";
-import { moveTask, reparentTask, taskBoardStatus, taskColors, taskSubtreeIds } from "./tasks.ts";
+import {
+  moveTask,
+  reparentTask,
+  taskBoardStatus,
+  taskColors,
+  taskSubtreeIds,
+  taskLocationFields,
+} from "./tasks.ts";
 import {
   defaultTaskStatuses,
   deleteTaskStatus,
@@ -22,6 +29,9 @@ export const metadataKeys = [
   "deadline",
   "customFields",
   "agentId",
+  "location",
+  "startPoint",
+  "newBranchName",
 ];
 export function argumentsFor(value: unknown, keys: string[]): Record<string, unknown> {
   const allowedKeys = new Set(keys);
@@ -360,4 +370,52 @@ export function taskStartPoint(
   )
     throw new Error("Choose an available local or remote branch.");
   return { kind: args.kind, branch, ...(args.remote === true ? { remote: true } : {}) };
+}
+
+export function taskExecutionConfig(
+  task: RepositoryTask,
+  args: Record<string, unknown>,
+  branches: string[],
+  remoteBranches: string[],
+  defaultStart: Parameters<typeof taskLocationFields>[1],
+): RepositoryTask {
+  if (!["location", "startPoint", "newBranchName"].some((key) => key in args)) return task;
+  const location =
+    args.location ??
+    (task.location === "workspace"
+      ? "workspace"
+      : task.worktreeStart?.kind === "existing"
+        ? "existing"
+        : "worktree");
+  if (location !== "workspace" && location !== "worktree" && location !== "existing")
+    throw new Error("Invalid task location.");
+  const currentLocation =
+    task.location === "workspace"
+      ? "workspace"
+      : task.worktreeStart?.kind === "existing"
+        ? "existing"
+        : "worktree";
+  let result =
+    "location" in args && location !== currentLocation
+      ? { ...task, ...taskLocationFields(location, defaultStart), worktree: null }
+      : { ...task };
+  if ("startPoint" in args)
+    result.worktreeStart = taskStartPoint(args.startPoint, branches, remoteBranches);
+  if (location === "workspace" && ("startPoint" in args || "newBranchName" in args))
+    throw new Error("Workspace location does not accept a start point or branch name.");
+  if (
+    location === "existing" &&
+    (result.worktreeStart?.kind !== "existing" ||
+      !result.worktreeStart.branch ||
+      "newBranchName" in args)
+  )
+    throw new Error("Existing location requires an existing branch and no new branch name.");
+  if (location === "worktree" && result.worktreeStart?.kind === "existing")
+    throw new Error("Worktree location cannot use an existing branch.");
+  if ("newBranchName" in args) {
+    const name = requiredText(args.newBranchName, "New branch name", 500);
+    result.newBranchName = name;
+  }
+  if (location !== "worktree" && location !== currentLocation) delete result.newBranchName;
+  return result;
 }
