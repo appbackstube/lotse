@@ -2048,7 +2048,9 @@ function ChatToolActivity({ tool }: { tool: NonNullable<ChatMessage["tool"]> }) 
       </span>
       <strong>{tool.name}</strong>
       <span className="ios-chat-tool-state">
-        {state}
+        {tool.status === "failed" && Number.isSafeInteger(tool.exitCode)
+          ? `Exit ${tool.exitCode}`
+          : state}
         {tool.durationMs !== undefined ? ` · ${(tool.durationMs / 1000).toFixed(1)} s` : ""}
       </span>
     </div>

@@ -163,6 +163,7 @@ export type ChatTool = {
   name: string;
   status: "running" | "completed" | "failed" | "finished" | "interrupted";
   durationMs?: number;
+  exitCode?: number;
 };
 export type ChatMessage = {
   id: string;

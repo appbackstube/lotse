@@ -1130,6 +1130,8 @@ struct ChatTool {
     status: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     duration_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    exit_code: Option<i64>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -9580,11 +9582,14 @@ mod tests {
     #[test]
     fn tool_chat_messages_round_trip() {
         let message: ChatMessage = serde_json::from_str(
-            r#"{"id":"tool-entry","role":"assistant","body":"","createdAt":"2026-09-10T00:00:00.000Z","tool":{"id":"tool-1","name":"Command","status":"failed","durationMs":200}}"#,
+            r#"{"id":"tool-entry","role":"assistant","body":"","createdAt":"2026-09-10T00:00:00.000Z","tool":{"id":"tool-1","name":"Command","status":"failed","durationMs":200,"exitCode":128}}"#,
         ).unwrap();
         let saved = serde_json::to_value(message).unwrap();
         assert_eq!(saved["tool"]["status"], "failed");
         assert_eq!(saved["tool"]["durationMs"], 200);
+        assert_eq!(saved["tool"]["exitCode"], 128);
+        let legacy: ChatTool = serde_json::from_value(serde_json::json!({"id":"old","name":"Shell command","status":"failed"})).unwrap();
+        assert!(legacy.exit_code.is_none());
     }
 
     #[test]

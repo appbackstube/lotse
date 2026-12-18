@@ -57,6 +57,17 @@ const attachmentOnlySteer: ChatMessage = { ...steer, id: "attachment-steer", bod
 
 const eventIds = { requestId: "r", threadId: "t", turnId: "1" };
 const toolEvent = (kind: "toolStarted" | "toolFinished", id: string, status: string): AiChatEvent => ({ ...eventIds, kind, message: JSON.stringify({ id, name: "Command", status }) });
+const detailedToolEvent = (kind: "toolStarted" | "toolFinished", name: string, status: string, exitCode?: unknown): AiChatEvent => ({ ...eventIds, kind, message: JSON.stringify({ id: "detail", name, status, exitCode, secret: "private" }) });
+let details = applyChatEvent([], detailedToolEvent("toolStarted", "Shell command", "running"));
+details = applyChatEvent(details, detailedToolEvent("toolFinished", "Git · Show changes", "failed", 128));
+assert.equal(details[0].tool?.name, "Git · Show changes");
+assert.equal(details[0].tool?.exitCode, 128);
+assert.equal(JSON.stringify(persistedChatEntries(details)).includes("private"), false);
+assert.equal(JSON.parse(JSON.stringify(persistedChatEntries(details)))[0].tool.exitCode, 128);
+let betterStart = applyChatEvent([], detailedToolEvent("toolStarted", "Read 3 files", "running"));
+betterStart = applyChatEvent(betterStart, detailedToolEvent("toolFinished", "Shell command", "failed", "secret"));
+assert.equal(betterStart[0].tool?.name, "Read 3 files");
+assert.equal(betterStart[0].tool?.exitCode, undefined);
 let toolTimeline = applyChatEvent([], { ...eventIds, kind: "assistantDelta", delta: "Before" });
 toolTimeline = applyChatEvent(toolTimeline, toolEvent("toolStarted", "first", "running"));
 toolTimeline = applyChatEvent(toolTimeline, toolEvent("toolStarted", "second", "running"));

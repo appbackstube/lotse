@@ -15,6 +15,8 @@ use std::{
 };
 use tauri::{ipc::Channel, AppHandle, Emitter, Manager};
 use crate::approvals::{valid_mcp_tool_name, ApprovalSettings, ExternalMcpRules, TurnAccess};
+#[path = "command_activity.rs"]
+mod command_activity;
 use crate::debug_events::{report as report_debug_message, report_lifecycle, Lifecycle as DebugLifecycle, Role as DebugRole, TurnOutcome};
 
 pub struct ChatStart<'a> {
@@ -3249,11 +3251,43 @@ for line in sys.stdin:
     #[test]
     fn command_labels_use_only_structured_actions() {
         let item = json!({"command":"rg private-query"});
-        assert_eq!(command_activity_label(&item), "Shell command");
+        assert_eq!(command_activity_label(&item), "Search files");
         let item = json!({"commandActions":[{"type":"listFiles"},{"type":"listFiles"}]});
         assert_eq!(command_activity_label(&item), "List files");
         let item = json!({"commandActions":[{"type":"read"},{"type":"unknown"}]});
         assert_eq!(command_activity_label(&item), "Shell command");
+    }
+
+    #[test]
+    fn safe_tool_details_are_conservative_and_private() {
+        for (command, expected) in [
+            ("git status --short", "Git · Check working tree"),
+            ("git diff --stat", "Git · Show changes"),
+            ("git check-ref-format --branch feature/private", "Git · Validate branch name"),
+            ("npm test", "npm · Run tests"), ("npm run typecheck", "npm · Typecheck"),
+            ("cargo test", "Cargo · Run Rust tests"),
+            ("git status && cat secret", "Git · Check working tree · Read files"), ("git status;echo secret", "Git · Check working tree · Shell · Text output"),
+            ("sh -c 'git status'", "Git · Check working tree"), ("git status --unknown", "Git · Command"), ("git\nstatus", "Shell command"),
+            ("git check-ref-format --branch $(secret)", "Shell command"),
+            ("npm test -- --secret", "npm · Package tool"),
+        ] { assert_eq!(command_activity_label(&json!({"command":command})), expected); }
+        let activity = |item: Value| serde_json::from_str::<Value>(&tool_activity(&json!({"item":item}), true).unwrap()).unwrap();
+        let read = activity(json!({"id":"a","type":"commandExecution","commandActions":[{"type":"read","path":"secret"},{"type":"read","path":"private"}],"exitCode":128,"aggregatedOutput":"secret"}));
+        assert_eq!(read["name"], "Read 2 files");
+        assert_eq!(read["exitCode"], 128);
+        assert!(!read.to_string().contains("secret"));
+        assert_eq!(activity(json!({"id":"b","type":"fileChange","changes":[{"path":"secret"}]}))["name"], "Edit 1 file");
+        assert_eq!(activity(json!({"id":"b","type":"fileChange","changes":[{}]}))["name"], "Edit files");
+        let wait = activity(json!({"id":"c","type":"mcpToolCall","tool":"wait_task_runs","arguments":{"targets":[{"taskId":"secret"}]}}));
+        assert_eq!(wait["name"], "Wait for 1 task");
+        assert!(!wait.to_string().contains("secret"));
+        assert_eq!(activity(json!({"id":"c","type":"mcpToolCall","tool":"wait_task_runs","arguments":{"targets":[{}]}}))["name"], "wait_task_runs");
+        assert!(activity(json!({"id":"d","type":"commandExecution","exitCode":0})).get("exitCode").is_none());
+        for command in ["git diff secret-token", "cat /private/secret", "npm run private-script", "curl 'https://secret.invalid/key'", "echo secret-token", "printf '%s' private-token", "command -V private-token"] {
+            let result = activity(json!({"id":"e","type":"commandExecution","command":command,"exitCode":128,"aggregatedOutput":"secret-output"}));
+            let serialized = result.to_string();
+            for secret in ["secret", "private", "https", "token", "secret-output"] { assert!(!serialized.contains(secret)); }
+        }
     }
 
     #[test]
@@ -3667,7 +3701,7 @@ fn item_label(p: &Value) -> Option<String> {
 }
 fn command_activity_label(item: &Value) -> String {
     let Some(actions) = item.get("commandActions").or_else(|| item.get("command_actions")).and_then(Value::as_array).filter(|actions| !actions.is_empty()) else {
-        return "Shell command".into();
+        return simple_command_label(item);
     };
     let mut labels = Vec::new();
     for action in actions {
@@ -3675,11 +3709,22 @@ fn command_activity_label(item: &Value) -> String {
             Some("read") => "Read files",
             Some("search") => "Search files",
             Some("listFiles" | "list_files") => "List files",
-            _ => return "Shell command".into(),
+            _ => return simple_command_label(item),
         };
         if !labels.contains(&label) { labels.push(label); }
     }
+    if labels == ["Read files"] {
+        let paths: Option<std::collections::HashSet<&str>> = actions.iter().map(|action| action.get("path").and_then(Value::as_str).filter(|path| !path.is_empty())).collect();
+        if let Some(paths) = paths { return count_label("Read", paths.len(), "file"); }
+    }
     labels.join(" · ")
+}
+fn count_label(verb: &str, count: usize, noun: &str) -> String {
+    format!("{verb} {count} {noun}{}", if count == 1 { "" } else { "s" })
+}
+fn simple_command_label(item: &Value) -> String {
+    let Some(command) = item.get("command").and_then(Value::as_str) else { return "Shell command".into(); };
+    command_activity::label(command).unwrap_or_else(|| "Shell command".into())
 }
 fn tool_activity(p: &Value, finished: bool) -> Option<String> {
     let item = p.get("item")?;
@@ -3688,11 +3733,17 @@ fn tool_activity(p: &Value, finished: bool) -> Option<String> {
     let kind = item.get("type")?.as_str()?;
     let name = match kind {
         "commandExecution" | "command_execution" => command_activity_label(item),
-        "fileChange" | "file_change" => "Edit files".to_owned(),
+        "fileChange" | "file_change" => item.get("changes").and_then(Value::as_array).filter(|changes| !changes.is_empty() && changes.iter().all(|change| change.get("path").and_then(Value::as_str).is_some_and(|path| !path.is_empty())))
+            .map(|changes| count_label("Edit", changes.iter().filter_map(|change| change.get("path").and_then(Value::as_str)).collect::<std::collections::HashSet<_>>().len(), "file"))
+            .unwrap_or_else(|| "Edit files".to_owned()),
         "webSearch" | "web_search" => "Web search".to_owned(),
         "mcpToolCall" | "mcp_tool_call" | "dynamicToolCall" | "dynamic_tool_call" => {
             let name = item.get("tool").or_else(|| item.get("name")).and_then(Value::as_str).unwrap_or("");
-            if !name.is_empty() && name.len() <= 80 && name.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'-') { name.to_owned() } else { "Tool".to_owned() }
+            if name == "wait_task_runs" {
+                item.pointer("/arguments/targets").and_then(Value::as_array).filter(|targets| !targets.is_empty() && targets.iter().all(|target| target.get("taskId").and_then(Value::as_str).is_some_and(|id| !id.is_empty())))
+                    .map(|targets| count_label("Wait for", targets.iter().filter_map(|target| target.get("taskId").and_then(Value::as_str)).collect::<std::collections::HashSet<_>>().len(), "task"))
+                    .unwrap_or_else(|| name.to_owned())
+            } else if !name.is_empty() && name.len() <= 80 && name.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'-') { name.to_owned() } else { "Tool".to_owned() }
         },
         _ => return None,
     };
@@ -3704,7 +3755,12 @@ fn tool_activity(p: &Value, finished: bool) -> Option<String> {
         else { "finished" }
     };
     let hash = format!("{:x}", Sha256::digest(id.as_bytes()));
-    Some(json!({"id": hash, "name": name, "status": status}).to_string())
+    let exit_code = if finished && status == "failed" && matches!(kind, "commandExecution" | "command_execution") {
+        item.get("exitCode").or_else(|| item.get("exit_code")).and_then(Value::as_i64)
+    } else { None };
+    let mut activity = json!({"id": hash, "name": name, "status": status});
+    if let Some(code) = exit_code { activity["exitCode"] = json!(code); }
+    Some(activity.to_string())
 }
 fn is_meaningful_agent_activity(method: &str, item_type: Option<&str>) -> bool {
     matches!(

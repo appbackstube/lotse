@@ -117,7 +117,7 @@ const send = async (body: string, label: string) => {
   });
   await click(label);
 };
-const event = async (index: number, payload: Pick<AiChatEvent, "kind" | "delta" | "finalText">) => {
+const event = async (index: number, payload: Pick<AiChatEvent, "kind" | "delta" | "finalText" | "message">) => {
   const run = runs[index];
   if (!run) throw new Error(`Missing synthetic turn ${index + 1}`);
   await act(async () => run.emit({ type: "chat", payload: { ...run.accepted, ...payload } })); await settle();
@@ -131,7 +131,8 @@ const result = document.getElementById("result")!;
 try {
   await initializeFileStore();
   await act(async () => root.render(<App />)); await settle();
-  if (speech) await checkWorkspaceSpeech();
+  if (options.has("tool-activity")) await checkToolActivity();
+  else if (speech) await checkWorkspaceSpeech();
   else if (options.has("workspace-queue")) {
     await click("Workspace"); await click("Add to chat");
     await checkWorkspaceQueue();
@@ -140,6 +141,24 @@ try {
   result.textContent = `FAIL: ${String(error)}`;
 } finally {
   if (!capture) await act(async () => root.unmount());
+}
+
+async function checkToolActivity() {
+  const checkTool = async (index: number) => {
+    await event(index, { kind: "toolStarted", message: JSON.stringify({ id: `tool-${index}`, name: "Shell command", status: "running" }) });
+    check(document.querySelector(".ios-chat-tool-running")?.textContent?.includes("Shell command"), "Running tool missing");
+    await event(index, { kind: "toolFinished", message: JSON.stringify({ id: `tool-${index}`, name: "Git · Show changes", status: "failed", exitCode: 128 }) });
+    const text = document.querySelector(".ios-chat-tool-failed")?.textContent ?? "";
+    check(text.includes("Git · Show changes") && text.includes("Exit 128") && text.includes(" s"), "Failed tool details missing");
+  };
+  await click("Tasks"); await click(task.title); await click("Add to chat");
+  await click("Pipeline"); await click(`Start pipeline ${pipeline.title}`);
+  await checkTool(0);
+  await click("Stop Review Agent response");
+  await click("Workspace"); await click("Add to chat");
+  await send("Check changes", "Send Review Agent message");
+  await checkTool(1);
+  result.textContent = "PASS: Tool details render in task and workspace chats.";
 }
 
 async function checkWorkspaceSpeech() {

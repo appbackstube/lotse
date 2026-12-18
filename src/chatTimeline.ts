@@ -44,7 +44,7 @@ export function applyChatEvent(timeline: ChatMessage[], event: ChatTimelineEvent
   }
   const next = [...timeline];
   if (event.kind === "toolStarted" || event.kind === "toolFinished") {
-    let tool: Pick<ChatTool, "id" | "name" | "status">;
+    let tool: Pick<ChatTool, "id" | "name" | "status" | "exitCode">;
     try {
       tool = JSON.parse(event.message ?? "null");
     } catch {
@@ -57,9 +57,17 @@ export function applyChatEvent(timeline: ChatMessage[], event: ChatTimelineEvent
       !["running", "completed", "failed", "finished"].includes(tool.status)
     )
       return next;
+    const safeTool: ChatTool = {
+      id: tool.id,
+      name: tool.name,
+      status: tool.status,
+      ...(tool.status === "failed" && Number.isSafeInteger(tool.exitCode)
+        ? { exitCode: tool.exitCode }
+        : {}),
+    };
     if (event.kind === "toolStarted") {
       if (!next.some((entry) => entry.tool?.id === tool.id))
-        next.push({ ...assistantEntry(), tool });
+        next.push({ ...assistantEntry(), tool: safeTool });
     } else {
       const index = next.findIndex((entry) => entry.tool?.id === tool.id);
       if (index >= 0) {
@@ -70,10 +78,20 @@ export function applyChatEvent(timeline: ChatMessage[], event: ChatTimelineEvent
           tool: {
             ...previous.tool!,
             status: tool.status,
+            name:
+              ["Shell command", "Edit files", "Read files", "wait_task_runs", "Tool"].includes(
+                previous.tool!.name,
+              ) &&
+              !["Shell command", "Edit files", "Read files", "wait_task_runs", "Tool"].includes(
+                tool.name,
+              )
+                ? tool.name
+                : previous.tool!.name,
+            ...(safeTool.exitCode !== undefined ? { exitCode: safeTool.exitCode } : {}),
             ...(Number.isFinite(elapsed) && elapsed >= 0 ? { durationMs: elapsed } : {}),
           },
         };
-      } else next.push({ ...assistantEntry(), tool });
+      } else next.push({ ...assistantEntry(), tool: safeTool });
     }
     return next;
   }
